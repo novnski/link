@@ -11,6 +11,7 @@ pub fn routes() -> Router<LinkEngine> {
     Router::new()
  .route("/api/service",get(service))
  .route("/mcp/whoami",get(||async{Json(json!({"organization":null,"access":{"kind":"all"},"mode":"model","toolMode":"legacy"}))}))
+ .route("/v1/tui",get(tui))
  .route("/api/gateway/catalog",get(catalog))
  .route("/api/gateway/access",post(access_rule))
  .route("/api/gateway/refresh",post(discover))
@@ -25,6 +26,12 @@ pub async fn service() -> Json<Value> {
     Json(
         json!({"name":"link","profile":"local-mcp","version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),"status":"ready"}),
     )
+}
+async fn tui(State(e): State<LinkEngine>) -> Response {
+    match crate::tui::backend::Snapshot::read(&e) {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 async fn catalog(State(e): State<LinkEngine>) -> Response {
     match e.saved_catalog(&Value::Null,true){

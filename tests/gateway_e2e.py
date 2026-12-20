@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 parser = argparse.ArgumentParser()
 parser.add_argument("binary", type=Path)
 parser.add_argument("--output", type=Path)
+parser.add_argument("--tui", action="store_true", help="Exercise the terminal with tmux")
 args = parser.parse_args()
 binary = args.binary.resolve()
 os.umask(0o077)
@@ -347,6 +348,9 @@ with tempfile.TemporaryDirectory(prefix="executor-private-fixture-") as tmp:
         require("apr_" in str(pending) and not seen, "approval_paused")
         cli("access", address, "inherit")
         require("pong" in str(cli("call", path, "--input", "{}")) and seen == ["ping"], "one_live_call")
+        if args.tui:
+            from tui_journey import journey
+            journey(binary, dest, cli, policy, require, args.output)
         rejection.set()
         require(
             post("refresh")["data"]["state"] == "waiting_for_browser",

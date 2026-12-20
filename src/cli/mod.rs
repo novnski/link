@@ -1,5 +1,5 @@
 pub mod daemon;
-mod gateway;
+pub(crate) mod gateway;
 
 use crate::config::{ApprovalMode, Config};
 use crate::connectors::McpConnectorConfig;
@@ -594,6 +594,17 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             stdio::run_stdio_server(engine).await
         }
         Commands::Tui => {
+            if let Some(url) = cli.server {
+                return tui::run_client(&config, url).await;
+            }
+            if !cli.standalone
+                && let Some(url) = daemon::read_service_url(&config)
+            {
+                if daemon::probe_running_daemon(&config).await.is_none() {
+                    return Err("Registered gateway unavailable. Try link service status.".into());
+                }
+                return tui::run_client(&config, url).await;
+            }
             let engine = LinkEngine::open(config)?;
             tui::run_tui(engine).await
         }
