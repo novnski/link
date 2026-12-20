@@ -187,20 +187,26 @@ jobs:
     timeout-minutes: 10
     steps:
       - *assets
+      - name: Check out the tap using its dedicated deploy key
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: novnski/homebrew-tap
+          path: tap
+          ref: main
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
       - name: Update only the stable formula in the tap
-        working-directory: target/release-assets
+        working-directory: tap
         env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.package.outputs.tag }}
         run: |
-          sha256sum -c SHA256SUMS
-          endpoint=repos/novnski/homebrew-tap/contents/Formula/link.rb
-          blob=$(git hash-object link.rb)
-          sha=$(gh api "$endpoint" --jq .sha 2>/dev/null || true)
-          if [[ "$sha" != "$blob" ]]; then
-            options=()
-            if [[ -n "$sha" ]]; then options=(-f "sha=$sha"); fi
-            gh api -X PUT "$endpoint" -f "message=Link $TAG" \
-              -f "content=$(base64 -w0 link.rb)" "${options[@]}" --silent
+          (cd ../target/release-assets && sha256sum -c SHA256SUMS)
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
+          mkdir -p Formula
+          cp ../target/release-assets/link.rb Formula/link.rb
+          git add -- Formula/link.rb
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Link $TAG"
+            git push origin HEAD:refs/heads/main
           fi
-          test "$(gh api "$endpoint" --jq .sha)" = "$blob"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD)"

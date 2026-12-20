@@ -21,7 +21,7 @@ else
     echo "$checksum  $file" | shasum -a 256 -c -
 fi
 if [[ $host == *-windows-* ]]; then
-    unzip -q "$file" dist.exe
+    python -m zipfile -e "$file" .
     cygpath -w "$PWD" >> "$GITHUB_PATH"
 else
     tar -xf "$file" --strip-components 1
