@@ -13,6 +13,29 @@ pub struct ServiceRecord {
     pub version: String,
 }
 
+pub fn managed(config: &Config) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        super::launchd::installed(config)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = config;
+        false
+    }
+}
+/// Serialize ownership even for two concurrent foreground starts on distinct ports.
+pub fn profile_lock(config: &Config) -> Result<std::fs::File, String> {
+    config.ensure_dirs().map_err(|e| e.to_string())?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(config.data_dir.join("service.lock"))
+        .map_err(|e| e.to_string())?;
+    file.try_lock()
+        .map_err(|_| "Link is already serving this data directory".to_owned())?;
+    Ok(file)
+}
 pub async fn start_daemon(config: &Config) -> Result<Value, String> {
     config.ensure_dirs().map_err(|e| e.to_string())?;
 
@@ -221,7 +244,7 @@ fn read_pid(config: &Config) -> Option<u32> {
     read_service_record(config).map(|rec| rec.pid)
 }
 
-fn process_alive(pid: u32) -> bool {
+pub(super) fn process_alive(pid: u32) -> bool {
     if pid <= 1 || pid > i32::MAX as u32 {
         return false;
     }

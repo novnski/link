@@ -1,5 +1,7 @@
 pub mod daemon;
 pub(crate) mod gateway;
+#[cfg(target_os = "macos")]
+mod launchd;
 
 use crate::config::{ApprovalMode, Config};
 use crate::connectors::McpConnectorConfig;
@@ -203,6 +205,15 @@ pub enum Commands {
 
 #[derive(Subcommand, Debug)]
 pub enum ServiceAction {
+    #[cfg(target_os = "macos")]
+    /// Install and start a per-profile macOS user agent on loopback.
+    Install {
+        #[arg(long, default_value_t = 4312)]
+        port: u16,
+    },
+    #[cfg(target_os = "macos")]
+    /// Stop and unregister Link, preserving the profile and credentials.
+    Uninstall,
     /// Start the background daemon
     Start {
         #[arg(long, default_value = "127.0.0.1")]
@@ -214,12 +225,12 @@ pub enum ServiceAction {
     },
     /// Stop the background daemon
     Stop,
-    /// Restart the background daemon
+    /// Restart the background daemon on its previous endpoint unless overridden.
     Restart {
-        #[arg(long, default_value = "127.0.0.1")]
-        bind: String,
-        #[arg(long, default_value_t = 4312)]
-        port: u16,
+        #[arg(long)]
+        bind: Option<String>,
+        #[arg(long)]
+        port: Option<u16>,
         #[arg(long, default_value = "model")]
         approvals: ApprovalMode,
     },
@@ -423,7 +434,7 @@ pub enum ApprovalsAction {
     },
 }
 
-pub async fn run(cli: Cli) -> Result<(), String> {
+pub async fn run(mut cli: Cli) -> Result<(), String> {
     let mut config = Config::load();
     if let Some(dir) = cli.data_dir {
         config.data_dir = dir;
@@ -455,6 +466,19 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         } else {
             Err("Cannot open Link.app".into())
         };
+    }
+    if !cli.standalone
+        && cli.server.is_none()
+        && !matches!(command, Commands::Service { .. } | Commands::Serve { .. })
+        && daemon::managed(&config)
+    {
+        if daemon::probe_running_daemon(&config).await.is_none() {
+            return Err("Link is managed but unavailable. Run link service start.".into());
+        }
+        cli.server = daemon::read_service_url(&config);
+        if cli.server.is_none() {
+            return Err("The service changed. Retry when Link is running.".into());
+        }
     }
     if let Commands::ImportExecutor {
         from,
@@ -538,6 +562,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             config.host = bind;
             config.port = port;
             config.approval_mode = approvals;
+            let _owner = daemon::profile_lock(&config)?;
             crate::gateway::access::protect(&config)?;
             let engine = LinkEngine::open(config.clone())?;
             eprintln!(
@@ -552,7 +577,18 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             http::serve(engine).await
         }
         Commands::Service { action } => {
+            #[cfg(target_os = "macos")]
+            if daemon::managed(&config) {
+                print_json(&launchd::manage(&config, &action).await?);
+                return Ok(());
+            }
             let out = match action {
+                #[cfg(target_os = "macos")]
+                ServiceAction::Install { port } => launchd::install(&config, port).await?,
+                #[cfg(target_os = "macos")]
+                ServiceAction::Uninstall => {
+                    return Err("No Link user service is installed for this profile".into());
+                }
                 ServiceAction::Start {
                     bind,
                     port,
@@ -569,10 +605,15 @@ pub async fn run(cli: Cli) -> Result<(), String> {
                     port,
                     approvals,
                 } => {
-                    config.host = bind;
-                    config.port = port;
+                    let previous = daemon::read_service_record(&config);
+                    config.host = bind
+                        .or_else(|| previous.as_ref().map(|p| p.host.clone()))
+                        .unwrap_or(config.host);
+                    config.port = port
+                        .or_else(|| previous.as_ref().map(|p| p.port))
+                        .unwrap_or(config.port);
                     config.approval_mode = approvals;
-                    let _ = daemon::stop_daemon(&config).await;
+                    daemon::stop_daemon(&config).await?;
                     daemon::start_daemon(&config).await?
                 }
                 ServiceAction::Status => daemon::daemon_status(&config).await,
