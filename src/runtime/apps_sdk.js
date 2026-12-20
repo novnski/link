@@ -370,11 +370,26 @@ globalThis.__apps_sdk = (function () {
     return { ...op, annotations: { ...(op.annotations || {}), ...annotations } };
   }
 
-  // Routers
-  function router(children, options = {}) {
+  // Routers (supports both `router({ a, b }, opts)` and `router(existingRouterOrSource, opts)` override!)
+  function router(childrenOrSource, options = {}) {
+    if (
+      childrenOrSource &&
+      typeof childrenOrSource === "object" &&
+      (childrenOrSource._kind === "router" ||
+        childrenOrSource._kind === "dynamic_router" ||
+        childrenOrSource._kind === "account_router")
+    ) {
+      return {
+        ...childrenOrSource,
+        title: options.title !== undefined ? options.title : childrenOrSource.title,
+        description: options.description !== undefined ? options.description : childrenOrSource.description,
+        instructions: options.instructions !== undefined ? options.instructions : childrenOrSource.instructions,
+        tags: options.tags !== undefined ? options.tags : childrenOrSource.tags,
+      };
+    }
     return {
       _kind: "router",
-      children: children || {},
+      children: childrenOrSource || {},
       title: options.title,
       description: options.description,
       instructions: options.instructions,
@@ -518,12 +533,28 @@ globalThis.__apps_sdk = (function () {
     const rename = node._renameTools !== undefined ? node._renameTools : inheritedRename;
 
     if (node._kind === "dynamic_router" && typeof node.load === "function") {
+      if (node.title || node.description || node.instructions) {
+        outRouters.push({
+          path: prefix,
+          title: node.title || null,
+          description: node.description || null,
+          instructions: node.instructions || null,
+        });
+      }
       const loaded = await node.load(ctx);
       await __collectTools(loaded, prefix, outTools, outRouters, outHandlers, ctx, approval, rename);
       return;
     }
 
     if (node._kind === "account_router" && typeof node.build === "function") {
+      if (node.title || node.description || node.instructions) {
+        outRouters.push({
+          path: prefix,
+          title: node.title || null,
+          description: node.description || null,
+          instructions: node.instructions || null,
+        });
+      }
       const reqName = node.requirement;
       const acct = (ctx && ctx.user && ctx.user.accounts && ctx.user.accounts[reqName])
         || (ctx && ctx.app && ctx.app.accounts && ctx.app.accounts[reqName]);
