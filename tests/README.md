@@ -52,3 +52,14 @@ python3 tests/service_e2e.py target/release/link --launchd --output target/launc
 ```
 
 For the installed desktop, open a disposable profile and verify connection search, a tool override, a changed connection default and restoration through Inherit. Verify the effective result independently with `link access` before and after tool discovery. Close the last window and check the original gateway PID is still ready.
+
+## Container runtime
+
+Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.
+
+```sh
+docker build -t link-local .
+docker run --rm --network none --entrypoint /bin/sh link-local -ec 'test "$(id -u)" = 10001 && test -w /data && getconf GNU_LIBC_VERSION && link --standalone execute --code "return (new Array(20000).fill(1)).length" && test -s /data/link.db'
+```
+
+For a bind-mounted profile, give UID 10001 access to the intended directory before starting the container.

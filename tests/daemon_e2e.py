@@ -672,7 +672,48 @@ def decisions_after_restart(state):
     )
 
 
+def modules():
+    files = {
+        "index.ts": """
+import {
+   defineApp,
+   router,query,object
+} from "apps";
+import {
+   number as num, other
+} from "./lib";
+import { more } from "./next";
+const text=`start
+import broken from "./absent"
+export default token`;
+const marker=/import [^/]+ from/;
+export default defineApp({},{tools:router({
+check:query({input:object({})},async()=>[num!,other,more,text,marker.test("import hi from")])
+})});
+""",
+        "lib/index.js": 'export { number } from "../value"; export * from "./other";',
+        "lib/other.ts": "export const other=7;",
+        "value.js": "export const number=3;",
+        "next/index.ts": "export const more=9;",
+    }
+    api(
+        "/v1/apps",
+        {
+            "name": "Modules",
+            "files": [{"path": k, "content": v} for k, v in files.items()],
+        },
+    )
+    value = call("modules.check")["execution"]["value"]["value"]
+    check("22 multiline imports, JS and index resolution", value[:3] == [3, 7, 9])
+    check(
+        "22 template and regex survive",
+        value[3].endswith('import broken from "./absent"\nexport default token')
+        and value[4],
+    )
+
+
 def run():
+    modules()
     approvals()
     runtime_checks()
     unicode_inputs()

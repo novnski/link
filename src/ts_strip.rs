@@ -46,7 +46,7 @@ pub fn bundle_app_source(files: &[SourceFile]) -> Result<String, String> {
         let src = map
             .get(mod_path)
             .ok_or_else(|| format!("Missing source file: {mod_path}"))?;
-        let js = transpile_ts_module(src, mod_path)?;
+        let js = transform_esm_to_cjs(&strip_typescript(src), mod_path, &map);
         out.push_str(&format!(
             "  __modules[{}] = function(module, exports, require) {{\n{}\n  }};\n",
             serde_json::to_string(mod_path).unwrap(),
@@ -125,20 +125,39 @@ fn collect_deps(
     Ok(())
 }
 
-fn extract_import_specifiers(src: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in src.lines() {
-        let t = line.trim();
-        if (t.starts_with("import ") || t.starts_with("export "))
-            && let Some(from_idx) = t.find(" from ")
-        {
-            let rest = t[from_idx + 6..].trim();
-            if let Some(spec) = extract_quoted(rest) {
-                out.push(spec);
+fn module_source(tokens: &[Token], i: usize) -> Option<usize> {
+    let j = next_sig(tokens, i + 1)?;
+    if tokens[i].text == "import" && tokens[j].kind == TokKind::String {
+        return Some(j);
+    }
+    if tokens[i].text == "export" && !matches!(tokens[j].text.as_str(), "{" | "*") {
+        return None;
+    }
+    for k in j..tokens.len() {
+        match tokens[k].text.as_str() {
+            ";" | "(" => return None,
+            "from" => {
+                let n = next_sig(tokens, k + 1)?;
+                if tokens[n].kind == TokKind::String {
+                    return Some(n);
+                }
             }
+            _ => {}
         }
     }
-    out
+    None
+}
+fn extract_import_specifiers(src: &str) -> Vec<String> {
+    let tokens = tokenize(src);
+    tokens
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| {
+            matches!(t.text.as_str(), "import" | "export") && is_stmt_start(&tokens, *i)
+        })
+        .filter_map(|(i, _)| module_source(&tokens, i))
+        .filter_map(|i| extract_quoted(&tokens[i].text))
+        .collect()
 }
 
 fn extract_quoted(s: &str) -> Option<String> {
@@ -158,7 +177,7 @@ fn extract_quoted(s: &str) -> Option<String> {
 /// Transpile a TypeScript/ESM module into plain CommonJS JS runnable in QuickJS.
 pub fn transpile_ts_module(src: &str, current_file: &str) -> Result<String, String> {
     let stripped = strip_typescript(src);
-    let cjs = transform_esm_to_cjs(&stripped, current_file);
+    let cjs = transform_esm_to_cjs(&stripped, current_file, &HashMap::new());
     Ok(cjs)
 }
 
@@ -177,6 +196,20 @@ pub fn strip_typescript(src: &str) -> String {
     while i < n {
         let tok = &tokens[i];
 
+        if tok.text == "!"
+            && prev_sig(&tokens, i).is_some_and(|p| {
+                tokens[p].kind == TokKind::Ident || matches!(tokens[p].text.as_str(), "]" | ")")
+            })
+            && next_sig(&tokens, i + 1).is_none_or(|n| {
+                matches!(
+                    tokens[n].text.as_str(),
+                    "." | ";" | "," | ")" | "]" | "}" | "[" | "("
+                )
+            })
+        {
+            i += 1;
+            continue;
+        }
         // 1. Skip `import type ...;`
         if tok.kind == TokKind::Ident
             && tok.text == "import"
@@ -442,6 +475,47 @@ fn tokenize(src: &str) -> Vec<Token> {
                 text: src[start..i].to_string(),
             });
             continue;
+        }
+
+        // A slash in expression position starts a regular expression.
+        if b == b'/'
+            && prev_sig(&tokens, tokens.len()).is_none_or(|p| {
+                matches!(
+                    tokens[p].text.as_str(),
+                    "=" | "(" | "[" | "{" | "," | ":" | "return" | "=>" | "!" | "?" | "||" | "&&"
+                )
+            })
+        {
+            let mut j = i + 1;
+            let mut class = false;
+            while j < n && !matches!(bytes[j], b'\n' | b'\r') {
+                if bytes[j] == b'\\' {
+                    j += 2;
+                    continue;
+                }
+                if bytes[j] == b'[' {
+                    class = true
+                }
+                if bytes[j] == b']' {
+                    class = false
+                }
+                if bytes[j] == b'/' && !class {
+                    j += 1;
+                    while j < n && bytes[j].is_ascii_alphabetic() {
+                        j += 1
+                    }
+                    tokens.push(Token {
+                        kind: TokKind::String,
+                        text: src[i..j].into(),
+                    });
+                    i = j;
+                    break;
+                }
+                j += 1;
+            }
+            if i == j {
+                continue;
+            }
         }
 
         // Strings & template literals
@@ -926,171 +1000,101 @@ fn looks_like_type_list(slice: &[Token]) -> bool {
 }
 
 /// Convert ESM `import` / `export` statements into CommonJS `require(...)` / `module.exports`.
-fn transform_esm_to_cjs(src: &str, current_file: &str) -> String {
-    let mut out = String::with_capacity(src.len() + 128);
-    out.push_str("Object.defineProperty(exports, '__esModule', { value: true });\n");
-
-    let chars: Vec<char> = src.chars().collect();
-    let n = chars.len();
+fn transform_esm_to_cjs(src: &str, current_file: &str, files: &HashMap<String, String>) -> String {
+    let tokens = tokenize(src);
+    let mut out = String::from("Object.defineProperty(exports, '__esModule', { value: true });\n");
+    let mut exports = String::new();
     let mut i = 0;
-
-    while i < n {
-        // Look at line/statement starts
-        let line_start = i;
-        while i < n && (chars[i] == ' ' || chars[i] == '\t') {
-            out.push(chars[i]);
-            i += 1;
-        }
-
-        let rest: String = chars[i..].iter().collect();
-
-        if rest.starts_with("import ")
-            || rest.starts_with("import{")
-            || rest.starts_with("import\"")
-            || rest.starts_with("import'")
+    while i < tokens.len() {
+        let t = &tokens[i];
+        if t.kind == TokKind::Ident
+            && matches!(t.text.as_str(), "import" | "export")
+            && is_stmt_start(&tokens, i)
+            && let Some(j) = next_sig(&tokens, i + 1)
         {
-            let (stmt, consumed) = read_import_or_export_stmt(&rest);
-            let rewritten = rewrite_import(&stmt, current_file);
-            out.push_str(&rewritten);
-            out.push('\n');
-            i += consumed;
-            continue;
-        }
-
-        if rest.starts_with("export default ") {
-            out.push_str("exports.default = ");
-            i += "export default ".len();
-            continue;
-        }
-
-        if rest.starts_with("export const ")
-            || rest.starts_with("export let ")
-            || rest.starts_with("export var ")
-            || rest.starts_with("export async function ")
-            || rest.starts_with("export function ")
-        {
-            // Strip `export ` prefix; exported names are attached to `exports` at module end
-            i += "export ".len();
-            continue;
-        }
-
-        // Copy until next newline
-        let _ = line_start;
-        while i < n {
-            let c = chars[i];
-            out.push(c);
-            i += 1;
-            if c == '\n' {
-                break;
+            let head = tokens[j].text.as_str();
+            if t.text == "import"
+                && !matches!(head, "(" | ".")
+                && let Some(end) = module_source(&tokens, i)
+            {
+                let stmt = tokens[i..=end]
+                    .iter()
+                    .filter(|t| !is_trivia(t))
+                    .map(|t| t.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                out.push_str(&rewrite_import(&stmt, current_file, files));
+                i = end + 1;
+                continue;
             }
-        }
-    }
-
-    // Collect any `export const/let/var/function <name>` names from `src` and attach to `exports`
-    let mut exported_names = Vec::new();
-    for line in src.lines() {
-        let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix("export ")
-            && !rest.starts_with("default ")
-            && !rest.starts_with('{')
-            && !rest.starts_with('*')
-            && let Some(name) = extract_decl_name(rest)
-        {
-            exported_names.push(name);
-        }
-    }
-    for name in exported_names {
-        out.push_str(&format!(
-            "\nif (typeof {name} !== 'undefined') exports.{name} = {name};"
-        ));
-    }
-
-    // Also rewrite `export { a, b }` lines
-    let mut final_out = String::with_capacity(out.len());
-    for line in out.lines() {
-        let t = line.trim();
-        if t.starts_with("export {")
-            && t.contains('}')
-            && !t.contains(" from ")
-            && let (Some(open), Some(close)) = (t.find('{'), t.find('}'))
-        {
-            let inner = &t[open + 1..close];
-            for part in inner.split(',') {
-                let p = part.trim();
-                if p.is_empty() {
+            if t.text == "export" {
+                if head == "default" {
+                    out.push_str("exports.default = ");
+                    i = j + 1;
                     continue;
                 }
-                if let Some((local, alias)) = p.split_once(" as ") {
-                    final_out.push_str(&format!("exports.{} = {};\n", alias.trim(), local.trim()));
-                } else {
-                    final_out.push_str(&format!("exports.{p} = {p};\n"));
+                if matches!(
+                    head,
+                    "const" | "let" | "var" | "function" | "class" | "async"
+                ) {
+                    let mut name = next_sig(&tokens, j + 1);
+                    if head == "async" {
+                        name = name.and_then(|k| next_sig(&tokens, k + 1));
+                    }
+                    if let Some(k) = name {
+                        let key = &tokens[k].text;
+                        exports.push_str(&format!("\nexports.{key} = {key};"));
+                    }
+                    i = j;
+                    continue;
+                }
+                if matches!(head, "{" | "*") {
+                    let close = if head == "*" {
+                        Some(j)
+                    } else {
+                        (j + 1..tokens.len()).find(|k| tokens[*k].text == "}")
+                    };
+                    if let Some(close) = close {
+                        let mut end = close;
+                        let mut prefix = String::new();
+                        if let Some(from) = next_sig(&tokens, close + 1)
+                            && tokens[from].text == "from"
+                            && let Some(k) = next_sig(&tokens, from + 1)
+                            && let Some(spec) = extract_quoted(&tokens[k].text)
+                        {
+                            let target = resolve_spec_path(current_file, &spec, files);
+                            prefix =
+                                format!("require({}).", serde_json::to_string(&target).unwrap());
+                            end = k;
+                        }
+                        if head == "*" && !prefix.is_empty() {
+                            let req = prefix.trim_end_matches('.');
+                            out.push_str(&format!("for (const k of Object.keys({req})) if (k !== 'default') exports[k]={req}[k];"));
+                        } else if head == "{" {
+                            for item in tokens[j + 1..close].split(|t| t.text == ",") {
+                                let words =
+                                    item.iter().filter(|t| !is_trivia(t)).collect::<Vec<_>>();
+                                if let (Some(first), Some(last)) = (words.first(), words.last()) {
+                                    exports.push_str(&format!(
+                                        "\nexports.{} = {prefix}{};",
+                                        last.text, first.text
+                                    ));
+                                }
+                            }
+                        }
+                        i = end + 1;
+                        continue;
+                    }
                 }
             }
-            continue;
         }
-        final_out.push_str(line);
-        final_out.push('\n');
-    }
-
-    final_out
-}
-
-fn read_import_or_export_stmt(s: &str) -> (String, usize) {
-    let mut i = 0;
-    let bytes = s.as_bytes();
-    let n = bytes.len();
-    let mut in_quote: Option<u8> = None;
-    let mut saw_from = false;
-    while i < n {
-        let b = bytes[i];
-        if let Some(q) = in_quote {
-            if b == b'\\' {
-                i += 2;
-                continue;
-            }
-            if b == q {
-                in_quote = None;
-                i += 1;
-                if saw_from {
-                    // consume optional semicolon and newline
-                    while i < n && (bytes[i] == b' ' || bytes[i] == b';') {
-                        i += 1;
-                    }
-                    if i < n && bytes[i] == b'\n' {
-                        i += 1;
-                    }
-                    break;
-                }
-                continue;
-            }
-            i += 1;
-            continue;
-        }
-        if b == b'"' || b == b'\'' {
-            in_quote = Some(b);
-            i += 1;
-            continue;
-        }
-        if bytes[i..].starts_with(b"from ")
-            || bytes[i..].starts_with(b"from\"")
-            || bytes[i..].starts_with(b"from'")
-        {
-            saw_from = true;
-        }
-        if b == b';' {
-            i += 1;
-            if i < n && bytes[i] == b'\n' {
-                i += 1;
-            }
-            break;
-        }
+        out.push_str(&t.text);
         i += 1;
     }
-    let stmt = &s[..i.min(n)];
-    (stmt.to_string(), stmt.chars().count())
+    out.push_str(&exports);
+    out
 }
-
-fn rewrite_import(stmt: &str, current_file: &str) -> String {
+fn rewrite_import(stmt: &str, current_file: &str, files: &HashMap<String, String>) -> String {
     let trimmed = stmt.trim().trim_end_matches(';').trim();
     let Some(body) = trimmed.strip_prefix("import") else {
         return stmt.to_string();
@@ -1101,7 +1105,7 @@ fn rewrite_import(stmt: &str, current_file: &str) -> String {
     if (body.starts_with('"') || body.starts_with('\''))
         && let Some(spec) = extract_quoted(body)
     {
-        let resolved = resolve_spec_path(current_file, &spec);
+        let resolved = resolve_spec_path(current_file, &spec, files);
         return format!("require({});", serde_json::to_string(&resolved).unwrap());
     }
 
@@ -1113,7 +1117,7 @@ fn rewrite_import(stmt: &str, current_file: &str) -> String {
     let Some(spec) = extract_quoted(spec_raw) else {
         return format!("// skipped import: {trimmed}");
     };
-    let resolved = resolve_spec_path(current_file, &spec);
+    let resolved = resolve_spec_path(current_file, &spec, files);
     let req = format!("require({})", serde_json::to_string(&resolved).unwrap());
 
     // `import * as foo from "..."`
@@ -1164,48 +1168,8 @@ fn rewrite_destructured_bindings(inner: &str) -> String {
     parts.join(", ")
 }
 
-fn resolve_spec_path(current_file: &str, spec: &str) -> String {
-    if !spec.starts_with('.') {
-        return spec.to_string();
-    }
-    let dir = match current_file.rfind('/') {
-        Some(idx) => &current_file[..idx],
-        None => "",
-    };
-    let mut parts: Vec<&str> = if dir.is_empty() {
-        Vec::new()
-    } else {
-        dir.split('/').collect()
-    };
-    for seg in spec.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            s => parts.push(s),
-        }
-    }
-    let joined = parts.join("/");
-    if joined.ends_with(".ts") || joined.ends_with(".js") {
-        joined
-    } else {
-        format!("{joined}.ts")
-    }
-}
-
-fn extract_decl_name(after_export: &str) -> Option<String> {
-    let rest = after_export
-        .strip_prefix("const ")
-        .or_else(|| after_export.strip_prefix("let "))
-        .or_else(|| after_export.strip_prefix("var "))
-        .or_else(|| after_export.strip_prefix("async function "))
-        .or_else(|| after_export.strip_prefix("function "))?;
-    let name: String = rest
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$')
-        .collect();
-    if name.is_empty() { None } else { Some(name) }
+fn resolve_spec_path(current_file: &str, spec: &str, files: &HashMap<String, String>) -> String {
+    resolve_relative(current_file, spec, files).unwrap_or_else(|| spec.to_owned())
 }
 
 #[cfg(test)]
