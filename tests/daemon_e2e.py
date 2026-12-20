@@ -801,7 +801,71 @@ def limited_mode():
     )
 
 
+def rank_checks():
+    code = """
+import {defineApp,router,query,object,string} from "apps";
+export default defineApp({}, {tools:router({
+ sendMessage:query({description:"Send a message",input:object({channelId:string()})},async()=>1),
+ create_pull_request:query({input:object({})},async()=>2),
+ listRepositories:query({input:object({})},async()=>3),
+ other:query({description:"Send an unrelated routine message",input:object({})},async()=>4)
+})});
+"""
+    initial = deploy("ranking", code)
+
+    def find(q):
+        return [
+            r["path"]
+            for r in api("/v1/tools/search", {"query": q, "namespace": "ranking"})[
+                "items"
+            ]
+        ]
+
+    for q, expected in [
+        ("send message", "sendMessage"),
+        ("create pull request", "create_pull_request"),
+        ("list repos", "listRepositories"),
+        ("tools.ranking.other", "other"),
+        ("channel id", "sendMessage"),
+    ]:
+        hits = find(q)
+        check("47 ranked " + q, bool(hits) and hits[0] == "tools.ranking." + expected)
+    for q in ["???", "* OR :::", "雪", '"()', "🚀"]:
+        check("47 safe empty query " + q, not find(q))
+    api(
+        "/v1/apps/ranking/deploy",
+        {
+            "files": [
+                {
+                    "path": "index.ts",
+                    "content": code.replace("listRepositories", "fetchProjects"),
+                }
+            ]
+        },
+    )
+    check(
+        "47 deploy reindexed", not find("list repos") and bool(find("fetch projects"))
+    )
+    api("/v1/apps/ranking/rollback", {"deployment": initial["deployment"]})
+    check(
+        "47 rollback reindexed", bool(find("list repos")) and not find("fetch projects")
+    )
+    api("/v1/apps/ranking", method="DELETE")
+    check("47 deletion purged", not find("list repos"))
+    import sqlite3
+
+    with contextlib.closing(sqlite3.connect(profile / "link.db")) as db:
+        check(
+            "47 no stale index rows",
+            db.execute(
+                "SELECT count(*) FROM tool_search_fts WHERE app_slug='ranking'"
+            ).fetchone()[0]
+            == 0,
+        )
+
+
 def run():
+    rank_checks()
     modules()
     approvals()
     modes()

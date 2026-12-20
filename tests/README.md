@@ -63,3 +63,11 @@ docker run --rm --network none --entrypoint /bin/sh link-local -ec 'test "$(id -
 ```
 
 For a bind-mounted profile, give UID 10001 access to the intended directory before starting the container.
+
+## Larger discovery workload
+
+```sh
+python3 tests/gateway_e2e.py target/release/link --catalog-size 1000 --benchmark 1000 --tui --terminal-helper --output target/search-release.json
+```
+
+The receipt separates process footprint before and immediately after discovery from startup with the populated profile and the footprint after the search run. The test restarts the service between discovery and search, checks all 1,000 results across four clients and removes the expanded catalog to check invalidation. Use the same platform and build profile when comparing memory.

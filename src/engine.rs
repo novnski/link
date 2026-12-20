@@ -112,7 +112,7 @@ impl Finished {
 fn preview(mut v: Value) -> Value {
     fn redact(v: &mut Value) {
         match v {
-            Value::String(s) if s.contains("__link_secret_") => *s = "[REDACTED]".into(),
+            Value::String(s) if s.contains("__link_secret") => *s = "[REDACTED]".into(),
             Value::Object(m) => {
                 for (k, value) in m {
                     if matches!(
@@ -150,7 +150,7 @@ fn activity_input(input: &Value) -> String {
     let mut summary = Map::new();
     for (name, value) in fields.iter().take(24) {
         if name.len() > 48
-            || name.contains("__link_secret_")
+            || name.contains("__link_secret")
             || !name
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'$'))
@@ -177,7 +177,7 @@ fn activity_input(input: &Value) -> String {
             "[REDACTED]"
         } else {
             match value {
-                Value::String(s) if s.contains("__link_secret_") => "[REDACTED]",
+                Value::String(s) if s.contains("__link_secret") => "[REDACTED]",
                 Value::String(_) => "string",
                 Value::Bool(_) => "boolean",
                 Value::Number(_) => "number",
@@ -292,6 +292,7 @@ impl LinkEngine {
         engine.migrate_connectors()?;
         engine.restore_decisions()?;
         engine.ensure_builtin_app()?;
+        engine.init_search()?;
         engine.db.shrink_memory();
         crate::runtime::reclaim_allocator_memory();
         Ok(engine)
@@ -325,6 +326,7 @@ impl LinkEngine {
         engine.migrate_connectors()?;
         engine.restore_decisions()?;
         engine.ensure_builtin_app()?;
+        engine.init_search()?;
         engine.db.shrink_memory();
         crate::runtime::reclaim_allocator_memory();
         Ok(engine)
@@ -764,13 +766,22 @@ impl LinkEngine {
             id,
             &serde_json::to_string(tools).map_err(|e| e.to_string())?,
         )?;
-        self.db
-            .lock()
-            .execute(
-                "INSERT OR REPLACE INTO native_catalog(app_id,tools) VALUES(?,?)",
-                rusqlite::params![id, serialized],
-            )
+        let app = self
+            .db
+            .get_app(id)
+            .map_err(|e| e.to_string())?
+            .ok_or("Unknown app")?;
+        let labels = self.account_labels_for_app(id).join(" ");
+        let mut db = self.db.lock();
+        let tx = db.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT OR REPLACE INTO native_catalog(app_id,tools) VALUES(?,?)",
+            rusqlite::params![id, serialized],
+        )
+        .map_err(|e| e.to_string())?;
+        crate::search_index::replace(&tx, &app.slug, &app.name, &labels, tools)
             .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
         self.gateway.auth.changed();
         Ok(())
     }
@@ -1113,6 +1124,9 @@ impl LinkEngine {
         self.db
             .link_account(&app.id, scope, requirement, account_id, many)
             .map_err(|e| e.to_string())?;
+        if let Some(tools) = self.native_tools(&app)? {
+            self.publish_catalog(&app.id, &tools)?;
+        }
         self.invalidate_app_cache(&app.id).await;
         Ok(json!({
             "app": app.id,
@@ -1137,6 +1151,9 @@ impl LinkEngine {
         self.db
             .unlink_account(&app.id, scope, requirement, account_id)
             .map_err(|e| e.to_string())?;
+        if let Some(tools) = self.native_tools(&app)? {
+            self.publish_catalog(&app.id, &tools)?;
+        }
         self.invalidate_app_cache(&app.id).await;
         Ok(json!({ "unlinked": true }))
     }
@@ -1150,6 +1167,11 @@ impl LinkEngine {
             .delete_account(account_id)
             .map_err(|e| e.to_string())?;
         for app_id in affected_apps {
+            if let Some(app) = self.db.get_app(&app_id).map_err(|e| e.to_string())?
+                && let Some(tools) = self.native_tools(&app)?
+            {
+                self.publish_catalog(&app.id, &tools)?;
+            }
             self.invalidate_app_cache(&app_id).await;
         }
         Ok(json!({ "deleted": account_id }))
@@ -1513,16 +1535,7 @@ impl LinkEngine {
             }
         });
 
-        let query_terms: Vec<String> = query_str
-            .map(|q| {
-                q.to_ascii_lowercase()
-                    .split(|c: char| !c.is_ascii_alphanumeric())
-                    .filter(|w| !w.is_empty())
-                    .map(String::from)
-                    .collect()
-            })
-            .unwrap_or_default();
-
+        let ranked = query_str.map(|q| self.ranks(q)).transpose()?;
         for app in &apps {
             if let Some(ref ns) = ns_norm
                 && app.slug != *ns
@@ -1571,15 +1584,17 @@ impl LinkEngine {
                 let score = if query_str.is_some_and(|q| {
                     q.eq_ignore_ascii_case(&full_path)
                         || q.eq_ignore_ascii_case(full_path.trim_start_matches("tools."))
-                        || q.eq_ignore_ascii_case(tool.name.rsplit('.').next().unwrap_or_default())
+                }) {
+                    1000000.0
+                } else if query_str.is_some_and(|q| {
+                    q.eq_ignore_ascii_case(tool.name.rsplit('.').next().unwrap_or_default())
                 }) {
                     100000.0
-                } else if query_terms.is_empty() {
-                    1.0
+                } else if let Some(ranks) = &ranked {
+                    ranks.get(&full_path).copied().unwrap_or_default()
                 } else {
-                    score_tool(&app.slug, &app.name, tool, &linked_labels, &query_terms)
+                    1.0
                 };
-
                 if score > 0.0 {
                     candidates.push((score, full_path, app.slug.clone(), tool.clone()));
                 }
@@ -2748,6 +2763,10 @@ impl LinkEngine {
                     }
                 }
                 wrap(&mut exposed_fields, &mut secrets, prov, &hosts);
+                secrets.bind(
+                    &mut exposed_fields,
+                    &prov.methods[&acc.method]["placements"],
+                )?;
 
                 built_accounts.push(json!({
                     "id": acc.id,
@@ -2811,10 +2830,21 @@ impl LinkEngine {
                 .map_err(|_| "Cannot read linked account")?;
             let map: Map<String, Value> =
                 serde_json::from_slice(&pt).map_err(|_| "Invalid linked credentials")?;
-            let mut resolve = |value: &str| -> Result<String, String> {
-                let handle =
-                    registry.register(value.to_owned(), acc.provider_id.clone(), allowed.clone());
-                registry.resolve_for_host("POST", host, &handle)
+            let mut resolve = |name: &str, value: &str| -> Result<String, String> {
+                let mut fields = json!({"credential":registry.register(value.to_owned(),acc.provider_id.clone(),allowed.clone())});
+                registry.bind(
+                    &mut fields,
+                    &json!([{"kind":"header","name":name,"template":"{{credential}}"}]),
+                )?;
+                registry
+                    .at_location(
+                        "POST",
+                        host,
+                        false,
+                        name,
+                        fields["credential"].as_str().unwrap_or_default(),
+                    )
+                    .map(|(value, _)| value)
             };
             if let Some(tok) = map
                 .get("token")
@@ -2824,13 +2854,13 @@ impl LinkEngine {
             {
                 out.insert(
                     "Authorization".to_string(),
-                    format!("Bearer {}", resolve(tok)?),
+                    format!("Bearer {}", resolve("Authorization", tok)?),
                 );
             }
             if let Some(h) = map.get("headers").and_then(|v| v.as_object()) {
                 for (k, v) in h {
                     if let Some(vs) = v.as_str() {
-                        out.insert(k.clone(), resolve(vs)?);
+                        out.insert(k.clone(), resolve(k, vs)?);
                     }
                 }
             }
@@ -3093,12 +3123,16 @@ impl LinkEngine {
 
     pub async fn status_snapshot(&self) -> Value {
         let apps = self.db.list_apps().unwrap_or_default();
-        let mut total_tools = 0usize;
-        for a in &apps {
-            if let Ok(m) = self.load_app_manifest(a).await {
-                total_tools += m.tools.len();
-            }
-        }
+        // Count published rows without inflating every schema just to sample memory.
+        let total_tools = self
+            .db
+            .lock()
+            .query_row("SELECT count(*) FROM tool_search_fts", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap_or_default();
+        self.db.shrink_memory();
+        crate::runtime::reclaim_allocator_memory();
         let accounts = self.db.list_accounts(None).unwrap_or_default().len();
         let pending = self.list_pending_approvals().len();
         let rss_kb = current_rss_kb();
@@ -3143,7 +3177,7 @@ impl LinkEngine {
         Err("Unable to allocate unique app slug".to_string())
     }
 
-    fn account_labels_for_app(&self, app_id: &str) -> Vec<String> {
+    pub(crate) fn account_labels_for_app(&self, app_id: &str) -> Vec<String> {
         let Ok(links) = self.db.list_account_links(app_id) else {
             return Vec::new();
         };
@@ -3313,58 +3347,6 @@ pub fn canonicalize_tool_path(raw: &str) -> String {
     } else {
         with_prefix
     }
-}
-
-fn score_tool(
-    slug: &str,
-    app_name: &str,
-    tool: &DiscoveredTool,
-    account_labels: &[String],
-    terms: &[String],
-) -> f64 {
-    let path_l = format!("{slug}.{}", tool.name).to_ascii_lowercase();
-    let desc_l = tool.description.to_ascii_lowercase();
-    let app_l = app_name.to_ascii_lowercase();
-    let acc_l = account_labels.join(" ").to_ascii_lowercase();
-    let props_l = if tool.input_schema.is_null() {
-        tool.annotations.as_str().unwrap_or_default().to_owned()
-    } else {
-        tool.input_schema
-            .get("properties")
-            .and_then(|p| p.as_object())
-            .map(|m| m.keys().cloned().collect::<Vec<_>>().join(" "))
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-    };
-
-    let mut score = 0.0;
-    for term in terms {
-        let mut matched = false;
-        if path_l.contains(term) {
-            score += if path_l.ends_with(term) { 6.0 } else { 4.0 };
-            matched = true;
-        }
-        if app_l.contains(term) {
-            score += 2.5;
-            matched = true;
-        }
-        if desc_l.contains(term) {
-            score += 2.0;
-            matched = true;
-        }
-        if props_l.contains(term) {
-            score += 1.5;
-            matched = true;
-        }
-        if acc_l.contains(term) {
-            score += 1.0;
-            matched = true;
-        }
-        if !matched {
-            return 0.0;
-        }
-    }
-    score
 }
 
 fn nearest_paths(target: &str, candidates: &[String], max_results: usize) -> Vec<String> {

@@ -348,7 +348,7 @@ pub fn execute_app_tool(
                 // Resolve secret handles in URL, headers, and body with host enforcement
 
                 let (resolved_url, u_used) =
-                    match ac.secrets.resolve_for_host_checked(&method, &target_host, url_raw) {
+                    match ac.secrets.resolve_url(&method, &target_host, url_raw) {
                         Ok(r) => r,
                         Err(e) => return json!({ "error": e, "networkRefused": true }).to_string(),
                     };
@@ -371,10 +371,11 @@ pub fn execute_app_tool(
                 let mut resolved_headers = Vec::new();
                 if let Some(hm) = headers_map {
                     for (k, v) in hm {
+                        if k.contains("__link_secret2_"){return json!({"networkRefused":true,"error":"NetworkRefused: credential in header name"}).to_string()}
                         let val_str = v.as_str().unwrap_or_default();
                         match ac
                             .secrets
-                            .resolve_for_host_checked(&method, &target_host, val_str)
+                            .at_location(&method, &target_host,false,k,val_str)
                         {
                             Ok((rv, _)) => {
                                 if matches!(k.to_ascii_lowercase().as_str(),"host"|"proxy-authorization"|"transfer-encoding"|"content-length"|"connection"){return json!({"error":"NetworkRefused: reserved header","networkRefused":true}).to_string()}

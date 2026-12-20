@@ -268,13 +268,24 @@ globalThis.__apps_sdk = (function () {
   }
 
   // Credential placements
+  function placement(p) {
+    if (p.kind && p.template) return p;
+    if (p._placement === "basic") return {kind:"header",name:"Authorization",template:"Basic {{base64("+p.user+":"+p.pass+")}}"};
+    const v=p.value;
+    const template=v && v._placement==="base64" ? "{{base64("+v.value+")}}" :
+      typeof v==="string" && v.includes("{{") ? v : "{{"+v+"}}";
+    return {kind:p._placement,name:p.name,template};
+  }
   function bearer(val) {
-    return { _placement: "header", name: "Authorization", value: `Bearer ${val}` };
+    if (String(val).startsWith("__link_secret2_")) return "Bearer "+val;
+    return { _placement:"header", name:"Authorization",value:"Bearer "+(String(val).includes("{{")?val:"{{"+val+"}}") };
   }
   function basic(user, pass) {
+    if(String(user).startsWith("__link_secret2_")) return "Basic "+user+":"+pass;
     return { _placement: "basic", user, pass };
   }
   function base64(val) {
+    if(String(val).startsWith("__link_secret2_")) return val;
     return { _placement: "base64", value: val };
   }
   function header(name, value) {
@@ -300,6 +311,7 @@ globalThis.__apps_sdk = (function () {
       guide: options.guide,
       fields: toJsonSchema(options.fields),
       exposure: fieldExposures,
+      placements: (options.placements || []).map(placement),
     };
   }
 
@@ -312,6 +324,7 @@ globalThis.__apps_sdk = (function () {
       scopes: options.scopes || [],
       clientGuide: options.clientGuide,
       fields: toJsonSchema(options.response || OAuth2AccessToken),
+      placements: (options.placements || []).map(placement),
     };
   }
 

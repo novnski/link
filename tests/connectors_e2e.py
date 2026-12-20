@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import quote, quote_plus
+from urllib.parse import parse_qs, quote, quote_plus, urlsplit
 from urllib.request import Request, urlopen
 
 binary = Path(sys.argv[1]).resolve()
@@ -159,6 +159,23 @@ class Upstream(http.server.BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(data).encode())
 
     def do_GET(self):
+        if self.path.startswith("/placed"):
+            calls.append(("placement", "checked"))
+            if self.path == "/placed-basic":
+                valid = (
+                    self.headers.get("Authorization")
+                    == "Basic " + base64.b64encode(b"alice:opaque-code").decode()
+                )
+            else:
+                valid = (
+                    self.headers.get("Authorization") == "Bearer sample-token"
+                    and self.headers.get("X-Key") == "a+b &c"
+                    and self.headers.get("X-Encoded")
+                    == base64.b64encode(b"encoded-fixture").decode()
+                    and parse_qs(urlsplit(self.path).query) == {"api_key": ["a+b &c"]}
+                )
+            self.send_json({"ok": valid}, 200 if valid else 403)
+            return
         if self.path in ("/spec", "/redirect", "/denied", "/cross"):
             if self.path == "/redirect":
                 self.send_response(302)
@@ -551,6 +568,67 @@ def denied_network():
     check("4 script denied", "NetworkRefused" in str(call("blocked.local")))
 
 
+def placement_checks():
+    source = """
+import {defineApp,defineProvider,router,secrets,query,object,string,bearer,basic,header,base64} from "apps";
+const p=defineProvider({name:"Placed",hosts:["127.0.0.1"],auth:{key:secrets({
+ fields:object({token:string(),user:string(),pass:string(),key:string(),secret:string()}),
+ placements:[bearer("token"),basic("user","pass"),header("X-Key","key"),header("X-Encoded",base64("secret")),query("api_key","key")]
+})}});
+export default defineApp({user:{accounts:{service:p}}},{tools:router({
+ send:query({input:object({mode:string()})},async(ctx,{mode})=>{
+ const f=ctx.user.accounts.service.fields;
+ const u="BASE/placed";
+ if(mode==="ok")return (await ctx.fetch(u+"?api_key="+f.key,{headers:{Authorization:bearer(f.token),"x-KEY":f.key,"X-Encoded":base64(f.secret)}})).status;
+ if(mode==="basic")return (await ctx.fetch(u+"-basic",{headers:{Authorization:basic(f.user,f.pass)}})).status;
+ if(mode==="path")return ctx.fetch(u+"/"+f.token);
+ if(mode==="wrong-query")return ctx.fetch(u+"?unsafe="+f.key);
+ if(mode==="wrong-header")return ctx.fetch(u,{headers:{"X-Other":f.key}});
+ if(mode==="template")return ctx.fetch(u,{headers:{Authorization:f.token}});
+ if(mode==="trace")return ctx.fetch(u,{method:"TRACE",headers:{Authorization:bearer(f.token)}});
+ return ctx.fetch(u,{method:"POST",body:JSON.stringify({token:f.token})});
+ })
+})});
+""".replace("BASE", upstream)
+    api(
+        "/v1/apps",
+        {"name": "Placed", "files": [{"path": "index.ts", "content": source}]},
+    )
+    provider = api("/v1/apps/placed")["providers"][0]["providerId"]
+    fields = {
+        "token": "sample-token",
+        "key": "a+b &c",
+        "user": "alice",
+        "pass": "opaque-code",
+        "secret": "encoded-fixture",
+    }
+    account = api(
+        "/v1/accounts",
+        {"provider": provider, "label": "Sample", "method": "key", "fields": fields},
+    )
+    api(
+        "/v1/accounts/link",
+        {
+            "app": "placed",
+            "scope": "user",
+            "requirement": "service",
+            "account": account["id"],
+        },
+    )
+    for mode in ("ok", "basic"):
+        result = call("placed.send", mode=mode)["execution"]["value"]
+        check("52 permitted " + mode, result.get("value") == 200)
+    before = len(calls)
+    for mode in ("path", "wrong-query", "wrong-header", "template", "trace", "body"):
+        result = call("placed.send", mode=mode)
+        check(
+            "52 refused " + mode,
+            "NetworkRefused" in str(result)
+            and len(calls) == before
+            and all(value not in str(result) for value in fields.values()),
+        )
+
+
 def redaction():
     marker = 'fixture /+ "secret"'
     spec = {
@@ -908,6 +986,7 @@ with (
         saved_rules()
         specs()
         redaction()
+        placement_checks()
         graphql()
         approvals()
         catalog_checks()

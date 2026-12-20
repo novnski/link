@@ -128,3 +128,26 @@ macOS uses sandbox-exec. Linux requires Bubblewrap at `/usr/bin/bwrap`. A reques
 The default `codemode` exposes six core tools. Use `link mcp --tool-mode per-app` for one router per app or saved connection. Pass `tool` and `input` to a router. Use `link mcp --tool-mode direct` for individual operations with their input schemas, plus `resume`. The HTTP equivalents use `/mcp?tool_mode=per-app` or `/mcp?tool_mode=direct`. Every mode uses the same approval and access checks.
 
 For a persistent default, place `{"tool_mode":"direct","direct_max_tools":150,"max_result_bytes":65536}` in the profile's `profile.json`. Restart the gateway. Environment overrides are `LINK_TOOL_MODE`, `LINK_DIRECT_MAX_TOOLS` and `LINK_MCP_MAX_RESULT_BYTES`. A capped list includes a truncation notice. Unlisted names are rejected.
+
+## Restrict where credentials can be sent
+
+Declare placements on a provider's authentication method when a credential belongs to a specific header or query key.
+
+```js
+const key = secrets({
+  fields: object({ token: string(), apiKey: string() }),
+  placements: [
+    bearer("token"),
+    header("X-API-Key", "apiKey"),
+    query("api_key", "apiKey"),
+  ],
+});
+```
+
+Use `bearer(fields.token)` in the Authorization header. Use the field handle itself in a custom header or query parameter. For Basic authentication declare `basic("username", "password")` and send `basic(fields.username, fields.password)`. To encode a single custom field declare `header("X-Encoded", base64("apiKey"))` and use `base64(fields.apiKey)` at the call site. Rust resolves values and performs encoding after checking the host and exact placement. Header names ignore case. Query keys are case sensitive.
+
+Placement-bound handles expire after 60 seconds within the invocation. Link refuses path, body, TRACE and undeclared placements. Older methods without declarations retain host-only handles. Never put credential values in app source.
+
+## Search index
+
+Discovery indexes public tool metadata in SQLite FTS5 using weighted BM25 ranking. The last query term supports prefix search. Exact paths and tool names receive priority. The index stores top-level input names and descriptions, excluding full schemas, call inputs and query history. Deployment, rollback, import, refresh and removal update the corresponding entries.

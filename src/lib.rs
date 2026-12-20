@@ -14,5 +14,6 @@ pub(crate) mod process_scope;
 pub mod runtime;
 pub mod scheduler;
 pub mod schema;
+mod search_index;
 pub mod ts_strip;
 pub mod tui;

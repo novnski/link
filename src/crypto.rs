@@ -138,6 +138,168 @@ pub struct SecretHandleEntry {
 #[derive(Debug, Default, Clone)]
 pub struct SecretHandleRegistry {
     entries: HashMap<String, SecretHandleEntry>,
+    placements: Vec<Placement>,
+}
+
+#[derive(Clone, Debug)]
+struct Placement {
+    name: String,
+    query: bool,
+    expected: String,
+    wire: String,
+    ids: Vec<String>,
+    expires: std::time::Instant,
+}
+
+impl SecretHandleRegistry {
+    pub(crate) fn bind(
+        &mut self,
+        fields: &mut serde_json::Value,
+        rules: &serde_json::Value,
+    ) -> Result<(), String> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use serde_json::Value;
+        if rules.is_null() {
+            return Ok(());
+        }
+        let rules = rules.as_array().ok_or("Invalid credential placements")?;
+        if rules.is_empty() {
+            return Ok(());
+        }
+        fn rekey(v: &mut Value, entries: &mut HashMap<String, SecretHandleEntry>) {
+            match v {
+                Value::String(s) => {
+                    if let Some(mut entry) = entries.remove(s) {
+                        *s = s.replacen("__link_secret_", "__link_secret2_", 1);
+                        entry.handle = s.clone();
+                        entries.insert(s.clone(), entry);
+                    }
+                }
+                Value::Object(o) => o.values_mut().for_each(|v| rekey(v, entries)),
+                Value::Array(a) => a.iter_mut().for_each(|v| rekey(v, entries)),
+                _ => {}
+            }
+        }
+        rekey(fields, &mut self.entries);
+        for rule in rules {
+            let query = match rule["kind"].as_str() {
+                Some("header") => false,
+                Some("query") => true,
+                _ => return Err("Invalid placement kind".into()),
+            };
+            let name = rule["name"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing placement name")?
+                .to_owned();
+            let template = rule["template"]
+                .as_str()
+                .ok_or("Missing placement template")?;
+            let (prefix, rest) = template.split_once("{{").ok_or("Missing placement field")?;
+            let (variable, suffix) = rest.split_once("}}").ok_or("Invalid placement field")?;
+            let encoded = variable
+                .strip_prefix("base64(")
+                .and_then(|s| s.strip_suffix(')'));
+            let mut ids = Vec::new();
+            let mut clear = Vec::new();
+            for field in encoded.unwrap_or(variable).split(':') {
+                let id = fields[field]
+                    .as_str()
+                    .ok_or("Missing credential placement field")?;
+                let entry = self.entries.get(id).ok_or("Invalid placement handle")?;
+                ids.push(id.to_owned());
+                clear.push(entry.real_value.clone());
+            }
+            let payload = clear.join(":");
+            let wire = if encoded.is_some() {
+                STANDARD.encode(payload.as_bytes())
+            } else {
+                payload
+            };
+            if encoded.is_some() {
+                self.register(wire.clone(), "encoded".into(), vec![]);
+            }
+            self.placements.push(Placement {
+                name,
+                query,
+                expected: format!("{prefix}{}{suffix}", ids.join(":")),
+                wire: format!("{prefix}{wire}{suffix}"),
+                ids,
+                expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn at_location(
+        &self,
+        method: &str,
+        host: &str,
+        query: bool,
+        name: &str,
+        value: &str,
+    ) -> Result<(String, bool), String> {
+        if !value.contains("__link_secret2_") {
+            return self.resolve_for_host_checked(method, host, value);
+        }
+        let binding = self
+            .placements
+            .iter()
+            .find(|p| {
+                p.query == query
+                    && p.expected == value
+                    && if query {
+                        p.name == name
+                    } else {
+                        p.name.eq_ignore_ascii_case(name)
+                    }
+            })
+            .ok_or("NetworkRefused: credential placement does not match")?;
+        if method.eq_ignore_ascii_case("TRACE") || std::time::Instant::now() >= binding.expires {
+            return Err("NetworkRefused: invalid or expired credential use".into());
+        }
+        for id in &binding.ids {
+            let e = self
+                .entries
+                .get(id)
+                .ok_or("NetworkRefused: unknown credential")?;
+            if !host_matches_any(host, &e.allowed_hosts)
+                || !e.provider_hosts.is_empty() && !host_matches_any(host, &e.provider_hosts)
+            {
+                return Err("NetworkRefused: credential host not authorized".into());
+            }
+        }
+        Ok((binding.wire.clone(), true))
+    }
+
+    pub(crate) fn resolve_url(
+        &self,
+        method: &str,
+        host: &str,
+        raw: &str,
+    ) -> Result<(String, bool), String> {
+        let mut url = url::Url::parse(raw).map_err(|_| "NetworkRefused: invalid URL")?;
+        let pairs = url.query_pairs().into_owned().collect::<Vec<_>>();
+        if !raw.contains("__link_secret2_")
+            && !pairs
+                .iter()
+                .any(|(k, v)| k.contains("__link_secret2_") || v.contains("__link_secret2_"))
+        {
+            return self.resolve_for_host_checked(method, host, raw);
+        }
+        url.set_query(None);
+        if url.as_str().contains("__link_secret2_") || pairs.is_empty() {
+            return Err("NetworkRefused: credential not allowed in path".into());
+        }
+        for (name, value) in pairs {
+            if name.contains("__link_secret2_") {
+                return Err("NetworkRefused: credential in parameter name".into());
+            }
+            let (resolved, _) = self.at_location(method, host, true, &name, &value)?;
+            url.query_pairs_mut().append_pair(&name, &resolved);
+        }
+        Ok((url.into(), true))
+    }
 }
 
 impl SecretHandleRegistry {
@@ -190,6 +352,11 @@ impl SecretHandleRegistry {
         target_host: &str,
         input: &str,
     ) -> Result<(String, bool), String> {
+        if input.contains("__link_secret2_") {
+            return Err(
+                "NetworkRefused: placement-bound credential in an undeclared location".into(),
+            );
+        }
         if self.entries.is_empty() || !input.contains("__link_secret_") {
             return Ok((input.to_string(), false));
         }

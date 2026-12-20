@@ -159,6 +159,19 @@ pub(crate) fn insert_tool(
     let action = policy_for(policies, &path, t.approval);
     db.execute("INSERT INTO gateway_tools(path,address,upstream,policy,description,kind,input,output) VALUES (?,?,?,?,?,?,?,?)",
    params![path,c.address,t.upstream,action,t.description,t.kind,t.input,t.output]).map_err(err)?;
+    let input: Value = serde_json::from_str(t.input).map_err(|_| "invalid_tool_schema")?;
+    crate::search_index::insert(
+        db,
+        crate::search_index::Document {
+            path: &path,
+            slug: &c.integration,
+            name: &c.label,
+            description: t.description,
+            input: &input,
+            accounts: &c.name,
+        },
+    )
+    .map_err(err)?;
     Ok(())
 }
 impl LinkEngine {
