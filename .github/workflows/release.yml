@@ -5,14 +5,15 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Use bootstrap-beta only for the first GitHub prerelease before npm setup
+        description: Use resume to finish distribution from the immutable release for this version
         required: true
         type: choice
         default: dry-run
-        options: [dry-run, bootstrap-beta, publish]
+        options: [dry-run, bootstrap-beta, publish, resume]
 
 permissions:
   contents: read
+  attestations: read
 
 concurrency:
   group: link-release
@@ -23,6 +24,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   build:
+    if: inputs.mode != 'resume'
     strategy:
       fail-fast: false
       matrix: &platforms
@@ -40,6 +42,7 @@ jobs:
           python-version: '3.12'
       - &dist
         name: Install verified dist binary
+        if: inputs.mode != 'resume'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -58,6 +61,9 @@ jobs:
 
   package:
     needs: build
+    if: >-
+      !cancelled() && (needs.build.result == 'success' ||
+      (inputs.mode == 'resume' && needs.build.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -73,21 +79,45 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.mode != 'resume'
         with:
           pattern: native-*
           merge-multiple: true
           path: target/distrib
       - run: python scripts/release.py package
+        if: inputs.mode != 'resume'
       - id: version
         run: |
           version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]]
           channel=latest
           if [[ "$version" == *-beta.* ]]; then channel=beta; fi
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
           echo "Link v$version · npm $channel · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Recover immutable assets without rebuilding or moving a tag
+        if: inputs.mode == 'resume'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .immutable)" = true
+          # Only workflow repairs are allowed between the tag and a resumed run.
+          gh api "repos/$GITHUB_REPOSITORY/compare/$TAG...$GITHUB_SHA" |
+            jq -e '(.status == "identical" or .status == "ahead") and
+                   all(.files[]; .filename == ".github/workflows/release.yml" and .status == "modified")'
+          gh release download "$TAG" --pattern '*' --dir target/release-assets
+          gh release verify-asset "$TAG" target/release-assets/SHA256SUMS
+          cd target/release-assets
+          sha256sum --strict -c SHA256SUMS
+          grep -Fqx "$(sha256sum "novnski-link-${TAG#v}.tgz")" SHA256SUMS
+          grep -Fqx "$(sha256sum link.rb)" SHA256SUMS
+      - name: Check the package before approval
+        env:
+          CHANNEL: ${{ steps.version.outputs.channel }}
+        run: |
           cat target/release-assets/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
-          npm publish target/release-assets/*.tgz --dry-run --access public --tag "$channel"
+          npm publish target/release-assets/*.tgz --dry-run --access public --tag "$CHANNEL"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets
@@ -96,6 +126,7 @@ jobs:
 
   install:
     needs: package
+    if: "!cancelled() && needs.package.result == 'success'"
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -120,11 +151,15 @@ jobs:
 
   release:
     needs: [checks, package, install]
-    if: inputs.mode != 'dry-run' && github.ref == 'refs/heads/main' && github.repository == 'novnski/link'
+    if: >-
+      !cancelled() && needs.checks.result == 'success' && needs.package.result == 'success' &&
+      needs.install.result == 'success' && inputs.mode != 'dry-run' &&
+      github.ref == 'refs/heads/main' && github.repository == 'novnski/link'
     runs-on: ubuntu-24.04
     environment: release
     permissions:
       contents: write
+      attestations: read
     timeout-minutes: 10
     steps:
       - *assets
@@ -143,16 +178,26 @@ jobs:
             exit 1
           fi
           test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
-          test "$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq "map(select(.ref == \"refs/tags/$TAG\")) | length")" = 0
-          flags=(--latest)
-          if [[ "$CHANNEL" == beta ]]; then flags=(--prerelease --latest=false); fi
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "Link $TAG" \
-            --generate-notes "${flags[@]}" ./*
-          gh release verify-asset "$TAG" SHA256SUMS
+          if [[ "$MODE" != resume ]]; then
+            test "$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq "map(select(.ref == \"refs/tags/$TAG\")) | length")" = 0
+            flags=(--latest)
+            if [[ "$CHANNEL" == beta ]]; then flags=(--prerelease --latest=false); fi
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "Link $TAG" \
+              --generate-notes "${flags[@]}" ./*
+          fi
+          # The tag can be visible before GitHub has indexed its attestation.
+          for delay in 0 3 6 12 24 45; do
+            sleep "$delay"
+            if gh release verify-asset "$TAG" SHA256SUMS; then exit 0; fi
+          done
+          echo "::error::Could not verify the immutable release. Use resume once its attestation is available."
+          exit 1
 
   npm:
     needs: [release, package]
-    if: inputs.mode == 'publish'
+    if: >-
+      !cancelled() && needs.release.result == 'success' &&
+      (inputs.mode == 'publish' || inputs.mode == 'resume')
     runs-on: ubuntu-24.04
     environment: npm
     permissions:
@@ -175,13 +220,20 @@ jobs:
           if ! npm view "$spec" dist.integrity >/dev/null 2>&1; then
             npm publish "./$file" --access public --tag "$CHANNEL"
           fi
-          test "$(npm view "$spec" dist.integrity)" = "$expected"
+          for delay in 0 3 6 12 24 45; do
+            sleep "$delay"
+            actual=$(npm view "$spec" dist.integrity --prefer-online 2>/dev/null || true)
+            if [[ -n "$actual" ]]; then break; fi
+          done
+          test "$actual" = "$expected"
           test "$(npm view "@novnski/link@$CHANNEL" version)" = "${TAG#v}"
           test "$(npx --yes "$spec" --version)" = "mlink ${TAG#v}"
 
   homebrew:
     needs: [release, package]
-    if: inputs.mode == 'publish' && needs.package.outputs.channel == 'latest'
+    if: >-
+      !cancelled() && needs.release.result == 'success' && needs.package.outputs.channel == 'latest' &&
+      (inputs.mode == 'publish' || inputs.mode == 'resume')
     runs-on: ubuntu-24.04
     environment: homebrew
     timeout-minutes: 10
