@@ -17,9 +17,31 @@ use std::collections::HashMap;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
+/// Persist Homebrew's stable opt path only when it points at this exact binary.
+/// Never search PATH for a replacement executable for a login job or MCP client.
+fn installed_executable() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    #[cfg(unix)]
+    {
+        let real = exe.canonicalize()?;
+        // <prefix>/Cellar/link/<version>/bin/mlink
+        if let Some(prefix) = real.ancestors().nth(5)
+            && let Ok(relative) = real.strip_prefix(prefix.join("Cellar/link"))
+            && relative.components().count() == 3
+            && relative.ends_with("bin/mlink")
+        {
+            let stable = prefix.join("opt/link/bin/mlink");
+            if stable.canonicalize().is_ok_and(|path| path == real) {
+                return Ok(stable);
+            }
+        }
+    }
+    Ok(exe)
+}
+
 #[derive(Parser, Debug)]
 #[command(
-    name = "link",
+    name = "mlink",
     version,
     about = "Ultra-fast, sub-10MB Rust port of Executor — everything your agent needs, drivable as code",
     long_about = "Link runs TypeScript/JavaScript apps, remote MCP proxies, OpenAPI specs, and GraphQL APIs behind one MCP endpoint (/mcp or stdio) with encrypted downstream credentials and sub-10MB RAM."
@@ -181,7 +203,7 @@ pub enum Commands {
 
     /// Show full descriptions and TypeScript signatures for exact tool paths
     Describe {
-        /// Exact tool paths from `link search` (1..=20)
+        /// Exact tool paths from `mlink search` (1..=20)
         #[arg(required = true)]
         paths: Vec<String>,
     },
@@ -531,7 +553,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         config.key_storage = mode;
     }
     config.load_profile_options()?;
-    // Default command when invoked as bare `link`
+    // Default command when invoked as bare `mlink`
     let command = match cli.command {
         Some(c) => c,
         None => {
@@ -621,7 +643,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         && daemon::managed(&config)
     {
         if daemon::probe_running_daemon(&config).await.is_none() {
-            return Err("Link is managed but unavailable. Run link service start.".into());
+            return Err("Link is managed but unavailable. Run mlink service start.".into());
         }
         cli.server = daemon::read_service_url(&config);
         if cli.server.is_none() {
@@ -678,7 +700,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             .server
             .clone()
             .or_else(|| daemon::read_service_url(&config))
-            .ok_or("Start Link first with link service start")?;
+            .ok_or("Start Link first with mlink service start")?;
         if let Commands::Auth { action } = command {
             return gateway::auth(&config, &url, action).await;
         }
@@ -777,7 +799,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             crate::gateway::access::protect(&config)?;
             let engine = LinkEngine::open(config.clone())?;
             eprintln!(
-                "link v{} listening on http://{}:{} (MCP: http://{}:{}/mcp, approvals: {:?})",
+                "mlink v{} listening on http://{}:{} (MCP: http://{}:{}/mcp, approvals: {:?})",
                 env!("CARGO_PKG_VERSION"),
                 config.host,
                 config.port,
@@ -873,7 +895,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                 && let Some(url) = daemon::read_service_url(&config)
             {
                 if daemon::probe_running_daemon(&config).await.is_none() {
-                    return Err("Registered gateway unavailable. Try link service status.".into());
+                    return Err("Registered gateway unavailable. Try mlink service status.".into());
                 }
                 return tui::run_client(&config, url).await;
             }

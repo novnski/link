@@ -8,12 +8,12 @@ Use current stable Rust and Xcode, including its Metal build tools for the upstr
 
 ```sh
 cargo build --locked --release
-./target/release/link service start
+./target/release/mlink service start
 ./desktop/build-macos.sh
 open desktop/target/Link.app
 ```
 
-The bundle is ad hoc signed for local use. Quit an older window before replacing the application. Copy `desktop/target/Link.app` into Applications and run `link desktop` to reopen it.
+The bundle is ad hoc signed for local use. Quit an older window before replacing the application. Copy `desktop/target/Link.app` into Applications and run `mlink desktop` to reopen it.
 
 For a different local profile, set `LINK_DATA_DIR` when launching the executable. The optional `--background` flag opens the same window without requesting focus.
 

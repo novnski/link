@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -61,10 +62,13 @@ jobs:
           python-version: '3.12'
       - name: Exercise scoped access, clients, approvals and MCP
         if: runner.os != 'Windows'
-        run: python tests/final_e2e.py target/debug/link target/final-e2e.json
+        run: python tests/final_e2e.py target/debug/mlink target/final-e2e.json
       - name: Exercise provider and credential flows
         if: runner.os != 'Windows'
-        run: python tests/gateway_e2e.py target/debug/link --output target/gateway-e2e.json
+        run: python tests/gateway_e2e.py target/debug/mlink --output target/gateway-e2e.json
+      - name: Remove the old Homebrew version and reconnect
+        if: runner.os != 'Windows'
+        run: python tests/upgrade_e2e.py target/debug/mlink target/upgrade-e2e.json
       - name: Save sanitized end-to-end receipts
         if: runner.os != 'Windows' && always()
         uses: actions/upload-artifact@v4

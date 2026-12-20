@@ -4,13 +4,23 @@ Use one long-running gateway per data directory. The CLI, terminal and native wi
 
 ## Start locally
 
-Run `link service start --port 4312` and then `link service status`. Start the desktop or TUI after the service reports ready. The service binds to loopback by default. Keep the gateway on a trusted machine. A holder of its bearer can manage the profile, including changing tool permissions.
+Run `mlink service start --port 4312` and then `mlink service status`. Start the desktop or TUI after the service reports ready. The service binds to loopback by default. Keep the gateway on a trusted machine. A holder of its bearer can manage the profile, including changing tool permissions.
 
-For stdio use `link mcp`. For HTTP use the reported MCP URL. Provide the contents of `gateway.token` as the bearer using the client's protected secret mechanism. Never put credentials in a URL. The local Link CLI discovers the registered endpoint and credential automatically. A separate explicit server can use `LINK_SERVER` and `LINK_SERVER_TOKEN`. Do not expose the unencrypted local HTTP listener to the network.
+For stdio use `mlink mcp`. For HTTP use the reported MCP URL. Provide the contents of `gateway.token` as the bearer using the client's protected secret mechanism. Never put credentials in a URL. The local Link CLI discovers the registered endpoint and credential automatically. A separate explicit server can use `LINK_SERVER` and `LINK_SERVER_TOKEN`. Do not expose the unencrypted local HTTP listener to the network.
 
-On macOS, first put the executable in a stable location. Run `link service install --port 4312` **instead of** starting an ordinary background process. If you already started one, stop it first. Installation creates a per-profile user LaunchAgent, starts it, and disables local activity history for that job. It uses the file-backed key and model approvals. Use `link service restart` after updating the binary. The registered job retains its endpoint. `link service stop` unloads the job for the current session. `link service uninstall` also removes its login registration and keeps the data directory.
+On macOS, first put the executable in a stable location. Run `mlink service install --port 4312` **instead of** starting an ordinary background process. If you already started one, stop it first. Installation creates a per-profile user LaunchAgent, starts it, and disables local activity history for that job. It uses the file-backed key and model approvals. Use `mlink service restart` after updating the binary. The registered job retains its endpoint. `mlink service stop` unloads the job for the current session. `mlink service uninstall` also removes its login registration and keeps the data directory.
 
-The desktop reads the running gateway's endpoint and local bearer. It does not serve requests or open the credential database. See [desktop controls](../desktop/README.md). The terminal uses the active gateway when present. For a disposable offline app workspace, use `link --data-dir /path/to/scratch --standalone tui`.
+The desktop reads the running gateway's endpoint and local bearer. It does not serve requests or open the credential database. See [desktop controls](../desktop/README.md). The terminal uses the active gateway when present. For a disposable offline app workspace, use `mlink --data-dir /path/to/scratch --standalone tui`.
+
+## Upgrade the CLI
+
+Link's executable changed from `link` to `mlink`. The application, profile path, keychain identity, login job label and MCP server name are unchanged. Use the same profile and port throughout. Stop the service and back up the complete private profile before upgrading. If you still use the old binary, invoke it by its known absolute path to avoid the system `link` command.
+
+1. Install `mlink` in a persistent location. Check `mlink --version`. Use a global npm install, Homebrew or the standalone binary for saved commands. An npx cache can be cleared.
+2. For an existing macOS login job that points at the old executable, use `mlink service uninstall`, then `mlink service install --port 4312` with your original port. This preserves the profile. Otherwise restart your regular service with `mlink service start --port 4312`.
+3. Check `mlink service status` and `mlink connections`. Preview changes with `mlink connect --client cursor --dry-run`, substituting your original clients and profile flags. Repeat without `--dry-run` to back up and verify the configuration. For custom client entries, update only the executable path and keep the existing arguments.
+
+New Homebrew registrations use the stable `opt/link/bin/mlink` path after checking that it resolves to the running binary. Future upgrades within the same package manager normally need only a service restart. On Windows, stop the service before replacing the running executable.
 
 ## Migrate a single-user profile
 
@@ -18,11 +28,11 @@ Back up the source, stop changes to it and use an empty destination. The importe
 
 ```sh
 export LINK_DATA_DIR="$HOME/.link-import"
-link import-executor --from /path/to/source --dry-run
-link import-executor --from /path/to/source
-link service start --port 4312
-link connections
-link auth status
+mlink import-executor --from /path/to/source --dry-run
+mlink import-executor --from /path/to/source
+mlink service start --port 4312
+mlink connections
+mlink auth status
 ```
 
 The dry run may initialize an empty Link database and local vault key. It does not commit imported connections or the source bearer. Compare the resulting tool inventory with your source before redirecting any client. To preserve the old endpoint, stop the original service and use its port. OAuth callback ports must match the registered redirect. Avoid running two profiles that renew the same grant.
@@ -32,14 +42,14 @@ For recovery, stop Link first. Preserve the whole private profile, including the
 ## Inspect and refresh
 
 ```sh
-link auth status demo --json
-link auth refresh demo --silent
-link auth refresh demo --browser --wait
-link auth cancel demo
-link refresh demo
+mlink auth status demo --json
+mlink auth refresh demo --silent
+mlink auth refresh demo --browser --wait
+mlink auth cancel demo
+mlink refresh demo
 ```
 
-These are separate examples. Replace `demo` with a unique integration slug or full saved address. A plain `auth refresh` tries silent renewal when possible, then interactive sign-in if the provider supports it. `--silent` never opens a browser. `--browser` explicitly requests sign-in on the gateway machine. `--wait` follows the attempt until it ends. `link refresh` fetches tool definitions.
+These are separate examples. Replace `demo` with a unique integration slug or full saved address. A plain `auth refresh` tries silent renewal when possible, then interactive sign-in if the provider supports it. `--silent` never opens a browser. `--browser` explicitly requests sign-in on the gateway machine. `--wait` follows the attempt until it ends. `mlink refresh` fetches tool definitions.
 
 The last successful renewal belongs to the connection. A failed or cancelled attempt leaves it unchanged. A helper that can only verify an existing login records verification separately, so a check cannot falsely claim a token was renewed. An unavailable renewal method means the gateway has no supported way to replace that credential.
 
@@ -48,14 +58,14 @@ The optional `--helpers` import argument points to a private JSON map keyed by e
 ## Change saved tool access
 
 ```sh
-link access tools.demo.user.default
-link access tools.demo.user.default ask
-link access tools.demo.user.default.read approve
-link access tools.demo.user.default.write block
-link access tools.demo.user.default.read inherit
+mlink access tools.demo.user.default
+mlink access tools.demo.user.default ask
+mlink access tools.demo.user.default.read approve
+mlink access tools.demo.user.default.write block
+mlink access tools.demo.user.default.read inherit
 ```
 
-Use exact addresses from `link connections` and `link search`. An explicit tool rule takes precedence over a connection default. Choosing `inherit` removes the selected override and restores the next rule, ultimately falling back to the imported or discovered policy. A connection default affects future tools too. Changes are checked at execution time. Terminal and desktop editors reject stale writes and can reload the latest rule.
+Use exact addresses from `mlink connections` and `mlink search`. An explicit tool rule takes precedence over a connection default. Choosing `inherit` removes the selected override and restores the next rule, ultimately falling back to the imported or discovered policy. A connection default affects future tools too. Changes are checked at execution time. Terminal and desktop editors reject stale writes and can reload the latest rule.
 
 ## Connector approvals and policy order
 
@@ -97,7 +107,7 @@ For OAuth providers with separate HTTPS origins, set `LINK_OAUTH_ENDPOINTS` to a
 
 ## Import checks and catalog recovery
 
-Run `link import-executor --from /path/to/export --dry-run` offline. Review compatibility counts and row diagnostics first. Use a new destination for address collisions. If interrupted, leave the source alone, stop Link, preserve the entire destination including sidecars, and repeat the dry run. A committed import reports a collision on retry. An uncommitted transaction rolls back and a matching control token may already exist. Never combine a database and key from different snapshots. Rotated remote tokens can require a fresh sign-in after restoring an older snapshot.
+Run `mlink import-executor --from /path/to/export --dry-run` offline. Review compatibility counts and row diagnostics first. Use a new destination for address collisions. If interrupted, leave the source alone, stop Link, preserve the entire destination including sidecars, and repeat the dry run. A committed import reports a collision on retry. An uncommitted transaction rolls back and a matching control token may already exist. Never combine a database and key from different snapshots. Rotated remote tokens can require a fresh sign-in after restoring an older snapshot.
 
 Native and saved tools appear in the shared connection catalog. Rows advertise their capabilities. The native catalog retains encrypted metadata across restarts. Refresh a native app by slug to update discovery. Failed discovery preserves its last usable catalog. Saved tool aliases are reserved across refreshes, and grants on deleted tools are removed.
 
@@ -106,26 +116,26 @@ Native and saved tools appear in the shared connection catalog. Rows advertise t
 Use a private JSON file owned by the current user with mode 0600. For a remote public MCP server, use a file such as `{"label":"Example","transport":"http","endpoint":"https://api.example.org/mcp"}`. Supply secrets only inside this protected file. Optional `values` map keys are referenced by `placements` entries with `carrier`, `name`, `variable` and optional `prefix`.
 
 ```sh
-link connection add demo --file /private/path/connection.json
-link refresh demo
-link connection edit demo --file /private/path/replacement.json
-link connection remove demo
-link connection remove demo --confirm tools.demo.user.default
+mlink connection add demo --file /private/path/connection.json
+mlink refresh demo
+mlink connection edit demo --file /private/path/replacement.json
+mlink connection remove demo
+mlink connection remove demo --confirm tools.demo.user.default
 ```
 
 Editing replaces the definition and clears the previous catalog and access overrides. Rediscover tools after an edit. The first remove command previews the affected address and tool count. The second confirms it. The authenticated control endpoint is `POST /api/gateway/manage` with `action`, `slug`, `config` or `confirm`.
 
-For a registered OAuth public client, add an `oauth` object with `issuer`, `authorize`, `token`, `client`, `resource`, `redirect` and optional `scope`. Set `resource` to the exact MCP endpoint and register the gateway's loopback `/api/oauth/callback` URL. Use `link auth refresh demo --browser` for initial authorization. No grant is stored until the callback and token exchange succeed. After authorization use `link auth refresh demo --silent` when a refresh token was issued.
+For a registered OAuth public client, add an `oauth` object with `issuer`, `authorize`, `token`, `client`, `resource`, `redirect` and optional `scope`. Set `resource` to the exact MCP endpoint and register the gateway's loopback `/api/oauth/callback` URL. Use `mlink auth refresh demo --browser` for initial authorization. No grant is stored until the callback and token exchange succeed. After authorization use `mlink auth refresh demo --silent` when a refresh token was issued.
 
 ## Scoped stdio providers
 
 Use `--allow-read /absolute/project`, `--allow-write /absolute/output` and `--no-network` with `apps import-mcp`. For saved connections use `processScope` with `allowedReadPaths`, `allowedWritePaths` and `allowNetwork`. Include required runtime directories for interpreters outside system paths. The profile cannot overlap a granted directory. Existing definitions without a scope remain unscoped. An explicit `--unscoped` or `{"mode":"off"}` disables isolation.
 
-macOS uses sandbox-exec. Linux requires Bubblewrap at `/usr/bin/bwrap`. A requested scope fails closed if the platform cannot apply it. The isolated provider test is `python3 tests/stdio_e2e.py target/release/link target/stdio.json`. It measures 300 calls across six clients, checks process reuse and waits for idle exit.
+macOS uses sandbox-exec. Linux requires Bubblewrap at `/usr/bin/bwrap`. A requested scope fails closed if the platform cannot apply it. The isolated provider test is `python3 tests/stdio_e2e.py target/release/mlink target/stdio.json`. It measures 300 calls across six clients, checks process reuse and waits for idle exit.
 
 ## Select the MCP tool list
 
-The default `codemode` exposes six core tools. Use `link mcp --tool-mode per-app` for one router per app or saved connection. Pass `tool` and `input` to a router. Use `link mcp --tool-mode direct` for individual operations with their input schemas, plus `resume`. The HTTP equivalents use `/mcp?tool_mode=per-app` or `/mcp?tool_mode=direct`. Every mode uses the same approval and access checks.
+The default `codemode` exposes six core tools. Use `mlink mcp --tool-mode per-app` for one router per app or saved connection. Pass `tool` and `input` to a router. Use `mlink mcp --tool-mode direct` for individual operations with their input schemas, plus `resume`. The HTTP equivalents use `/mcp?tool_mode=per-app` or `/mcp?tool_mode=direct`. Every mode uses the same approval and access checks.
 
 For a persistent default, place `{"tool_mode":"direct","direct_max_tools":150,"max_result_bytes":65536}` in the profile's `profile.json`. Restart the gateway. Environment overrides are `LINK_TOOL_MODE`, `LINK_DIRECT_MAX_TOOLS` and `LINK_MCP_MAX_RESULT_BYTES`. A capped list includes a truncation notice. Unlisted names are rejected.
 
@@ -154,15 +164,15 @@ Discovery indexes public tool metadata in SQLite FTS5 using weighted BM25 rankin
 
 ## Client access and profile keys
 
-Use `link profiles create coding --allow github,linear --read-only` to create a restricted `/mcp/coding` endpoint. Store its bearer immediately. Link retains a hash. Use `profiles edit`, `list`, `rotate-token` and `delete` to manage access. A member may be an app slug, a full saved connection address or `*`. Named profiles omit administrative builtins. Use `link mcp --profile coding` for local stdio.
+Use `mlink profiles create coding --allow github,linear --read-only` to create a restricted `/mcp/coding` endpoint. Store its bearer immediately. Link retains a hash. Use `profiles edit`, `list`, `rotate-token` and `delete` to manage access. A member may be an app slug, a full saved connection address or `*`. Named profiles omit administrative builtins. Use `mlink mcp --profile coding` for local stdio.
 
-Inspect `link clients`, then preview `link connect --client cursor,codex --profile coding --dry-run`. Omit the dry-run flag to back up each file and verify initialization. Use `link disconnect cursor codex` to remove the Link entries. The default transport is stdio. Codex HTTP setup uses `LINK_SERVER_TOKEN` from the client environment.
+Inspect `mlink clients`, then preview `mlink connect --client cursor,codex --profile coding --dry-run`. Omit the dry-run flag to back up each file and verify initialization. Use `mlink disconnect cursor codex` to remove the Link entries. The default transport is stdio. Codex HTTP setup uses `LINK_SERVER_TOKEN` from the client environment.
 
-New interactive profiles use native key storage on macOS and Windows. Linux uses the Secret Service via secret-tool when available. Headless and CI profiles can choose `LINK_KEY_STORAGE=file`. Existing key files continue to work. Stop Link and back up your entire private profile before migrating. Check `link keys status`, then run `link keys migrate-to-keychain` or `link keys export-to-file`. The keychain entry is specific to the canonical profile path. Export before moving it. An explicit `LINK_ENCRYPTION_KEY` takes precedence.
+New interactive profiles use native key storage on macOS and Windows. Linux uses the Secret Service via secret-tool when available. Headless and CI profiles can choose `LINK_KEY_STORAGE=file`. Existing key files continue to work. Stop Link and back up your entire private profile before migrating. Check `mlink keys status`, then run `mlink keys migrate-to-keychain` or `mlink keys export-to-file`. The keychain entry is specific to the canonical profile path. Export before moving it. An explicit `LINK_ENCRYPTION_KEY` takes precedence.
 
 ## Review, activity and permissions
 
-Use the desktop workspace (⌘J) or `link approvals list` to review requests. Saved tool descriptions and schemas are compared with their previous approved versions. Inspect the differences with `link access <path>`, Enter in the TUI, or Tool changes in the workspace. A changed operation pauses before execution. Blocked operations stay blocked.
+Use the desktop workspace (⌘J) or `mlink approvals list` to review requests. Saved tool descriptions and schemas are compared with their previous approved versions. Inspect the differences with `mlink access <path>`, Enter in the TUI, or Tool changes in the workspace. A changed operation pauses before execution. Blocked operations stay blocked.
 
 The authenticated `/v1/diagnostics` endpoint reports discovery times and recent activity metadata without payloads. It does not probe providers. Set `LINK_ACTIVITY=off` to disable recording and omit prior activity from diagnostics.
 
@@ -172,9 +182,9 @@ Use `tools.link.accounts.createConnectLink` with the app slug, requirement, scop
 
 ## Native prompts and remembered approvals
 
-Use `link approvals decide ID accept --scope session` for a timed grant or choose `once` or `always`. Review expiry with `link approvals grants`, clear timed grants with `link approvals grants clear` or revoke all remembered choices with `clear-all`. Session length defaults to one hour and can be set with `LINK_APPROVAL_SESSION_SECONDS`. TUI shortcuts on Approvals are a, s, w and c. MCP resume never creates a remembered grant.
+Use `mlink approvals decide ID accept --scope session` for a timed grant or choose `once` or `always`. Review expiry with `mlink approvals grants`, clear timed grants with `mlink approvals grants clear` or revoke all remembered choices with `clear-all`. Session length defaults to one hour and can be set with `LINK_APPROVAL_SESSION_SECONDS`. TUI shortcuts on Approvals are a, s, w and c. MCP resume never creates a remembered grant.
 
-For interactive clients, use `link mcp --elicitation-mode native` or `/mcp?elicitation_mode=native`. Advertise elicitation at initialization. HTTP clients must send the returned session ID, accept event streams and POST responses to server form requests on that session. The original call completes on the open stream.
+For interactive clients, use `mlink mcp --elicitation-mode native` or `/mcp?elicitation_mode=native`. Advertise elicitation at initialization. HTTP clients must send the returned session ID, accept event streams and POST responses to server form requests on that session. The original call completes on the open stream.
 
 ## Extended MCP requests
 
@@ -188,4 +198,4 @@ Keep OAuth configuration in an owner-only connection file. Set `metadataUrl` to 
 
 Set `scopeSeparator`, `tokenRequestFormat` (form or json), `tokenResponsePath` (such as nested.access_token) and `revocationEndpoint` only as needed. Removal attempts revocation. On an insufficient-scope challenge, review the additional permission and start browser sign-in again. Link merges the requested scopes and leaves the retry to you.
 
-To bind a script, set `scriptApp` and `requirement` on the saved connection. The script provider's OAuth endpoints and allowed host must match the grant. Start sign-in through the saved connection in Link, `link auth refresh NAME --browser`, or the app's one-time connection page. The script receives an opaque access-token handle and never receives a refresh token.
+To bind a script, set `scriptApp` and `requirement` on the saved connection. The script provider's OAuth endpoints and allowed host must match the grant. Start sign-in through the saved connection in Link, `mlink auth refresh NAME --browser`, or the app's one-time connection page. The script receives an opaque access-token handle and never receives a refresh token.

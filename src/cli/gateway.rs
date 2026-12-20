@@ -87,7 +87,7 @@ pub async fn auth(config: &Config, base: &str, action: AuthAction) -> Result<(),
     };
     let mut rows = select(&data);
     if selector.is_some() && rows.len() != 1 {
-        return Err("Choose an exact address from link connections".into());
+        return Err("Choose an exact address from mlink connections".into());
     }
     if op != "status" {
         let result: Value = client
@@ -150,7 +150,7 @@ pub async fn auth(config: &Config, base: &str, action: AuthAction) -> Result<(),
             }
             if row["pendingUntil"].is_string() {
                 println!(
-                    "  Complete sign-in on the machine running Link. Check link auth status for the result."
+                    "  Complete sign-in on the machine running Link. Check mlink auth status for the result."
                 );
             }
             if let Some(e) = row["lastFailure"].as_str() {

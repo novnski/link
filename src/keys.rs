@@ -105,12 +105,12 @@ pub fn load(c: &Config) -> Result<(Vault, &'static str), String> {
     }
     if mode == "file" || mode == "auto" && c.key_file_path().exists() && !marker(c).exists() {
         if marker(c).exists() && !c.key_file_path().exists() {
-            return Err("Use link keys export-to-file first".into());
+            return Err("Use mlink keys export-to-file first".into());
         }
         return Ok((file(c)?, "file"));
     }
     if mode == "os" && c.key_file_path().exists() && !marker(c).exists() {
-        return Err("Run link keys migrate-to-keychain first".into());
+        return Err("Run mlink keys migrate-to-keychain first".into());
     }
     let native_key = native(&account(c)?, None);
     let vault = match native_key {

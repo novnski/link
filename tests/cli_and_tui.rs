@@ -7,7 +7,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn link_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_link")
+    env!("CARGO_BIN_EXE_mlink")
 }
 
 #[test]

@@ -20,11 +20,11 @@ git switch -c fix/short-description
 cargo build --locked
 export LINK_DATA_DIR="$(mktemp -d)"
 unset LINK_SERVER LINK_SERVER_TOKEN EXECUTOR_SERVER
-./target/debug/link --version
-./target/debug/link --standalone apps list
+./target/debug/mlink --version
+./target/debug/mlink --standalone apps list
 ```
 
-Use the binary in `target/debug` to avoid running a system utility with the same name. Keep development profiles separate from daily work. Use generated credentials and loopback services. Never attach a profile, access key, browser URL with a query string, raw request log or production screenshot.
+Use the binary in `target/debug` to test your local changes. Keep development profiles separate from daily work. Use generated credentials and loopback services. Never attach a profile, access key, browser URL with a query string, raw request log or production screenshot.
 
 ## Find the relevant code
 
@@ -45,7 +45,7 @@ Describe the expected result and relevant failure cases before implementing a fi
 cargo build --locked
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
-python3 tests/gateway_e2e.py target/debug/link --output target/gateway-e2e.json
+python3 tests/gateway_e2e.py target/debug/mlink --output target/gateway-e2e.json
 git diff --check
 ```
 

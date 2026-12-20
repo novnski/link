@@ -163,7 +163,7 @@ impl Backend {
             Self::Local(e) => match op {
                 "access" => e.set_access(&args),
                 "refresh" => e.refresh_catalog(&e.selected(&args)?).await,
-                _ => Err("Start the gateway with link service start to renew credentials.".into()),
+                _ => Err("Start the gateway with mlink service start to renew credentials.".into()),
             },
         }
     }

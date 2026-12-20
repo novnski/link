@@ -8,9 +8,9 @@ Build the CLI and run each journey with a fresh, temporary profile. The scripts 
 
 ```sh
 cargo build --locked --release
-LINK_CHECK_HISTORY=1 python3 tests/daemon_e2e.py target/release/link target/daemon-e2e.json
-python3 tests/transport_e2e.py target/release/link target/transport-e2e.json
-python3 tests/connectors_e2e.py target/release/link target/connectors-e2e.json
+LINK_CHECK_HISTORY=1 python3 tests/daemon_e2e.py target/release/mlink target/daemon-e2e.json
+python3 tests/transport_e2e.py target/release/mlink target/transport-e2e.json
+python3 tests/connectors_e2e.py target/release/mlink target/connectors-e2e.json
 ```
 
 The daemon journey checks script limits, account restrictions, rollback after a failed write, parallel requests, independent pauses and redacted activity. The transport journey runs a real stdio proxy against a loopback server, including a mismatched PID, HTTP errors and streaming responses. The connector journey checks policy order on import, upgrade and refresh, model and automatic approvals, authenticated OpenAPI downloads and typed GraphQL variables.
@@ -22,14 +22,14 @@ For a second GraphQL check, install `graphql-core==3.2.6` in a disposable Python
 For credential renewal, build the binary with `cargo build --locked`, then run the loopback test with Python 3.11 or newer on macOS or Linux.
 
 ```sh
-python3 tests/gateway_e2e.py target/debug/link --output target/gateway-e2e.json
+python3 tests/gateway_e2e.py target/debug/mlink --output target/gateway-e2e.json
 ```
 
 This creates an isolated profile with generated credentials, imports it into a real Link process and exercises the CLI and HTTP control plane. A local authorization server and a temporary browser handoff replace external accounts. The assertions cover single-flight rotation, status notifications, cancellation, stale callbacks, preservation after refusal, restart and credential storage. No real browser or accounts are needed. A successful run emits a JSON receipt containing only check names and results.
 For the interactive journey install tmux and run the same check with `--tui`.
 
 ```sh
-python3 tests/gateway_e2e.py target/debug/link --tui --output target/gateway-e2e.json
+python3 tests/gateway_e2e.py target/debug/mlink --tui --output target/gateway-e2e.json
 ```
 
 The additional journey uses a private tmux socket. It resolves an approval created by the CLI, inspects a filtered tool, changes an access rule and reads the result back through the gateway. It also resizes the live terminal, verifies mixed-script input and checks clean exit. A text capture of the synthetic connection screen is saved beside the JSON receipt.
@@ -39,8 +39,8 @@ The additional journey uses a private tmux socket. It resolves an approval creat
 Build with `cargo build --locked --release`. The full Unix journey uses Python 3.11+, tmux and a local pseudo-terminal. Its provider, browser and user login are fixtures. No external credentials are required.
 
 ```sh
-python3 tests/gateway_e2e.py target/release/link --tui --terminal-helper --benchmark 1000 --output target/release-check.json
-python3 tests/service_e2e.py target/release/link --output target/service-check.json
+python3 tests/gateway_e2e.py target/release/mlink --tui --terminal-helper --benchmark 1000 --output target/release-check.json
+python3 tests/service_e2e.py target/release/mlink --output target/service-check.json
 ```
 
 The benchmark expands the fixture to 300 tools, measures one cold query and runs 1,000 local requests across four clients, alternating HTTP search and QuickJS execution. It checks each path and removes the extra tools to verify index invalidation. The receipt includes timings in milliseconds. On macOS, `vmmap -summary PID` reports physical footprint and peak. Record RSS separately with `ps -p PID -o rss=` and measure the desktop PID independently.
@@ -48,10 +48,10 @@ The benchmark expands the fixture to 300 tools, measures one cold query and runs
 To test macOS login management explicitly, run the following command from a logged-in graphical session. It briefly installs a unique test LaunchAgent for a temporary profile and removes it on exit.
 
 ```sh
-python3 tests/service_e2e.py target/release/link --launchd --output target/launchd-check.json
+python3 tests/service_e2e.py target/release/mlink --launchd --output target/launchd-check.json
 ```
 
-For the installed desktop, open a disposable profile and verify connection search, a tool override, a changed connection default and restoration through Inherit. Verify the effective result independently with `link access` before and after tool discovery. Close the last window and check the original gateway PID is still ready.
+For the installed desktop, open a disposable profile and verify connection search, a tool override, a changed connection default and restoration through Inherit. Verify the effective result independently with `mlink access` before and after tool discovery. Close the last window and check the original gateway PID is still ready.
 
 ## Container runtime
 
@@ -59,7 +59,7 @@ Build and run without networking to verify the glibc allocator, non-root identit
 
 ```sh
 docker build -t link-local .
-docker run --rm --network none --entrypoint /bin/sh link-local -ec 'test "$(id -u)" = 10001 && test -w /data && getconf GNU_LIBC_VERSION && link --standalone execute --code "return (new Array(20000).fill(1)).length" && test -s /data/link.db'
+docker run --rm --network none --entrypoint /bin/sh link-local -ec 'test "$(id -u)" = 10001 && test -w /data && getconf GNU_LIBC_VERSION && mlink --standalone execute --code "return (new Array(20000).fill(1)).length" && test -s /data/link.db'
 ```
 
 For a bind-mounted profile, give UID 10001 access to the intended directory before starting the container.
@@ -67,7 +67,7 @@ For a bind-mounted profile, give UID 10001 access to the intended directory befo
 ## Larger discovery workload
 
 ```sh
-python3 tests/gateway_e2e.py target/release/link --catalog-size 1000 --benchmark 1000 --tui --terminal-helper --output target/search-release.json
+python3 tests/gateway_e2e.py target/release/mlink --catalog-size 1000 --benchmark 1000 --tui --terminal-helper --output target/search-release.json
 ```
 
 The receipt separates process footprint before and immediately after discovery from startup with the populated profile and the footprint after the search run. The test restarts the service between discovery and search, checks all 1,000 results across four clients and removes the expanded catalog to check invalidation. Use the same platform and build profile when comparing memory.
@@ -78,8 +78,8 @@ The receipt separates process footprint before and immediately after discovery f
 
 ```sh
 LINK_KEY_STORAGE=file cargo test --locked --all-targets
-python3 tests/final_e2e.py target/debug/link target/final-e2e.json
-python3 tests/gateway_e2e.py target/debug/link --output target/gateway-e2e.json
+python3 tests/final_e2e.py target/debug/mlink target/final-e2e.json
+python3 tests/gateway_e2e.py target/debug/mlink --output target/gateway-e2e.json
 ```
 
 On macOS the optional `tests/keychain_e2e.py` creates and removes two temporary profile keys in the login keychain. It verifies file-to-Keychain migration and reverse export. The native desktop journey is described in the [desktop guide](../desktop/README.md).

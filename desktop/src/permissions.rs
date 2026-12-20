@@ -446,7 +446,10 @@ fn wrap(out: &mut Vec<(bool, String)>, s: &str, code: bool) {
                 columns += width;
             }
             if out.len() >= 512 {
-                out.push((false, "More detail available through link describe.".into()));
+                out.push((
+                    false,
+                    "More detail available through mlink describe.".into(),
+                ));
                 return;
             }
         }

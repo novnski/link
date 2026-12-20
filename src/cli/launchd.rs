@@ -133,14 +133,16 @@ pub async fn install(c: &Config, port: u16) -> Result<Value, String> {
     c.ensure_dirs().map_err(io)?;
     let a = Agent::new(c)?;
     if a.file.exists() || a.loaded()? || probe_running_daemon(c).await.is_some() {
-        return Err("A service already exists for this profile. Check link service status.".into());
+        return Err(
+            "A service already exists for this profile. Check mlink service status.".into(),
+        );
     }
     // Preflight the port before registering a job with KeepAlive.
     drop(
         std::net::TcpListener::bind(("127.0.0.1", port))
             .map_err(|_| "Local service port is busy")?,
     );
-    let exe = std::env::current_exe().map_err(io)?;
+    let exe = super::installed_executable().map_err(io)?;
     let bin = escape(exe.to_str().ok_or("Invalid program path")?);
     let root = escape(a.root.to_str().ok_or("Invalid profile path")?);
     let path = escape(&std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()));

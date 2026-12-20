@@ -988,7 +988,7 @@ fn render_playground_tab(frame: &mut Frame, area: Rect, state: &TuiState) {
 fn render_accounts_tab(frame: &mut Frame, area: Rect, state: &TuiState) {
     let items: Vec<ListItem> = if state.accounts.is_empty() {
         vec![ListItem::new(
-            "No saved accounts yet. Add one via: link accounts add --provider <prv_...> --label \"My Key\" --fields '{\"token\":\"...\"}'",
+            "No saved accounts yet. Add one via: mlink accounts add --provider <prv_...> --label \"My Key\" --fields '{\"token\":\"...\"}'",
         )]
     } else {
         state

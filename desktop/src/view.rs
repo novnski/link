@@ -620,7 +620,7 @@ impl Panel {
         } else if !self.online {
             (
                 "Gateway offline",
-                "Run link service start. This window reconnects automatically.",
+                "Run mlink service start. This window reconnects automatically.",
             )
         } else if !self.query.is_empty() {
             ("No results", "Try a different name or clear the search.")

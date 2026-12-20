@@ -127,9 +127,9 @@ const rows = await ctx.sql.query("SELECT id, body FROM notes");
         r#"# Importing MCP Servers, OpenAPI Specs & GraphQL APIs
 
 You can import external services without writing boilerplate:
-- Remote MCP (HTTP or stdio): `tools.link.apps.importMcp({ name, url, headers })` or `link apps import-mcp`
-- OpenAPI 3.x (JSON or YAML): `tools.link.apps.importOpenApi({ name, specUrl, baseUrl })` or `link apps import-openapi`
-- GraphQL endpoint: `tools.link.apps.importGraphQl({ name, endpoint, headers })` or `link apps import-graphql`
+- Remote MCP (HTTP or stdio): `tools.link.apps.importMcp({ name, url, headers })` or `mlink apps import-mcp`
+- OpenAPI 3.x (JSON or YAML): `tools.link.apps.importOpenApi({ name, specUrl, baseUrl })` or `mlink apps import-openapi`
+- GraphQL endpoint: `tools.link.apps.importGraphQl({ name, endpoint, headers })` or `mlink apps import-graphql`
 "#
         .to_string(),
     );
@@ -179,7 +179,7 @@ Return `{ type: "image", mimeType, data }`, `{ type: "audio", mimeType, data }`,
             content: r#"# Build a Link App
 
 A Link app is TypeScript or JavaScript source exporting `default defineApp(requirements, definition)` from `"apps"` (or `"link"`).
-Deploy via `tools.link.apps.create` / `tools.link.apps.deploy` or `link apps create --name ... --files ./dir` and `link apps deploy`.
+Deploy via `tools.link.apps.create` / `tools.link.apps.deploy` or `mlink apps create --name ... --files ./dir` and `mlink apps deploy`.
 
 Reference files in this skill:
 - `tools.md`: Declare queries, mutations, routers, schemas, approvals

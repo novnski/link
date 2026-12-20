@@ -4,10 +4,11 @@ version = "0.2.0"
 edition = "2024"
 description = "Ultra-fast, sub-10MB Rust port of Executor — everything your agent needs, drivable as code"
 license = "MIT"
+homepage = "https://github.com/novnski/link#readme"
 repository = "https://github.com/novnski/link"
 
 [[bin]]
-name = "link"
+name = "mlink"
 path = "src/main.rs"
 
 [dependencies]
@@ -66,3 +67,7 @@ codegen-units = 1
 panic = "abort"
 debug = false
 strip = false
+
+[profile.dist]
+inherits = "release"
+strip = "symbols"

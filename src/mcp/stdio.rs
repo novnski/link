@@ -4,7 +4,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 /// Serve MCP over stdio (newline-delimited JSON-RPC 2.0) directly in-process.
-/// Used by `link mcp --standalone` or when no background server is targeted.
+/// Used by `mlink mcp --standalone` or when no background server is targeted.
 pub async fn run_stdio_server(engine: LinkEngine) -> Result<(), String> {
     let mut prompts = super::interactive::Bridge::default();
     prompts.enabled = engine.config.native_prompts;

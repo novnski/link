@@ -18,43 +18,47 @@ Link keeps a bounded index of public tool metadata and reads full schemas on dem
 
 ## Install & Build
 
+Link installs one command, `mlink`. It leaves the system `link` utility alone. Existing profiles keep using `~/.link`, the `LINK_*` variables and the `tools.link` namespace. If you used the old CLI, follow the [upgrade steps](docs/operations.md#upgrade-the-cli) to update saved commands.
+
+Build from source until the first [public release](https://github.com/novnski/link/releases). The [release guide](docs/releases.md) covers npm, npx, Homebrew and standalone installs.
+
 Use current stable Rust and a C toolchain. The desktop builds separately.
 
 ```sh
 git clone https://github.com/novnski/link.git
 cd link
 cargo build --locked --release
-./target/release/link --version
+./target/release/mlink --version
 ```
 
-The examples assume the built executable is first on your PATH. Run `export PATH="$PWD/target/release:$PATH"` in the current shell to try it. Some systems already have a utility named `link`.
+The examples assume `mlink` is on your PATH. For a fresh checkout, run `export PATH="$PWD/target/release:$PATH"` in the current shell.
 
 ## Quick Start
 
 ### 1. Connect your MCP client
 
 ```sh
-link service start --port 4312
-link service status
-link mcp
+mlink service start --port 4312
+mlink service status
+mlink mcp
 ```
 
-Use `link mcp` as the stdio client command. It proxies to the running service. Use `link --standalone mcp` for explicit in-process operation on an isolated profile.
+Use `mlink mcp` as the stdio client command. It proxies to the running service. Use `mlink --standalone mcp` for explicit in-process operation on an isolated profile.
 
 For HTTP, point the client at `http://127.0.0.1:4312/mcp` with a bearer credential from the profile's private `gateway.token` file. Keep the token in the client's protected configuration. See [operations and recovery](docs/operations.md) before importing a profile or configuring a login service.
 
 ### 2. Manage connections
 
 ```sh
-link connections
-link auth status
-link tui
-link desktop    # macOS, after installing Link.app
+mlink connections
+mlink auth status
+mlink tui
+mlink desktop    # macOS, after installing Link.app
 ```
 
 **Connections** opens by default when saved profiles exist. Press **6** to return to it. Use **/** to filter, **← / →** to switch panes and **Enter** to inspect a tool. Press **p** to set access, **f** to refresh discovery, **a** to renew, **b** for browser sign-in or **x** to cancel a pending login. The other tabs cover apps, code execution, accounts, approvals and activity. Press **?** for help.
 
-The desktop and terminal show the same effective access rules and last successful renewal. The connection browser currently covers saved gateway profiles. Native app imports appear in **Apps & Tools** and `link apps list`.
+The desktop and terminal show the same effective access rules and last successful renewal. The connection browser currently covers saved gateway profiles. Native app imports appear in **Apps & Tools** and `mlink apps list`.
 
 ### 3. Build & deploy a TypeScript app
 
@@ -79,27 +83,27 @@ export default defineApp(
 Deploy and run it:
 
 ```sh
-link apps create --name Hello --files ./hello
-link search greet
-link describe tools.hello.greet
-link call tools.hello.greet --input '{"name":"Link"}'
-link execute --code 'return await tools.hello.greet({ name: "Code Mode" })'
+mlink apps create --name Hello --files ./hello
+mlink search greet
+mlink describe tools.hello.greet
+mlink call tools.hello.greet --input '{"name":"Link"}'
+mlink execute --code 'return await tools.hello.greet({ name: "Code Mode" })'
 ```
 
 ### 4. Import MCP servers, OpenAPI specs, or GraphQL APIs
 
 ```sh
 # Remote Streamable HTTP MCP server
-link apps import-mcp --name Example --url https://example.org/mcp
+mlink apps import-mcp --name Example --url https://example.org/mcp
 
 # Local stdio MCP server
-link apps import-mcp --name ExampleLocal --command /path/to/trusted-server
+mlink apps import-mcp --name ExampleLocal --command /path/to/trusted-server
 
 # OpenAPI 3.x spec (JSON or YAML, local file or URL)
-link apps import-openapi --name Petstore --spec-url https://petstore3.swagger.io/api/v3/openapi.json
+mlink apps import-openapi --name Petstore --spec-url https://petstore3.swagger.io/api/v3/openapi.json
 
 # GraphQL endpoint (auto-introspected)
-link apps import-graphql --name Countries --endpoint https://countries.trevorblades.com/graphql
+mlink apps import-graphql --name Countries --endpoint https://countries.trevorblades.com/graphql
 ```
 
 ### 5. Host-locked downstream credentials (AES-256-GCM)
@@ -107,13 +111,13 @@ link apps import-graphql --name Countries --endpoint https://countries.trevorbla
 Declare a provider with `hosts: ["api.github.com"]`. App code only receives an opaque handle (`__link_secret_...`). Link substitutes the real decrypted secret in Rust **only** on requests targeting an allowed host, refuses any other host with `NetworkRefused`, and redacts echoed secrets in responses.
 
 ```sh
-link accounts add --provider prv_... --label "Example" --fields-file /path/to/private-fields.json --host api.github.com
-link accounts link --app github --requirement github --account acc_...
+mlink accounts add --provider prv_... --label "Example" --fields-file /path/to/private-fields.json --host api.github.com
+mlink accounts link --app github --requirement github --account acc_...
 ```
 
 ## MCP Tools
 
-Link exposes 6 core MCP tools over Streamable HTTP (`/mcp`) and stdio (`link mcp`), supporting protocol versions `2026-07-28`, `2025-11-25`, `2025-06-18`, and `2025-03-26`:
+Link exposes 6 core MCP tools over Streamable HTTP (`/mcp`) and stdio (`mlink mcp`), supporting protocol versions `2026-07-28`, `2025-11-25`, `2025-06-18`, and `2025-03-26`:
 
 - `skills` — list/read built-in (`link`, `code-mode`, `app-authoring`) and app-shipped skills
 - `search` — ranked search across tool paths, descriptions, inputs, and account labels with namespace filter & pagination
@@ -125,29 +129,29 @@ Link exposes 6 core MCP tools over Streamable HTTP (`/mcp`) and stdio (`link mcp
 ## CLI Reference
 
 ```
-link [tui]                    Interactive Ratatui TUI (default on TTY)
-link serve                    Run foreground MCP + HTTP server (local or remote)
-link service start|stop|restart|status
-link service install|uninstall  macOS login service
-link desktop                    Open the local GPUI app
-link connections                Saved connection inventory
-link auth status|refresh|cancel  Inspect or renew credentials
-link refresh <connection>       Rediscover tools
-link access <target> [action]   Inspect or change access
-link mcp                      Stdio MCP server (standalone or proxy to daemon)
-link search [query]           Search tools
-link describe <paths...>      Inspect full tool TypeScript signatures
-link call [path]              Call one or more tools directly
-link execute --code|--file    Run a JS code-mode program
-link resume <request-id>      Resume a paused approval/elicitation
-link skills                   List or read skills
-link apps list|get|create|source|commit|deploy|rollback|history|copy|delete
-link apps import-mcp|import-openapi|import-graphql
-link accounts list|add|link|unlink|delete
-link approvals list|decide
-link activity                 Inspect recent tool call history
-link schedules                List app background schedules
-link status                   Server status, live RAM/RSS, app & tool counts
+mlink [tui]                    Interactive Ratatui TUI (default on TTY)
+mlink serve                    Run foreground MCP + HTTP server (local or remote)
+mlink service start|stop|restart|status
+mlink service install|uninstall  macOS login service
+mlink desktop                    Open the local GPUI app
+mlink connections                Saved connection inventory
+mlink auth status|refresh|cancel  Inspect or renew credentials
+mlink refresh <connection>       Rediscover tools
+mlink access <target> [action]   Inspect or change access
+mlink mcp                      Stdio MCP server (standalone or proxy to daemon)
+mlink search [query]           Search tools
+mlink describe <paths...>      Inspect full tool TypeScript signatures
+mlink call [path]              Call one or more tools directly
+mlink execute --code|--file    Run a JS code-mode program
+mlink resume <request-id>      Resume a paused approval/elicitation
+mlink skills                   List or read skills
+mlink apps list|get|create|source|commit|deploy|rollback|history|copy|delete
+mlink apps import-mcp|import-openapi|import-graphql
+mlink accounts list|add|link|unlink|delete
+mlink approvals list|decide
+mlink activity                 Inspect recent tool call history
+mlink schedules                List app background schedules
+mlink status                   Server status, live RAM/RSS, app & tool counts
 ```
 
 ## Configuration

@@ -2829,7 +2829,7 @@ impl LinkEngine {
             }
             if matching_links.is_empty() && !prov.many {
                 return Err(format!(
-                    "AccountRequired: app '{}' requires a linked {} account for '{}'. Link one via `link accounts add` + `link accounts link`.",
+                    "AccountRequired: app '{}' requires a linked {} account for '{}'. Link one via `mlink accounts add` + `mlink accounts link`.",
                     app.slug, prov.scope, prov.requirement
                 ));
             }

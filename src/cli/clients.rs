@@ -149,7 +149,7 @@ async fn verify(entry: &Value) -> Result<(), String> {
             .map_err(|_| "Invalid handshake")?
     } else {
         let mut cmd =
-            tokio::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+            tokio::process::Command::new(entry["command"].as_str().ok_or("missing command")?);
         for arg in entry["args"].as_array().ok_or("missing arguments")? {
             cmd.arg(arg.as_str().ok_or("invalid argument")?);
         }
@@ -190,7 +190,7 @@ pub async fn run(
     profile: Option<String>,
     transport: &str,
 ) -> Result<Value, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = super::installed_executable().map_err(|e| e.to_string())?;
     let mut args = vec![
         "--data-dir".to_string(),
         config.data_dir.to_string_lossy().into_owned(),
@@ -208,7 +208,7 @@ pub async fn run(
         .iter()
         .any(|c| !targets.iter().any(|(n, _, _)| n == c))
     {
-        return Err("Unknown client. Use link clients.".into());
+        return Err("Unknown client. Use mlink clients.".into());
     }
     for (id, path, section) in targets {
         let detected = path.is_file()
