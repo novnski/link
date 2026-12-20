@@ -3,12 +3,12 @@ use link::cli::{self, Cli};
 use std::time::Duration;
 
 fn main() {
-    // Ultra-lean single-thread Tokio runtime + short-lived blocking pool (max 2 threads, 512 KiB stacks)
-    // Keeps idle & steady-state RSS well under 10 MB!
+    // Ultra-lean single-thread Tokio runtime + short-lived blocking pool (up to four threads, 2 MiB virtual stacks)
+    // Reserve headroom for Rust frames and nested, stack-limited QuickJS calls.
     let rt = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(4)
         .thread_keep_alive(Duration::from_secs(2))
-        .thread_stack_size(512 * 1024)
+        .thread_stack_size(2 * 1024 * 1024)
         .enable_all()
         .build()
         .expect("failed to initialize tokio runtime");

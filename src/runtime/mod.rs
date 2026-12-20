@@ -85,7 +85,7 @@ pub fn evaluate_app_source(
     let bundled = bundle_app_source(files)?;
     let rt = Runtime::new().map_err(|e| format!("QuickJS runtime init failed: {e}"))?;
     rt.set_memory_limit(memory_limit_bytes);
-    rt.set_max_stack_size(512 * 1024);
+    rt.set_max_stack_size(256 * 1024);
     let eval_deadline = Instant::now() + Duration::from_secs(10);
     rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= eval_deadline)));
 
@@ -273,6 +273,7 @@ pub struct AppToolContext {
     pub secrets: SecretHandleRegistry,
     pub app_accounts_json: Value,
     pub user_accounts_json: Value,
+    pub mutation: bool,
     pub approval_approved: bool,
     pub elicitation_answer: Option<Value>,
 }
@@ -301,7 +302,7 @@ pub fn execute_app_tool(
     let bundled = bundle_app_source(files)?;
     let rt = Runtime::new().map_err(|e| format!("QuickJS runtime init failed: {e}"))?;
     rt.set_memory_limit(memory_limit_bytes);
-    rt.set_max_stack_size(512 * 1024);
+    rt.set_max_stack_size(256 * 1024);
     let tool_deadline = Instant::now() + Duration::from_secs(60);
     rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= tool_deadline)));
 
@@ -310,9 +311,17 @@ pub fn execute_app_tool(
     let result_json: String = ctx.with(|ctx| -> Result<String, String> {
         let globals = ctx.globals();
 
+        use std::sync::atomic::{AtomicBool,Ordering};
+        // The manifest supplies the capability. Never trust a readOnly flag
+        // serialized by a script. Only the private runner can enter a handler.
+        let running=Arc::new(AtomicBool::new(false));
+        let flag=running.clone();
+        let enter=Function::new(ctx.clone(),move ||flag.store(true,Ordering::Release)).map_err(|e|e.to_string())?;
+        globals.set("__host_enter",enter).map_err(|e|e.to_string())?;
         // 1. Register __host_fetch (enforces provider hosts & injects secret handles!)
         {
             let ac = app_ctx.clone();
+            let active=running.clone();
             let fetch_fn = Function::new(ctx.clone(), move |req_json: String| -> String {
                 let parsed: Value = match serde_json::from_str(&req_json) {
                     Ok(v) => v,
@@ -320,6 +329,9 @@ pub fn execute_app_tool(
                 };
                 let url_raw = parsed["url"].as_str().unwrap_or_default();
                 let method = parsed["method"].as_str().unwrap_or("GET").to_ascii_uppercase();
+                if !active.load(Ordering::Acquire) && !matches!(method.as_str(),"GET"|"HEAD"){
+                    return json!({"error":"HTTP writes are disabled before invocation"}).to_string();
+                }
                 let headers_map = parsed["headers"].as_object();
                 let body_raw = parsed["body"].as_str();
 
@@ -334,13 +346,13 @@ pub fn execute_app_tool(
                 };
 
                 // Resolve secret handles in URL, headers, and body with host enforcement
-                let mut used_secret = false;
+
                 let (resolved_url, u_used) =
                     match ac.secrets.resolve_for_host_checked(&method, &target_host, url_raw) {
                         Ok(r) => r,
                         Err(e) => return json!({ "error": e, "networkRefused": true }).to_string(),
                     };
-                used_secret |= u_used;
+
 
                 // Re-parse resolved URL after substitution to prevent host-confusion via '@' or '/' inside secrets!
                 if u_used {
@@ -364,8 +376,7 @@ pub fn execute_app_tool(
                             .secrets
                             .resolve_for_host_checked(&method, &target_host, val_str)
                         {
-                            Ok((rv, h_used)) => {
-                                used_secret |= h_used;
+                            Ok((rv, _)) => {
                                 resolved_headers.push((k.clone(), rv));
                             }
                             Err(e) => return json!({ "error": e, "networkRefused": true }).to_string(),
@@ -375,8 +386,7 @@ pub fn execute_app_tool(
 
                 let resolved_body = if let Some(b) = body_raw {
                     match ac.secrets.resolve_for_host_checked(&method, &target_host, b) {
-                        Ok((rb, b_used)) => {
-                            used_secret |= b_used;
+                        Ok((rb, _)) => {
                             Some(rb)
                         }
                         Err(e) => return json!({ "error": e, "networkRefused": true }).to_string(),
@@ -385,30 +395,13 @@ pub fn execute_app_tool(
                     None
                 };
 
-                // When carrying credentials, disable redirects so a 302 cannot exfiltrate credentials to another host!
-                let http = if used_secret {
-                    match reqwest::Client::builder()
-                        .timeout(std::time::Duration::from_secs(60))
-                        .pool_max_idle_per_host(0)
-                        .redirect(reqwest::redirect::Policy::none())
-                        .build()
-                    {
-                        Ok(c) => c,
-                        Err(e) => return json!({ "error": e.to_string() }).to_string(),
-                    }
-                } else {
-                    ac.http
-                        .get_or_init(|| {
-                            reqwest::Client::builder()
-                                .timeout(std::time::Duration::from_secs(60))
-                                .pool_max_idle_per_host(0)
-                                .build()
-                                .expect("failed to build reqwest client")
-                        })
-                        .clone()
-                };
-                let secrets = ac.secrets.clone();
-                let res = ac.tokio_handle.block_on(async move {
+                let http=ac.http.get_or_init(crate::engine::LinkEngine::outbound_client).clone();
+                let secrets=ac.secrets.clone();
+                // Inline code mode already runs under a Handle::block_on.
+                // Keep network polling on the reactor and wait on this worker.
+                let (tx,rx)=std::sync::mpsc::sync_channel(1);
+                ac.tokio_handle.spawn(async move {
+                    let res=async move {
                     let req_method = reqwest::Method::from_bytes(method.as_bytes())
                         .unwrap_or(reqwest::Method::GET);
                     let mut req = http.request(req_method, &resolved_url);
@@ -451,9 +444,10 @@ pub fn execute_app_tool(
                         "headers": resp_headers,
                         "body": redacted_text,
                     }))
+                    }.await;
+                    let _=tx.send(res);
                 });
-
-                match res {
+                match rx.recv().unwrap_or_else(|_|Err("HTTP worker stopped".into())) {
                     Ok(v) => v.to_string(),
                     Err(e) => json!({ "error": ac.secrets.scrub_output(&e) }).to_string(),
                 }
@@ -465,6 +459,7 @@ pub fn execute_app_tool(
         // 2. Register __host_sql (isolated per-app SQLite)
         {
             let ac = app_ctx.clone();
+            let active=running.clone();
             let sql_fn = Function::new(ctx.clone(), move |req_json: String| -> String {
                 let parsed: Value = match serde_json::from_str(&req_json) {
                     Ok(v) => v,
@@ -472,7 +467,7 @@ pub fn execute_app_tool(
                 };
                 let query = parsed["query"].as_str().unwrap_or_default();
                 let params_arr = parsed["params"].as_array().cloned().unwrap_or_default();
-                let read_only = parsed["readOnly"].as_bool().unwrap_or(false);
+                let read_only = !ac.mutation || !active.load(Ordering::Acquire);
                 match execute_app_sql(&ac.app_db_dir, &ac.app_id, query, &params_arr, read_only) {
                     Ok(rows) => json!({ "rows": rows }).to_string(),
                     Err(e) => json!({ "error": e }).to_string(),
@@ -485,6 +480,7 @@ pub fn execute_app_tool(
         // 3. Register __host_cache (app KV cache)
         {
             let ac = app_ctx.clone();
+            let active=running.clone();
             let cache_fn = Function::new(ctx.clone(), move |req_json: String| -> String {
                 let parsed: Value = match serde_json::from_str(&req_json) {
                     Ok(v) => v,
@@ -492,6 +488,9 @@ pub fn execute_app_tool(
                 };
                 let op = parsed["op"].as_str().unwrap_or_default();
                 let key = parsed["key"].as_str().unwrap_or_default();
+                if op!="get" && (!ac.mutation || !active.load(Ordering::Acquire)){
+                    return json!({"error":"Cache writes require a running mutation or schedule"}).to_string();
+                }
                 match op {
                     "get" => match ac.db.cache_get(&ac.app_id, key) {
                         Ok(Some(v)) => json!({ "found": true, "value": v }).to_string(),
@@ -517,7 +516,7 @@ pub fn execute_app_tool(
         }
 
         eval_script::<()>(&ctx, APPS_SDK_JS, "apps_sdk.js")?;
-        let assign_src = format!("globalThis.__app_def = {bundled};");
+        let assign_src = format!("globalThis.__load_app = () => ({bundled});");
         eval_script::<()>(&ctx, &assign_src, "index.ts")?;
 
         let runner_js = format!(
@@ -527,7 +526,13 @@ globalThis.__exec_result = null;
 globalThis.__exec_error = null;
 
 (async function() {{
-  const app = globalThis.__app_def;
+  const {{__host_fetch,__host_sql,__host_cache,__host_enter,__load_app}}=globalThis;
+  delete globalThis.__host_fetch;
+  delete globalThis.__host_sql;
+  delete globalThis.__host_cache;
+  delete globalThis.__host_enter;
+  delete globalThis.__load_app;
+  const app=__load_app();
   const input = {input_json};
   const targetName = {target_name};
   const isSchedule = {is_schedule};
@@ -570,9 +575,9 @@ globalThis.__exec_error = null;
     }};
   }}
 
-  function makeSql(readOnly) {{
+  function makeSql() {{
     const exec = async (query, params = []) => {{
-      const raw = __host_sql(JSON.stringify({{ query, params, readOnly }}));
+      const raw = __host_sql(JSON.stringify({{ query, params }}));
       const res = JSON.parse(raw);
       if (res.error) throw new Error(res.error);
       return res.rows || [];
@@ -603,16 +608,18 @@ globalThis.__exec_error = null;
       return undefined;
     }},
     async set(key, value, ttlSeconds) {{
-      __host_cache(JSON.stringify({{ op: "set", key: String(key), value, ttlSeconds }}));
+      const res = JSON.parse(__host_cache(JSON.stringify({{ op: "set", key: String(key), value, ttlSeconds }})));
+      if (res.error) throw new Error(res.error);
     }},
     async delete(key) {{
-      __host_cache(JSON.stringify({{ op: "delete", key: String(key) }}));
+      const res = JSON.parse(__host_cache(JSON.stringify({{ op: "delete", key: String(key) }})));
+      if (res.error) throw new Error(res.error);
     }},
   }};
 
-  const makeCtx = (readOnly) => ({{
+  const makeCtx = () => ({{
     fetch: makeFetch(),
-    sql: makeSql(readOnly),
+    sql: makeSql(),
     cache,
     app: {{ accounts: {app_accounts} }},
     user: {{ accounts: {user_accounts} }},
@@ -630,7 +637,7 @@ globalThis.__exec_error = null;
 
   let def = app.definition;
   if (typeof def === "function") {{
-    def = await def(makeCtx(true));
+    def = await def(makeCtx());
   }}
   def = def || {{}};
 
@@ -639,14 +646,15 @@ globalThis.__exec_error = null;
     if (!sch || typeof sch.run !== "function") {{
       throw new Error(`Schedule '${{targetName}}' not found`);
     }}
-    const value = await sch.run(makeCtx(false));
+    __host_enter();
+    const value = await sch.run(makeCtx());
     return {{ kind: "completed", value: value === undefined ? null : value }};
   }}
 
   const outTools = [];
   const outRouters = [];
   const outHandlers = {{}};
-  await __apps_sdk.__collectTools(def.tools, "", outTools, outRouters, outHandlers, makeCtx(true));
+  await __apps_sdk.__collectTools(def.tools, "", outTools, outRouters, outHandlers, makeCtx());
 
   const op = outHandlers[targetName];
   if (!op || typeof op.run !== "function") {{
@@ -657,7 +665,7 @@ globalThis.__exec_error = null;
   if (op.approval && !approvalApproved) {{
     let decision = op.approval;
     if (typeof decision === "function") {{
-      decision = await decision(makeCtx(true), input);
+      decision = await decision(makeCtx(), input);
     }}
     if (decision === true) {{
       return {{ kind: "approval", message: `Approve call to ${{targetName}}?` }};
@@ -675,8 +683,8 @@ globalThis.__exec_error = null;
     }}
   }}
 
-  const readOnly = op.opKind === "query";
-  const value = await op.run(makeCtx(readOnly), input);
+  __host_enter();
+  const value = await op.run(makeCtx(), input);
   return {{ kind: "completed", value: value === undefined ? null : value }};
 }})().then(
   (res) => {{ globalThis.__exec_result = JSON.stringify(res); globalThis.__exec_done = true; }},
@@ -721,7 +729,7 @@ globalThis.__exec_error = null;
         let res_val: JsValue = globals.get("__exec_result").map_err(|e| e.to_string())?;
         if let Some(s) = res_val.as_string() {
             let text = s.to_string().unwrap_or_else(|_| "{}".to_string());
-            return Ok(app_ctx.secrets.scrub_output(&text));
+            return Ok(text);
         }
 
         Err("Tool execution did not settle (unresolved async promise)".to_string())
@@ -732,25 +740,46 @@ globalThis.__exec_error = null;
     drop(rt);
     reclaim_allocator_memory();
 
-    let parsed: Value = serde_json::from_str(&result_json)
+    fn scrub(v: &mut Value, secrets: &SecretHandleRegistry) {
+        match v {
+            Value::String(s) => *s = secrets.scrub_output(s),
+            Value::Array(a) => a.iter_mut().for_each(|v| scrub(v, secrets)),
+            Value::Object(o) => {
+                let old = std::mem::take(o);
+                for (k, mut item) in old {
+                    scrub(&mut item, secrets);
+                    o.insert(secrets.scrub_output(&k), item);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut parsed: Value = serde_json::from_str(&result_json)
         .map_err(|e| format!("Invalid tool execution output: {e}"))?;
-
+    let msg = |fallback: &str| {
+        app_ctx
+            .secrets
+            .scrub_output(parsed["message"].as_str().unwrap_or(fallback))
+    };
     match parsed["kind"].as_str() {
-        Some("completed") => Ok(ToolExecOutcome::Completed(parsed["value"].clone())),
+        Some("completed") if parsed.get("value").is_some() => {
+            let mut data = parsed["value"].take();
+            scrub(&mut data, &app_ctx.secrets);
+            Ok(ToolExecOutcome::Completed(data))
+        }
         Some("approval") => Ok(ToolExecOutcome::ApprovalRequired {
-            message: parsed["message"]
-                .as_str()
-                .unwrap_or("Approval required")
-                .to_string(),
+            message: msg("Approval required"),
         }),
-        Some("elicit") => Ok(ToolExecOutcome::InputRequired {
-            message: parsed["message"]
-                .as_str()
-                .unwrap_or("Input required")
-                .to_string(),
-            requested_schema: parsed["requestedSchema"].clone(),
-        }),
-        _ => Ok(ToolExecOutcome::Completed(parsed)),
+        Some("elicit") => {
+            let message = msg("Input required");
+            let mut requested_schema = parsed["requestedSchema"].take();
+            scrub(&mut requested_schema, &app_ctx.secrets);
+            Ok(ToolExecOutcome::InputRequired {
+                message,
+                requested_schema,
+            })
+        }
+        _ => Err("Invalid tool execution envelope".into()),
     }
 }
 
@@ -807,7 +836,13 @@ pub fn execute_code_mode(
         };
     }
 
-    let logs = Arc::new(Mutex::new(Vec::<String>::new()));
+    #[derive(Default)]
+    struct LogBuffer {
+        entries: Vec<String>,
+        bytes: usize,
+        truncated: bool,
+    }
+    let logs = Arc::new(Mutex::new(LogBuffer::default()));
     let tool_calls = Arc::new(Mutex::new(Vec::<RecordedToolCall>::new()));
     let call_count = Arc::new(Mutex::new(0usize));
 
@@ -824,7 +859,7 @@ pub fn execute_code_mode(
         }
     };
     rt.set_memory_limit(memory_limit_bytes);
-    rt.set_max_stack_size(512 * 1024);
+    rt.set_max_stack_size(256 * 1024);
 
     // Track active JS execution budget (pausing while waiting on user approval/elicitation!)
     let budget_deadline = Arc::new(Mutex::new(
@@ -862,10 +897,22 @@ pub fn execute_code_mode(
         {
             let logs_ref = logs.clone();
             let log_fn = Function::new(ctx.clone(), move |msg: String| {
-                if let Ok(mut g) = logs_ref.lock()
-                    && g.len() < 500 {
-                        g.push(msg);
+                const MARK: &str = "[logs truncated]";
+                const TOTAL: usize = 64 * 1024;
+                let Ok(mut g) = logs_ref.lock() else { return };
+                if g.truncated { return }
+                let available = (TOTAL - MARK.len()).saturating_sub(g.bytes);
+                let n = msg.floor_char_boundary(4096.min(available));
+                if g.entries.len() < 499 {
+                    g.bytes += n;
+                    if n == msg.len() {
+                        g.entries.push(msg);
+                        return;
                     }
+                    if n > 0 { g.entries.push(msg[..n].to_owned()); }
+                }
+                g.entries.push(MARK.into());
+                g.truncated = true;
             })
             .map_err(|e| ("ExecutionFailure".to_string(), e.to_string()))?;
             globals
@@ -1167,7 +1214,7 @@ globalThis.__cm_err_kind = null;
     drop(rt);
     reclaim_allocator_memory();
 
-    let captured_logs = logs.lock().unwrap().clone();
+    let captured_logs = std::mem::take(&mut logs.lock().unwrap().entries);
     let captured_calls = tool_calls.lock().unwrap().clone();
 
     match outcome {

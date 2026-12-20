@@ -9,8 +9,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from urllib.request import Request, urlopen
 from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 binary = Path(sys.argv[1]).resolve()
 receipt = Path(sys.argv[2]).resolve()
@@ -82,7 +82,7 @@ def deploy(name, code):
 
 def cli(*args, fail=False):
     p = subprocess.run(
-        [binary, *args], env=env, cwd=root, capture_output=True, timeout=12
+        [binary, *args], env=env, cwd=root, capture_output=True, timeout=12, check=False
     )
     if fail:
         if not p.returncode:
@@ -187,7 +187,7 @@ for line in sys.stdin:
  assert os.environ.get('EXPLICIT')=='fixture'
  print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':{'protocolVersion':'2025-11-25','tools':[{'name':'probe','inputSchema':{'type':'object'}}]}}),flush=True)
 """)
-    data = dict(name="Fixture", command=sys.executable, args=[str(stub)])
+    data = {"name": "Fixture", "command": sys.executable, "args": [str(stub)]}
     for r in [
         call("link.apps.importMcp", **data),
         execute("return await tools.executor.apps.importMcp(" + json.dumps(data) + ")"),
@@ -200,8 +200,147 @@ for line in sys.stdin:
     check("2 isolated child environment", (root / "invoked").exists())
 
 
+def runtime_checks():
+    import http.server
+    import threading
+
+    class Local(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            self.send_response(302 if self.path == "/redirect" else 200)
+            if self.path == "/redirect":
+                self.send_header("Location", "/ok")
+            self.end_headers()
+            self.wfile.write(b"sample")
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Local) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        source = """
+import {defineProvider,defineApp,secrets,router,query,mutation,object,string} from "apps";
+const mock=defineProvider({name:"Demo",hosts:["127.0.0.1"],auth:{token:secrets({fields:object({word:string(),number:string()})})}});
+const atLoad=typeof globalThis.__host_sql;
+export default defineApp({user:{accounts:{demo:mock}}},{tools:router({
+fetcher:query({input:object({})},async(ctx)=>(await ctx.fetch("BASE/ok")).status),
+redirect:query({input:object({})},async(ctx)=>(await ctx.fetch("BASE/redirect")).status),
+bridge:query({input:object({})},async(ctx)=>[atLoad,typeof globalThis.__host_sql,typeof globalThis.__host_cache,typeof globalThis.__host_fetch,typeof globalThis.__host_enter]),
+numeric:query({input:object({})},async()=>({year:2025,nested:["approval","2025"]})),
+guard:mutation({input:object({}),approval:"approval"},async()=>42),
+cacheWrite:query({input:object({})},async(ctx)=>ctx.cache.set("forbidden",true)),
+cacheRead:query({input:object({})},async(ctx)=>(await ctx.cache.get("forbidden"))??null),
+read:query({input:object({})},async(ctx)=>ctx.sql.exec("CREATE TABLE forbidden(x)")),
+recurse:query({input:object({})},async()=>{function f(){return f()}return f()})
+})});
+""".replace("BASE", f"http://127.0.0.1:{server.server_port}")
+        deploy("fixture", source)
+        prov = api("/v1/apps/fixture")["providers"][0]["providerId"]
+        account = api(
+            "/v1/accounts",
+            {
+                "provider": prov,
+                "label": "Sample",
+                "method": "token",
+                "fields": {"word": "approval", "number": "2025"},
+            },
+        )
+        api(
+            "/v1/accounts/link",
+            {
+                "app": "fixture",
+                "scope": "user",
+                "requirement": "demo",
+                "account": account["id"],
+            },
+        )
+
+        def value(n):
+            item = call("fixture." + n)["execution"]["value"]
+            return item.get("value", item)
+
+        check("62 private host bindings", value("bridge") == ["undefined"] * 5)
+        check("62 query write refused", value("read").get("ok") is False)
+        check(
+            "62 query cache write refused",
+            value("cacheWrite").get("ok") is False and value("cacheRead") is None,
+        )
+        check(
+            "63 non-string values preserved",
+            value("numeric") == {"year": 2025, "nested": ["[REDACTED]"] * 2},
+        )
+        pause = call("fixture.guard")
+        check(
+            "63 kind not redacted",
+            pause["status"] == "approval-required"
+            and "REDACTED" in pause["elicitation"]["message"],
+        )
+        resume(pause, "decline")
+        check("13 no redirect", value("redirect") == 302)
+        check(
+            "59 nested fetch",
+            execute("return await tools.fixture.fetcher({})")["execution"]["value"]
+            == 200,
+        )
+        for response in [
+            execute("function f(){return f()}return f()"),
+            call("fixture.recurse"),
+            execute("return await tools.fixture.recurse({})"),
+        ]:
+            check(
+                "60 stack limit",
+                "stack" in str(response).lower()
+                and "false" in json.dumps(response).lower(),
+            )
+        check("60 daemon responsive", value("fetcher") == 200)
+        e = execute(
+            "const s='界'.repeat(5000);for(let i=0;i<100;i++)console.log(s);return 7"
+        )["execution"]
+        sizes = [len(s.encode()) for s in e["logs"]]
+        check(
+            "64 bounded UTF-8 logs",
+            e["value"] == 7
+            and max(sizes) <= 4096
+            and sum(sizes) <= 65536
+            and "truncat" in e["logs"][-1],
+        )
+        logs = execute(
+            "console.log('[logs truncated]');for(let i=0;i<400;i++)console.log('x'.repeat(1024))"
+        )["execution"]["logs"]
+        check(
+            "64 cumulative cap",
+            len(logs) > 2
+            and sum(len(line.encode()) for line in logs) <= 65536
+            and logs[-1] == "[logs truncated]",
+        )
+        server.shutdown()
+
+
+def unicode_inputs():
+    for text in ["🚀", "é", "日本語"]:
+        result = execute(f'console.log("{text}");return "{text}"')["execution"]
+        check(
+            "61 Unicode punctuation",
+            result["value"] == text and result["logs"] == [text],
+        )
+    check("61 identifier", execute("const é=4;return +é")["execution"]["value"] == 4)
+    check("61 malformed comment handled", not execute("/*é")["execution"]["ok"])
+    deploy("accent", APP.replace("import {", "import { /* é */ "))
+    check("61 import length", call("accent.ping")["execution"]["value"]["value"] == 42)
+    api(
+        "/v1/apps",
+        {
+            "name": "bad",
+            "files": [{"path": "index.ts", "content": 'import "' + chr(92)}],
+        },
+        status=400,
+    )
+    check("61 server alive", api("/health")["status"] == "ready")
+
+
 def run():
     approvals()
+    runtime_checks()
+    unicode_inputs()
     stdio()
 
 
@@ -212,13 +351,13 @@ with tempfile.TemporaryDirectory(prefix="link-acceptance-") as tmp:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     base = f"http://127.0.0.1:{port}"
-    env = dict(
-        PATH=os.environ["PATH"],
-        HOME=tmp,
-        LINK_DATA_DIR=str(profile),
-        LINK_PORT=str(port),
-        PRIVATE_PARENT="fixture",
-    )
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": tmp,
+        "LINK_DATA_DIR": str(profile),
+        "LINK_PORT": str(port),
+        "PRIVATE_PARENT": "fixture",
+    }
     with service():
         run()
     receipt.write_text(json.dumps(proof, indent=2) + "\n")

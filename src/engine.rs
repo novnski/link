@@ -155,15 +155,17 @@ impl LinkEngine {
     /// Lazily construct the outbound HTTP/TLS client only when an outbound request is actually made.
     /// Avoids loading Mozilla WebPKI root certificates (~2-3 MB heap) at idle!
     pub fn http(&self) -> &reqwest::Client {
-        self.http_client.get_or_init(|| {
-            reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(60))
-                .pool_max_idle_per_host(0)
-                .user_agent(format!("link/{}", env!("CARGO_PKG_VERSION")))
-                .build()
-                .expect("failed to build reqwest client")
-        })
+        self.http_client.get_or_init(Self::outbound_client)
+    }
+
+    pub(crate) fn outbound_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(60))
+            .pool_max_idle_per_host(0)
+            .user_agent(format!("link/{}", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("failed to build reqwest client")
     }
 
     pub fn open(config: Config) -> Result<Self, String> {
@@ -2177,6 +2179,7 @@ impl LinkEngine {
             secrets,
             app_accounts_json,
             user_accounts_json,
+            mutation: tool_def.kind == "mutation",
             approval_approved,
             elicitation_answer,
         });
@@ -2230,6 +2233,7 @@ impl LinkEngine {
             secrets,
             app_accounts_json,
             user_accounts_json,
+            mutation: true,
             approval_approved: true,
             elicitation_answer: None,
         });

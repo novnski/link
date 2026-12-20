@@ -436,9 +436,7 @@ fn tokenize(src: &str) -> Vec<Token> {
             while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
                 i += 1;
             }
-            if i + 1 < n {
-                i += 2;
-            }
+            i = if i + 1 < n { i + 2 } else { n };
             tokens.push(Token {
                 kind: TokKind::Comment,
                 text: src[start..i].to_string(),
@@ -521,7 +519,7 @@ fn tokenize(src: &str) -> Vec<Token> {
 
         // Multi-char punctuators
         if i + 2 < n {
-            let tri = &src[i..i + 3];
+            let tri = src.get(i..i + 3).unwrap_or_default();
             if matches!(tri, "===" | "!==" | "..." | ">>>" | "??=" | "&&=" | "||=") {
                 tokens.push(Token {
                     kind: TokKind::Punct,
@@ -532,7 +530,7 @@ fn tokenize(src: &str) -> Vec<Token> {
             }
         }
         if i + 1 < n {
-            let di = &src[i..i + 2];
+            let di = src.get(i..i + 2).unwrap_or_default();
             if matches!(
                 di,
                 "=>" | "=="
@@ -1073,9 +1071,9 @@ fn read_import_or_export_stmt(s: &str) -> (String, usize) {
             i += 1;
             continue;
         }
-        if s[i..].starts_with("from ")
-            || s[i..].starts_with("from\"")
-            || s[i..].starts_with("from'")
+        if bytes[i..].starts_with(b"from ")
+            || bytes[i..].starts_with(b"from\"")
+            || bytes[i..].starts_with(b"from'")
         {
             saw_from = true;
         }
@@ -1088,7 +1086,8 @@ fn read_import_or_export_stmt(s: &str) -> (String, usize) {
         }
         i += 1;
     }
-    (s[..i].to_string(), i)
+    let stmt = &s[..i.min(n)];
+    (stmt.to_string(), stmt.chars().count())
 }
 
 fn rewrite_import(stmt: &str, current_file: &str) -> String {
