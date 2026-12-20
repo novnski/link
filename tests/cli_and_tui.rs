@@ -1,7 +1,7 @@
 use link::config::Config;
 use link::engine::LinkEngine;
-use link::tui::{render_tui, FocusMode, GraphemeInput, Tab, TuiState};
-use ratatui::{backend::TestBackend, Terminal};
+use link::tui::{FocusMode, GraphemeInput, Tab, TuiState, render_tui};
+use ratatui::{Terminal, backend::TestBackend};
 use serde_json::Value;
 use std::io::Write;
 use std::process::{Command, Stdio};

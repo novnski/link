@@ -1,6 +1,6 @@
 use crate::connectors::McpConnectorConfig;
 use crate::runtime::DiscoveredTool;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -367,8 +367,9 @@ async fn read_jsonrpc_by_id(
             continue;
         }
         if let Ok(v) = serde_json::from_str::<Value>(t)
-            && v.get("id").and_then(|id| id.as_i64()) == Some(expected_id) {
-                return Ok(v);
-            }
+            && v.get("id").and_then(|id| id.as_i64()) == Some(expected_id)
+        {
+            return Ok(v);
+        }
     }
 }

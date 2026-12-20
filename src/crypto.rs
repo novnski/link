@@ -1,6 +1,6 @@
 use aes_gcm::{
-    aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
+    aead::{Aead, KeyInit, Payload},
 };
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -44,7 +44,10 @@ impl Vault {
         Ok(Self { key })
     }
 
-    pub fn load_or_create(key_file: &Path, explicit_hex: Option<&str>) -> Result<Self, CryptoError> {
+    pub fn load_or_create(
+        key_file: &Path,
+        explicit_hex: Option<&str>,
+    ) -> Result<Self, CryptoError> {
         if let Some(h) = explicit_hex {
             return Self::from_hex(h);
         }
@@ -284,7 +287,9 @@ mod tests {
     fn vault_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::load_or_create(&dir.path().join("keys.json"), None).unwrap();
-        let ct = vault.encrypt("acc_123", br#"{"token":"secret-val"}"#).unwrap();
+        let ct = vault
+            .encrypt("acc_123", br#"{"token":"secret-val"}"#)
+            .unwrap();
         let pt = vault.decrypt("acc_123", &ct).unwrap();
         assert_eq!(pt, br#"{"token":"secret-val"}"#);
         assert!(vault.decrypt("acc_other", &ct).is_err());

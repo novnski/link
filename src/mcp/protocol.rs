@@ -1,14 +1,10 @@
 use crate::builtin::skills::MCP_INSTRUCTIONS;
 use crate::engine::{LinkEngine, ResumeResponse};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
-pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
-    "2026-07-28",
-    "2025-11-25",
-    "2025-06-18",
-    "2025-03-26",
-];
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
+    &["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"];
 
 /// Handle a single JSON-RPC 2.0 request or batch for the MCP endpoint.
 /// Returns `None` for pure notifications (no `id`).
@@ -96,7 +92,10 @@ async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
             Some(rpc_ok(id, result))
         }
         "resources/list" => {
-            let skills_val = engine.mcp_skills(json!({})).await.unwrap_or_else(|_| json!({}));
+            let skills_val = engine
+                .mcp_skills(json!({}))
+                .await
+                .unwrap_or_else(|_| json!({}));
             let mut resources = Vec::new();
             if let Some(arr) = skills_val.get("skills").and_then(|v| v.as_array()) {
                 for s in arr {
@@ -114,29 +113,33 @@ async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
             Some(rpc_ok(id, json!({ "resources": resources })))
         }
         "resources/read" => {
-            let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or_default();
+            let uri = params
+                .get("uri")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
             if let Some(rest) = uri.strip_prefix("skill://")
-                && let Some((slug, name)) = rest.split_once('/') {
-                    match engine
-                        .mcp_skills(json!({ "app": slug, "name": name }))
-                        .await
-                    {
-                        Ok(val) => {
-                            let content = val["content"].as_str().unwrap_or_default();
-                            return Some(rpc_ok(
-                                id,
-                                json!({
-                                    "contents": [{
-                                        "uri": uri,
-                                        "mimeType": "text/markdown",
-                                        "text": content
-                                    }]
-                                }),
-                            ));
-                        }
-                        Err(e) => return Some(rpc_error(id, -32002, &e)),
+                && let Some((slug, name)) = rest.split_once('/')
+            {
+                match engine
+                    .mcp_skills(json!({ "app": slug, "name": name }))
+                    .await
+                {
+                    Ok(val) => {
+                        let content = val["content"].as_str().unwrap_or_default();
+                        return Some(rpc_ok(
+                            id,
+                            json!({
+                                "contents": [{
+                                    "uri": uri,
+                                    "mimeType": "text/markdown",
+                                    "text": content
+                                }]
+                            }),
+                        ));
                     }
+                    Err(e) => return Some(rpc_error(id, -32002, &e)),
                 }
+            }
             Some(rpc_error(id, -32002, &format!("Resource not found: {uri}")))
         }
         other => Some(rpc_error(id, -32601, &format!("Method not found: {other}"))),
@@ -254,36 +257,34 @@ fn extract_media_blocks(
                 }
                 if ty == "resource"
                     && let Some(res_obj) = map.get("resource").and_then(|v| v.as_object())
-                        && let (Some(uri), Some(blob)) = (
-                            res_obj.get("uri").and_then(|v| v.as_str()),
-                            res_obj.get("blob").and_then(|v| v.as_str()),
-                        ) {
-                            let mime = res_obj
-                                .get("mimeType")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("application/octet-stream");
-                            let key = format!("res:{uri}:{mime}:{blob}");
-                            let idx = if let Some(&existing) = dedup.get(&key) {
-                                existing
-                            } else {
-                                let new_idx = blocks.len() + 1;
-                                blocks.push(json!({
-                                    "type": "resource",
-                                    "resource": { "uri": uri, "mimeType": mime, "blob": blob }
-                                }));
-                                dedup.insert(key, new_idx);
-                                new_idx
-                            };
-                            let mut replacement = Map::new();
-                            replacement.insert("type".into(), Value::String("resource".into()));
-                            replacement.insert(
-                                "resource".into(),
-                                json!({ "uri": uri, "mimeType": mime }),
-                            );
-                            replacement.insert("contentIndex".into(), Value::from(idx));
-                            *map = replacement;
-                            return;
-                        }
+                    && let (Some(uri), Some(blob)) = (
+                        res_obj.get("uri").and_then(|v| v.as_str()),
+                        res_obj.get("blob").and_then(|v| v.as_str()),
+                    )
+                {
+                    let mime = res_obj
+                        .get("mimeType")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("application/octet-stream");
+                    let key = format!("res:{uri}:{mime}:{blob}");
+                    let idx = if let Some(&existing) = dedup.get(&key) {
+                        existing
+                    } else {
+                        let new_idx = blocks.len() + 1;
+                        blocks.push(json!({
+                            "type": "resource",
+                            "resource": { "uri": uri, "mimeType": mime, "blob": blob }
+                        }));
+                        dedup.insert(key, new_idx);
+                        new_idx
+                    };
+                    let mut replacement = Map::new();
+                    replacement.insert("type".into(), Value::String("resource".into()));
+                    replacement.insert("resource".into(), json!({ "uri": uri, "mimeType": mime }));
+                    replacement.insert("contentIndex".into(), Value::from(idx));
+                    *map = replacement;
+                    return;
+                }
             }
             for (_, v) in map.iter_mut() {
                 extract_media_blocks(v, blocks, dedup);

@@ -1,8 +1,8 @@
 use axum::{
-    extract::Path as AxumPath,
-    http::{header, HeaderMap, StatusCode},
-    routing::get,
     Json, Router,
+    extract::Path as AxumPath,
+    http::{HeaderMap, StatusCode, header},
+    routing::get,
 };
 use link::cli::daemon;
 use link::config::{ApprovalMode, Config};
@@ -10,7 +10,7 @@ use link::connectors::graphql::json_to_graphql_literal;
 use link::db::SourceFile;
 use link::engine::LinkEngine;
 use link::http::build_router;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use tokio::net::TcpListener;
 
@@ -93,10 +93,7 @@ export default defineApp({}, async () => ({
         .await
         .unwrap();
     assert_eq!(paused["status"], "approval-required");
-    assert_eq!(
-        paused["elicitation"]["message"],
-        "Admin approval required"
-    );
+    assert_eq!(paused["elicitation"]["message"], "Admin approval required");
 
     // Web API polyfills work inside QuickJS
     let web = engine
@@ -227,10 +224,12 @@ export default defineApp({}, {
         .await
         .unwrap();
     assert_eq!(blocked["execution"]["value"]["ok"], false);
-    assert!(blocked["execution"]["value"]["error"]
-        .as_str()
-        .unwrap()
-        .contains("mutation"));
+    assert!(
+        blocked["execution"]["value"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("mutation")
+    );
 }
 
 #[tokio::test]
@@ -334,10 +333,12 @@ export default defineApp({{ user: {{ accounts: {{ api }} }} }}, {{
         .await
         .unwrap();
     assert_eq!(hc["execution"]["value"]["ok"], false);
-    assert!(hc["execution"]["value"]["error"]
-        .as_str()
-        .unwrap()
-        .contains("NetworkRefused"));
+    assert!(
+        hc["execution"]["value"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("NetworkRefused")
+    );
 }
 
 #[tokio::test]
@@ -412,10 +413,12 @@ paths:
         .await
         .unwrap();
     assert_eq!(missing["execution"]["value"]["ok"], false);
-    assert!(missing["execution"]["value"]["error"]
-        .as_str()
-        .unwrap()
-        .contains("InvalidToolInput"));
+    assert!(
+        missing["execution"]["value"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("InvalidToolInput")
+    );
 }
 
 #[tokio::test]
@@ -506,17 +509,27 @@ export default defineApp({ user: { accounts: { svc: p } } }, {
 
     // `apps.source` returns working source (v2), while active deployment still executes v1!
     let src = engine
-        .mcp_call(json!({ "calls": { "path": "tools.link.apps.source", "input": { "app": app_id } } }))
+        .mcp_call(
+            json!({ "calls": { "path": "tools.link.apps.source", "input": { "app": app_id } } }),
+        )
         .await
         .unwrap();
-    assert!(src["execution"]["value"]["value"]["files"][0]["content"]
-        .as_str()
-        .unwrap()
-        .contains("\"v2\""));
+    assert!(
+        src["execution"]["value"]["value"]["files"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("\"v2\"")
+    );
 
     // Linking an account belonging to a different provider fails with RequirementMismatch
     let wrong_acc = engine
-        .add_account("prv_wrong_provider", "k", "Wrong", json!({ "t": "x" }), None)
+        .add_account(
+            "prv_wrong_provider",
+            "k",
+            "Wrong",
+            json!({ "t": "x" }),
+            None,
+        )
         .await
         .unwrap();
     let link_err = engine

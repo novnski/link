@@ -37,7 +37,10 @@ pub fn spawn_scheduler(engine: LinkEngine) {
                         &run_ts,
                         None,
                         "error",
-                        Some(&format!("Invalid {} schedule spec '{}'", sch.kind, sch.spec)),
+                        Some(&format!(
+                            "Invalid {} schedule spec '{}'",
+                            sch.kind, sch.spec
+                        )),
                     );
                     continue;
                 }

@@ -67,7 +67,11 @@ fn normalize_path(p: &str) -> String {
     trimmed.replace('\\', "/")
 }
 
-fn resolve_relative(from_file: &str, spec: &str, files: &HashMap<String, String>) -> Option<String> {
+fn resolve_relative(
+    from_file: &str,
+    spec: &str,
+    files: &HashMap<String, String>,
+) -> Option<String> {
     if !spec.starts_with('.') {
         return None;
     }
@@ -126,12 +130,13 @@ fn extract_import_specifiers(src: &str) -> Vec<String> {
     for line in src.lines() {
         let t = line.trim();
         if (t.starts_with("import ") || t.starts_with("export "))
-            && let Some(from_idx) = t.find(" from ") {
-                let rest = t[from_idx + 6..].trim();
-                if let Some(spec) = extract_quoted(rest) {
-                    out.push(spec);
-                }
+            && let Some(from_idx) = t.find(" from ")
+        {
+            let rest = t[from_idx + 6..].trim();
+            if let Some(spec) = extract_quoted(rest) {
+                out.push(spec);
             }
+        }
     }
     out
 }
@@ -173,119 +178,140 @@ pub fn strip_typescript(src: &str) -> String {
         let tok = &tokens[i];
 
         // 1. Skip `import type ...;`
-        if tok.kind == TokKind::Ident && tok.text == "import"
+        if tok.kind == TokKind::Ident
+            && tok.text == "import"
             && let Some(next_i) = next_sig(&tokens, i + 1)
-                && tokens[next_i].kind == TokKind::Ident && tokens[next_i].text == "type" {
-                    // Check if it's `import type { ... } from ...;` or `import type Foo from ...;`
-                    if let Some(after) = next_sig(&tokens, next_i + 1)
-                        && tokens[after].text != "from" && tokens[after].text != "," {
-                            i = skip_statement(&tokens, i);
-                            continue;
-                        }
-                }
+            && tokens[next_i].kind == TokKind::Ident
+            && tokens[next_i].text == "type"
+        {
+            // Check if it's `import type { ... } from ...;` or `import type Foo from ...;`
+            if let Some(after) = next_sig(&tokens, next_i + 1)
+                && tokens[after].text != "from"
+                && tokens[after].text != ","
+            {
+                i = skip_statement(&tokens, i);
+                continue;
+            }
+        }
 
         // 2. Skip `export type ...;` or `export interface ... { ... }`
-        if tok.kind == TokKind::Ident && tok.text == "export"
+        if tok.kind == TokKind::Ident
+            && tok.text == "export"
             && let Some(next_i) = next_sig(&tokens, i + 1)
-                && tokens[next_i].kind == TokKind::Ident
-                    && (tokens[next_i].text == "type" || tokens[next_i].text == "interface")
-                    && let Some(after) = next_sig(&tokens, next_i + 1)
-                        && (tokens[after].kind == TokKind::Ident || tokens[after].text == "{") {
-                            if tokens[next_i].text == "interface" {
-                                i = skip_interface(&tokens, next_i);
-                            } else {
-                                i = skip_type_alias(&tokens, next_i);
-                            }
-                            continue;
-                        }
+            && tokens[next_i].kind == TokKind::Ident
+            && (tokens[next_i].text == "type" || tokens[next_i].text == "interface")
+            && let Some(after) = next_sig(&tokens, next_i + 1)
+            && (tokens[after].kind == TokKind::Ident || tokens[after].text == "{")
+        {
+            if tokens[next_i].text == "interface" {
+                i = skip_interface(&tokens, next_i);
+            } else {
+                i = skip_type_alias(&tokens, next_i);
+            }
+            continue;
+        }
 
         // 3. Skip top-level or statement `interface Foo ... { ... }`
-        if tok.kind == TokKind::Ident && tok.text == "interface" && is_stmt_start(&tokens, i)
+        if tok.kind == TokKind::Ident
+            && tok.text == "interface"
+            && is_stmt_start(&tokens, i)
             && let Some(next_i) = next_sig(&tokens, i + 1)
-                && tokens[next_i].kind == TokKind::Ident {
-                    i = skip_interface(&tokens, i);
-                    continue;
-                }
+            && tokens[next_i].kind == TokKind::Ident
+        {
+            i = skip_interface(&tokens, i);
+            continue;
+        }
 
         // 4. Skip `type Foo = ...;` or `type Foo<T> = ...;`
-        if tok.kind == TokKind::Ident && tok.text == "type" && is_stmt_start(&tokens, i)
+        if tok.kind == TokKind::Ident
+            && tok.text == "type"
+            && is_stmt_start(&tokens, i)
             && let Some(name_i) = next_sig(&tokens, i + 1)
-                && tokens[name_i].kind == TokKind::Ident
-                    && let Some(eq_or_lt) = next_sig(&tokens, name_i + 1)
-                        && (tokens[eq_or_lt].text == "=" || tokens[eq_or_lt].text == "<") {
-                            i = skip_type_alias(&tokens, i);
-                            continue;
-                        }
+            && tokens[name_i].kind == TokKind::Ident
+            && let Some(eq_or_lt) = next_sig(&tokens, name_i + 1)
+            && (tokens[eq_or_lt].text == "=" || tokens[eq_or_lt].text == "<")
+        {
+            i = skip_type_alias(&tokens, i);
+            continue;
+        }
 
         // 5. Strip `type` inside named import braces: `import { type QueryContext, query } from "apps"`
-        if tok.kind == TokKind::Ident && tok.text == "type"
+        if tok.kind == TokKind::Ident
+            && tok.text == "type"
             && let Some(prev_i) = prev_sig(&tokens, i)
-                && (tokens[prev_i].text == "{" || tokens[prev_i].text == ",")
-                    && let Some(next_i) = next_sig(&tokens, i + 1)
-                        && tokens[next_i].kind == TokKind::Ident
-                            && tokens[next_i].text != ":"
-                            && tokens[next_i].text != ","
-                            && tokens[next_i].text != "}"
-                        {
-                            // Check we are inside an import/export clause by looking backwards for `import` or `export`
-                            if is_inside_import_or_export_clause(&tokens, i) {
-                                // Skip `type Name` (and optional `as Alias`) plus trailing comma
-                                let mut j = next_i + 1;
-                                if let Some(as_i) = next_sig(&tokens, j)
-                                    && tokens[as_i].text == "as"
-                                        && let Some(alias_i) = next_sig(&tokens, as_i + 1) {
-                                            j = alias_i + 1;
-                                        }
-                                if let Some(comma_i) = next_sig(&tokens, j)
-                                    && tokens[comma_i].text == "," {
-                                        j = comma_i + 1;
-                                    }
-                                i = j;
-                                continue;
-                            }
-                        }
+            && (tokens[prev_i].text == "{" || tokens[prev_i].text == ",")
+            && let Some(next_i) = next_sig(&tokens, i + 1)
+            && tokens[next_i].kind == TokKind::Ident
+            && tokens[next_i].text != ":"
+            && tokens[next_i].text != ","
+            && tokens[next_i].text != "}"
+        {
+            // Check we are inside an import/export clause by looking backwards for `import` or `export`
+            if is_inside_import_or_export_clause(&tokens, i) {
+                // Skip `type Name` (and optional `as Alias`) plus trailing comma
+                let mut j = next_i + 1;
+                if let Some(as_i) = next_sig(&tokens, j)
+                    && tokens[as_i].text == "as"
+                    && let Some(alias_i) = next_sig(&tokens, as_i + 1)
+                {
+                    j = alias_i + 1;
+                }
+                if let Some(comma_i) = next_sig(&tokens, j)
+                    && tokens[comma_i].text == ","
+                {
+                    j = comma_i + 1;
+                }
+                i = j;
+                continue;
+            }
+        }
 
         // 6. Strip `as Type` / `as const` / `satisfies Type`
-        if tok.kind == TokKind::Ident && (tok.text == "as" || tok.text == "satisfies")
+        if tok.kind == TokKind::Ident
+            && (tok.text == "as" || tok.text == "satisfies")
             && !is_inside_import_or_export_clause(&tokens, i)
-                && let Some(prev_i) = prev_sig(&tokens, i) {
-                    let p = &tokens[prev_i];
-                    if p.kind == TokKind::Ident
-                        || p.kind == TokKind::Number
-                        || p.kind == TokKind::String
-                        || p.text == ")"
-                        || p.text == "]"
-                        || p.text == "}"
-                    {
-                        i = skip_type_expr(&tokens, i + 1, false);
-                        continue;
-                    }
-                }
+            && let Some(prev_i) = prev_sig(&tokens, i)
+        {
+            let p = &tokens[prev_i];
+            if p.kind == TokKind::Ident
+                || p.kind == TokKind::Number
+                || p.kind == TokKind::String
+                || p.text == ")"
+                || p.text == "]"
+                || p.text == "}"
+            {
+                i = skip_type_expr(&tokens, i + 1, false);
+                continue;
+            }
+        }
 
         // 7. Strip `readonly` modifier in parameter / property contexts (not variable names)
-        if tok.kind == TokKind::Ident && tok.text == "readonly"
+        if tok.kind == TokKind::Ident
+            && tok.text == "readonly"
             && let Some(next_i) = next_sig(&tokens, i + 1)
-                && tokens[next_i].kind == TokKind::Ident
-                    && tokens[next_i].text != ":"
-                    && tokens[next_i].text != "="
-                    && tokens[next_i].text != ","
-                    && tokens[next_i].text != ")"
-                {
-                    i += 1;
-                    continue;
-                }
+            && tokens[next_i].kind == TokKind::Ident
+            && tokens[next_i].text != ":"
+            && tokens[next_i].text != "="
+            && tokens[next_i].text != ","
+            && tokens[next_i].text != ")"
+        {
+            i += 1;
+            continue;
+        }
 
         // 8. Track ternary `?`
         if tok.text == "?" {
             // Check if it's an optional parameter `foo?: Type` inside parens
             if let Some(next_i) = next_sig(&tokens, i + 1)
                 && tokens[next_i].text == ":"
-                    && let Some(prev_i) = prev_sig(&tokens, i)
-                        && tokens[prev_i].kind == TokKind::Ident && is_param_or_decl_colon(&tokens, next_i) {
-                            // Strip `?` and `: Type`
-                            i = skip_type_expr(&tokens, next_i + 1, true);
-                            continue;
-                        }
+                && let Some(prev_i) = prev_sig(&tokens, i)
+                && tokens[prev_i].kind == TokKind::Ident
+                && is_param_or_decl_colon(&tokens, next_i)
+            {
+                // Strip `?` and `: Type`
+                i = skip_type_expr(&tokens, next_i + 1, true);
+                continue;
+            }
             // Otherwise it might be ternary
             if !matches!(
                 next_sig(&tokens, i + 1).map(|j| tokens[j].text.as_str()),
@@ -322,25 +348,27 @@ pub fn strip_typescript(src: &str) -> String {
         // 10. Strip generic type arguments on calls like `router<Ctx, Mut>({ ... })` or `fn<T>(...)`
         //     and generic parameter lists on functions `function foo<T>(...)`
         if tok.text == "<"
-            && let Some(end_i) = match_generic_angle(&tokens, i) {
-                // Only strip if followed by `(` (generic call or generic function declaration)
-                if let Some(after) = next_sig(&tokens, end_i)
-                    && tokens[after].text == "(" {
-                        // Make sure preceding token is an identifier (not a comparison like `a < (b)`)
-                        if let Some(prev_i) = prev_sig(&tokens, i) {
-                            let prev = &tokens[prev_i];
-                            if prev.kind == TokKind::Ident
-                                && prev.text != "return"
-                                && prev.text != "if"
-                                && prev.text != "while"
-                                && looks_like_type_list(&tokens[i + 1..end_i - 1])
-                            {
-                                i = end_i;
-                                continue;
-                            }
-                        }
+            && let Some(end_i) = match_generic_angle(&tokens, i)
+        {
+            // Only strip if followed by `(` (generic call or generic function declaration)
+            if let Some(after) = next_sig(&tokens, end_i)
+                && tokens[after].text == "("
+            {
+                // Make sure preceding token is an identifier (not a comparison like `a < (b)`)
+                if let Some(prev_i) = prev_sig(&tokens, i) {
+                    let prev = &tokens[prev_i];
+                    if prev.kind == TokKind::Ident
+                        && prev.text != "return"
+                        && prev.text != "if"
+                        && prev.text != "while"
+                        && looks_like_type_list(&tokens[i + 1..end_i - 1])
+                    {
+                        i = end_i;
+                        continue;
                     }
+                }
             }
+        }
 
         out.push_str(&tok.text);
         i += 1;
@@ -463,7 +491,8 @@ fn tokenize(src: &str) -> Vec<Token> {
         if b.is_ascii_alphabetic() || b == b'_' || b == b'$' {
             let start = i;
             i += 1;
-            while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
+            while i < n
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
             {
                 i += 1;
             }
@@ -506,7 +535,20 @@ fn tokenize(src: &str) -> Vec<Token> {
             let di = &src[i..i + 2];
             if matches!(
                 di,
-                "=>" | "==" | "!=" | "<=" | ">=" | "&&" | "||" | "??" | "?." | "++" | "--" | "+=" | "-=" | "*=" | "/="
+                "=>" | "=="
+                    | "!="
+                    | "<="
+                    | ">="
+                    | "&&"
+                    | "||"
+                    | "??"
+                    | "?."
+                    | "++"
+                    | "--"
+                    | "+="
+                    | "-="
+                    | "*="
+                    | "/="
             ) {
                 tokens.push(Token {
                     kind: TokKind::Punct,
@@ -618,9 +660,10 @@ fn is_param_or_decl_colon(tokens: &[Token], colon_i: usize) -> bool {
     // Case A: `const foo: Type = ...` or `let foo: Type = ...` or `var foo: Type`
     if prev.kind == TokKind::Ident
         && let Some(pp) = prev_sig(tokens, prev_i)
-            && matches!(tokens[pp].text.as_str(), "const" | "let" | "var") {
-                return true;
-            }
+        && matches!(tokens[pp].text.as_str(), "const" | "let" | "var")
+    {
+        return true;
+    }
     // Case B: Parameter list `(a: Type, b: Type)` or `({ a }: Type)` or `([a]: Type)`
     // Walk backwards to find enclosing `(` or `{`
     let mut depth_paren = 0i32;
@@ -710,9 +753,10 @@ fn skip_statement(tokens: &[Token], mut i: usize) -> usize {
             && tokens[i].kind == TokKind::Whitespace
             && tokens[i].text.contains('\n')
             && let Some(prev_i) = prev_sig(tokens, i)
-                && tokens[prev_i].kind == TokKind::String {
-                    return i + 1;
-                }
+            && tokens[prev_i].kind == TokKind::String
+        {
+            return i + 1;
+        }
         i += 1;
     }
     i
@@ -759,9 +803,10 @@ fn skip_type_alias(tokens: &[Token], mut i: usize) -> usize {
     }
     let end = skip_type_expr(tokens, i, false);
     if let Some(semi) = next_sig(tokens, end)
-        && tokens[semi].text == ";" {
-            return semi + 1;
-        }
+        && tokens[semi].text == ";"
+    {
+        return semi + 1;
+    }
     end
 }
 
@@ -786,19 +831,19 @@ fn skip_type_expr(tokens: &[Token], start: usize, allow_stop_at_eq: bool) -> usi
                 && bracket == 0
                 && tok.kind == TokKind::Whitespace
                 && tok.text.contains('\n')
-                && let Some(next_i) = next_sig(tokens, i + 1) {
-                    let nt = tokens[next_i].text.as_str();
-                    if !matches!(nt, "|" | "&" | "." | "[" | "<" | "?" | ":") {
-                        // Also check previous sig wasn't a continuation operator
-                        if let Some(prev_i) = prev_sig(tokens, i) {
-                            let pt = tokens[prev_i].text.as_str();
-                            if !matches!(pt, "|" | "&" | "=" | ":" | "typeof" | "keyof" | "readonly")
-                            {
-                                return i;
-                            }
+                && let Some(next_i) = next_sig(tokens, i + 1)
+            {
+                let nt = tokens[next_i].text.as_str();
+                if !matches!(nt, "|" | "&" | "." | "[" | "<" | "?" | ":") {
+                    // Also check previous sig wasn't a continuation operator
+                    if let Some(prev_i) = prev_sig(tokens, i) {
+                        let pt = tokens[prev_i].text.as_str();
+                        if !matches!(pt, "|" | "&" | "=" | ":" | "typeof" | "keyof" | "readonly") {
+                            return i;
                         }
                     }
                 }
+            }
             i += 1;
             continue;
         }
@@ -901,7 +946,11 @@ fn transform_esm_to_cjs(src: &str, current_file: &str) -> String {
 
         let rest: String = chars[i..].iter().collect();
 
-        if rest.starts_with("import ") || rest.starts_with("import{") || rest.starts_with("import\"") || rest.starts_with("import'") {
+        if rest.starts_with("import ")
+            || rest.starts_with("import{")
+            || rest.starts_with("import\"")
+            || rest.starts_with("import'")
+        {
             let (stmt, consumed) = read_import_or_export_stmt(&rest);
             let rewritten = rewrite_import(&stmt, current_file);
             out.push_str(&rewritten);
@@ -944,10 +993,13 @@ fn transform_esm_to_cjs(src: &str, current_file: &str) -> String {
     for line in src.lines() {
         let t = line.trim_start();
         if let Some(rest) = t.strip_prefix("export ")
-            && !rest.starts_with("default ") && !rest.starts_with('{') && !rest.starts_with('*')
-                && let Some(name) = extract_decl_name(rest) {
-                    exported_names.push(name);
-                }
+            && !rest.starts_with("default ")
+            && !rest.starts_with('{')
+            && !rest.starts_with('*')
+            && let Some(name) = extract_decl_name(rest)
+        {
+            exported_names.push(name);
+        }
     }
     for name in exported_names {
         out.push_str(&format!(
@@ -959,26 +1011,25 @@ fn transform_esm_to_cjs(src: &str, current_file: &str) -> String {
     let mut final_out = String::with_capacity(out.len());
     for line in out.lines() {
         let t = line.trim();
-        if t.starts_with("export {") && t.contains('}') && !t.contains(" from ")
-            && let (Some(open), Some(close)) = (t.find('{'), t.find('}')) {
-                let inner = &t[open + 1..close];
-                for part in inner.split(',') {
-                    let p = part.trim();
-                    if p.is_empty() {
-                        continue;
-                    }
-                    if let Some((local, alias)) = p.split_once(" as ") {
-                        final_out.push_str(&format!(
-                            "exports.{} = {};\n",
-                            alias.trim(),
-                            local.trim()
-                        ));
-                    } else {
-                        final_out.push_str(&format!("exports.{p} = {p};\n"));
-                    }
+        if t.starts_with("export {")
+            && t.contains('}')
+            && !t.contains(" from ")
+            && let (Some(open), Some(close)) = (t.find('{'), t.find('}'))
+        {
+            let inner = &t[open + 1..close];
+            for part in inner.split(',') {
+                let p = part.trim();
+                if p.is_empty() {
+                    continue;
                 }
-                continue;
+                if let Some((local, alias)) = p.split_once(" as ") {
+                    final_out.push_str(&format!("exports.{} = {};\n", alias.trim(), local.trim()));
+                } else {
+                    final_out.push_str(&format!("exports.{p} = {p};\n"));
+                }
             }
+            continue;
+        }
         final_out.push_str(line);
         final_out.push('\n');
     }
@@ -1022,7 +1073,10 @@ fn read_import_or_export_stmt(s: &str) -> (String, usize) {
             i += 1;
             continue;
         }
-        if s[i..].starts_with("from ") || s[i..].starts_with("from\"") || s[i..].starts_with("from'") {
+        if s[i..].starts_with("from ")
+            || s[i..].starts_with("from\"")
+            || s[i..].starts_with("from'")
+        {
             saw_from = true;
         }
         if b == b';' {
@@ -1046,10 +1100,11 @@ fn rewrite_import(stmt: &str, current_file: &str) -> String {
 
     // Side-effect import: `import "./foo"`
     if (body.starts_with('"') || body.starts_with('\''))
-        && let Some(spec) = extract_quoted(body) {
-            let resolved = resolve_spec_path(current_file, &spec);
-            return format!("require({});", serde_json::to_string(&resolved).unwrap());
-        }
+        && let Some(spec) = extract_quoted(body)
+    {
+        let resolved = resolve_spec_path(current_file, &spec);
+        return format!("require({});", serde_json::to_string(&resolved).unwrap());
+    }
 
     let Some(from_idx) = body.rfind(" from ") else {
         return format!("// skipped import: {trimmed}");
@@ -1078,7 +1133,9 @@ fn rewrite_import(stmt: &str, current_file: &str) -> String {
     if let Some(comma) = clause.find(',') {
         let def = clause[..comma].trim();
         let rest = clause[comma + 1..].trim();
-        let mut out = format!("const __mod_{def} = {req}; const {def} = __mod_{def}.__esModule ? __mod_{def}.default : __mod_{def};");
+        let mut out = format!(
+            "const __mod_{def} = {req}; const {def} = __mod_{def}.__esModule ? __mod_{def}.default : __mod_{def};"
+        );
         if rest.starts_with('{') && rest.ends_with('}') {
             let bindings = rewrite_destructured_bindings(&rest[1..rest.len() - 1]);
             out.push_str(&format!(" const {{ {bindings} }} = __mod_{def};"));
@@ -1149,11 +1206,7 @@ fn extract_decl_name(after_export: &str) -> Option<String> {
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$')
         .collect();
-    if name.is_empty() {
-        None
-    } else {
-        Some(name)
-    }
+    if name.is_empty() { None } else { Some(name) }
 }
 
 #[cfg(test)]

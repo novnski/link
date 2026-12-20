@@ -1,8 +1,8 @@
 use axum::{
+    Json, Router,
     extract::Path as AxumPath,
     http::HeaderMap,
     routing::{get, post},
-    Json, Router,
 };
 use link::config::{ApprovalMode, Config};
 use link::connectors::McpConnectorConfig;
@@ -10,7 +10,7 @@ use link::db::SourceFile;
 use link::engine::{LinkEngine, ResumeResponse};
 use link::http::build_router;
 use link::mcp::protocol::handle_mcp_payload;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use tokio::net::TcpListener;
 
@@ -41,10 +41,12 @@ async fn test_mcp_protocol_full_lifecycle() {
         .unwrap();
         assert_eq!(resp["result"]["protocolVersion"], ver);
         assert_eq!(resp["result"]["serverInfo"]["name"], "Link");
-        assert!(resp["result"]["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("skills"));
+        assert!(
+            resp["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("skills")
+        );
     }
 
     // 2. tools/list returns exact 6 core MCP tools
@@ -83,10 +85,12 @@ async fn test_mcp_protocol_full_lifecycle() {
         .await
         .unwrap();
     assert_eq!(authoring_tools["file"], "tools.md");
-    assert!(authoring_tools["content"]
-        .as_str()
-        .unwrap()
-        .contains("defineApp"));
+    assert!(
+        authoring_tools["content"]
+            .as_str()
+            .unwrap()
+            .contains("defineApp")
+    );
     assert_eq!(authoring_tools["revision"].as_str().unwrap().len(), 64);
 
     // 4. resources/list & resources/read
@@ -96,7 +100,12 @@ async fn test_mcp_protocol_full_lifecycle() {
     )
     .await
     .unwrap();
-    assert!(!res_list["result"]["resources"].as_array().unwrap().is_empty());
+    assert!(
+        !res_list["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     let res_read = handle_mcp_payload(
         &engine,
@@ -104,10 +113,12 @@ async fn test_mcp_protocol_full_lifecycle() {
     )
     .await
     .unwrap();
-    assert!(res_read["result"]["contents"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("Code mode"));
+    assert!(
+        res_read["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Code mode")
+    );
 
     // 5. search + describe + fuzzy missing suggestions
     let search = engine
@@ -124,16 +135,20 @@ async fn test_mcp_protocol_full_lifecycle() {
         .await
         .unwrap();
     assert_eq!(desc["items"].as_array().unwrap().len(), 1);
-    assert!(desc["items"][0]["signature"]
-        .as_str()
-        .unwrap()
-        .contains("tools.link.apps.list"));
+    assert!(
+        desc["items"][0]["signature"]
+            .as_str()
+            .unwrap()
+            .contains("tools.link.apps.list")
+    );
     assert_eq!(desc["missing"].as_array().unwrap().len(), 1);
-    assert!(desc["missing"][0]["matches"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|m| m.as_str() == Some("tools.link.apps.list")));
+    assert!(
+        desc["missing"][0]["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m.as_str() == Some("tools.link.apps.list"))
+    );
 }
 
 #[tokio::test]
@@ -218,10 +233,12 @@ export default defineApp(
         .await
         .unwrap();
     assert_eq!(bad["execution"]["value"]["ok"], false);
-    assert!(bad["execution"]["value"]["error"]
-        .as_str()
-        .unwrap()
-        .contains("mutation"));
+    assert!(
+        bad["execution"]["value"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("mutation")
+    );
 
     // Mutation + query + cache
     let add = engine
@@ -234,7 +251,10 @@ export default defineApp(
         .mcp_call(json!({ "calls": { "path": "tools.notes.notes.list", "input": {} } }))
         .await
         .unwrap();
-    assert_eq!(list["execution"]["value"]["value"]["rows"][0]["body"], "hello rust");
+    assert_eq!(
+        list["execution"]["value"]["value"]["rows"][0]["body"],
+        "hello rust"
+    );
     assert_eq!(list["execution"]["value"]["value"]["last"], "n1");
 
     // Deploy v2
@@ -349,10 +369,12 @@ export default defineApp(
         .await
         .unwrap();
     assert_eq!(missing_acc["execution"]["value"]["ok"], false);
-    assert!(missing_acc["execution"]["value"]["error"]
-        .as_str()
-        .unwrap()
-        .contains("AccountRequired"));
+    assert!(
+        missing_acc["execution"]["value"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("AccountRequired")
+    );
 
     // Add encrypted account and link it
     let app_rec = engine.db.get_app(&app_id).unwrap().unwrap();
@@ -382,22 +404,30 @@ export default defineApp(
         .unwrap();
     let val = &ok["execution"]["value"]["value"];
     assert_eq!(val["user"], "novnski");
-    assert!(val["seenInJs"]
-        .as_str()
-        .unwrap()
-        .starts_with("__link_secret_"));
-    assert!(!val["seenInJs"]
-        .as_str()
-        .unwrap()
-        .contains("super_secret_token_999"));
-    assert!(!val["serverEcho"]
-        .as_str()
-        .unwrap()
-        .contains("super_secret_token_999"));
-    assert!(val["serverEcho"]
-        .as_str()
-        .unwrap()
-        .starts_with("Bearer __link_secret_"));
+    assert!(
+        val["seenInJs"]
+            .as_str()
+            .unwrap()
+            .starts_with("__link_secret_")
+    );
+    assert!(
+        !val["seenInJs"]
+            .as_str()
+            .unwrap()
+            .contains("super_secret_token_999")
+    );
+    assert!(
+        !val["serverEcho"]
+            .as_str()
+            .unwrap()
+            .contains("super_secret_token_999")
+    );
+    assert!(
+        val["serverEcho"]
+            .as_str()
+            .unwrap()
+            .starts_with("Bearer __link_secret_")
+    );
 
     // Disallowed host rejected with NetworkRefused
     let blocked = engine
@@ -405,10 +435,12 @@ export default defineApp(
         .await
         .unwrap();
     assert_eq!(blocked["execution"]["value"]["ok"], false);
-    assert!(blocked["execution"]["value"]["error"]
-        .as_str()
-        .unwrap()
-        .contains("NetworkRefused"));
+    assert!(
+        blocked["execution"]["value"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("NetworkRefused")
+    );
 }
 
 #[tokio::test]
@@ -484,10 +516,16 @@ return { count: found.items.length, sum: r1.sum, preview: img };
     assert_eq!(structured["execution"]["ok"], true);
     assert_eq!(structured["execution"]["value"]["sum"], 42);
     assert_eq!(structured["execution"]["value"]["count"], 2);
-    assert_eq!(structured["execution"]["value"]["preview"]["contentIndex"], 1);
+    assert_eq!(
+        structured["execution"]["value"]["preview"]["contentIndex"],
+        1
+    );
     assert_eq!(structured["execution"]["logs"][0], "starting math pipeline");
     assert_eq!(
-        structured["execution"]["toolCalls"].as_array().unwrap().len(),
+        structured["execution"]["toolCalls"]
+            .as_array()
+            .unwrap()
+            .len(),
         2
     );
 }

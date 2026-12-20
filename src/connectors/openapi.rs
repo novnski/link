@@ -1,6 +1,6 @@
 use crate::connectors::OpenApiConnectorConfig;
 use crate::runtime::DiscoveredTool;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
@@ -12,7 +12,10 @@ pub struct OpenApiOperation {
 }
 
 /// Parse an OpenAPI 3.x (JSON or YAML) string into canonical JSON + inferred base URL.
-pub fn parse_openapi_spec(raw: &str, base_url_override: Option<&str>) -> Result<(String, String), String> {
+pub fn parse_openapi_spec(
+    raw: &str,
+    base_url_override: Option<&str>,
+) -> Result<(String, String), String> {
     let spec: Value = if raw.trim_start().starts_with('{') {
         serde_json::from_str(raw).map_err(|e| format!("Invalid OpenAPI JSON: {e}"))?
     } else {
@@ -116,15 +119,20 @@ pub fn extract_openapi_operations(spec_json: &str) -> Result<Vec<OpenApiOperatio
                     continue;
                 };
                 let p_in = param.get("in").and_then(|v| v.as_str()).unwrap_or("query");
-                let required = param.get("required").and_then(|v| v.as_bool()).unwrap_or(false);
+                let required = param
+                    .get("required")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let mut schema = param
                     .get("schema")
                     .map(|s| inline_refs(&spec, s, 0))
                     .unwrap_or_else(|| json!({ "type": "string" }));
                 if let Some(d) = param.get("description").and_then(|v| v.as_str())
-                    && let Some(m) = schema.as_object_mut() {
-                        m.entry("description").or_insert_with(|| Value::String(d.to_string()));
-                    }
+                    && let Some(m) = schema.as_object_mut()
+                {
+                    m.entry("description")
+                        .or_insert_with(|| Value::String(d.to_string()));
+                }
                 match p_in {
                     "path" => {
                         path_props.insert(p_name.to_string(), schema);
@@ -194,7 +202,11 @@ pub fn extract_openapi_operations(spec_json: &str) -> Result<Vec<OpenApiOperatio
                     });
                     if let Some(schema) = json_media.and_then(|j| j.get("schema")) {
                         root_props.insert("body".to_string(), inline_refs(&spec, schema, 0));
-                        if rb.get("required").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        if rb
+                            .get("required")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false)
+                        {
                             root_req.push(Value::String("body".to_string()));
                         }
                     }
@@ -273,15 +285,16 @@ pub async fn call_openapi_tool(
             }
         }
         if !pairs.is_empty()
-            && let Ok(mut parsed) = url::Url::parse(&full_url) {
-                {
-                    let mut qp = parsed.query_pairs_mut();
-                    for (k, v) in pairs {
-                        qp.append_pair(&k, &v);
-                    }
+            && let Ok(mut parsed) = url::Url::parse(&full_url)
+        {
+            {
+                let mut qp = parsed.query_pairs_mut();
+                for (k, v) in pairs {
+                    qp.append_pair(&k, &v);
                 }
-                full_url = parsed.to_string();
             }
+            full_url = parsed.to_string();
+        }
     }
 
     let method = reqwest::Method::from_bytes(op.method.as_bytes()).unwrap_or(reqwest::Method::GET);
@@ -319,9 +332,10 @@ pub async fn call_openapi_tool(
 fn resolve_ref<'a>(spec: &'a Value, node: &'a Value) -> &'a Value {
     if let Some(r) = node.get("$ref").and_then(|v| v.as_str())
         && let Some(ptr) = r.strip_prefix('#')
-            && let Some(found) = spec.pointer(ptr) {
-                return found;
-            }
+        && let Some(found) = spec.pointer(ptr)
+    {
+        return found;
+    }
     node
 }
 
@@ -341,7 +355,11 @@ fn inline_refs(spec: &Value, node: &Value, depth: usize) -> Value {
             }
             Value::Object(out)
         }
-        Value::Array(arr) => Value::Array(arr.iter().map(|v| inline_refs(spec, v, depth + 1)).collect()),
+        Value::Array(arr) => Value::Array(
+            arr.iter()
+                .map(|v| inline_refs(spec, v, depth + 1))
+                .collect(),
+        ),
         other => other.clone(),
     }
 }

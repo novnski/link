@@ -1,6 +1,6 @@
 use crate::connectors::GraphQlConnectorConfig;
 use crate::runtime::DiscoveredTool;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
 const INTROSPECTION_QUERY: &str = r#"
@@ -35,7 +35,9 @@ pub async fn discover_graphql_tools(
     endpoint: &str,
     headers: &HashMap<String, String>,
 ) -> Result<Vec<DiscoveredTool>, String> {
-    let mut req = http.post(endpoint).header("Content-Type", "application/json");
+    let mut req = http
+        .post(endpoint)
+        .header("Content-Type", "application/json");
     for (k, v) in headers {
         req = req.header(k, v);
     }
@@ -54,7 +56,9 @@ pub async fn discover_graphql_tools(
     let body: Value = resp.json().await.map_err(|e| e.to_string())?;
     let schema = &body["data"]["__schema"];
     let query_name = schema["queryType"]["name"].as_str().unwrap_or("Query");
-    let mutation_name = schema["mutationType"]["name"].as_str().unwrap_or("Mutation");
+    let mutation_name = schema["mutationType"]["name"]
+        .as_str()
+        .unwrap_or("Mutation");
 
     let mut tools = Vec::new();
     // Always add raw `execute` tool for arbitrary GraphQL queries
@@ -92,10 +96,7 @@ pub async fn discover_graphql_tools(
                     if fname.is_empty() || fname.starts_with("__") {
                         continue;
                     }
-                    let desc = f["description"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_string();
+                    let desc = f["description"].as_str().unwrap_or_default().to_string();
                     let mut props = Map::new();
                     let mut req_fields = Vec::new();
                     if let Some(args) = f["args"].as_array() {
@@ -163,9 +164,7 @@ pub async fn call_graphql_tool(
         let vars = input.get("variables").cloned().unwrap_or_else(|| json!({}));
         (q, vars)
     } else {
-        let (op_kind, field) = tool_name
-            .split_once('.')
-            .unwrap_or(("query", tool_name));
+        let (op_kind, field) = tool_name.split_once('.').unwrap_or(("query", tool_name));
         let selection = input
             .get("selection")
             .and_then(|v| v.as_str())
@@ -212,9 +211,13 @@ pub async fn call_graphql_tool(
         return Err(format!("HTTP {status}: {body}"));
     }
     if let Some(errs) = body.get("errors").and_then(|e| e.as_array())
-        && !errs.is_empty() {
-            return Err(format!("GraphQL errors: {}", serde_json::to_string(errs).unwrap()));
-        }
+        && !errs.is_empty()
+    {
+        return Err(format!(
+            "GraphQL errors: {}",
+            serde_json::to_string(errs).unwrap()
+        ));
+    }
     Ok(body.get("data").cloned().unwrap_or(body))
 }
 

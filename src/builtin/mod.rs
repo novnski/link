@@ -272,7 +272,12 @@ pub fn builtin_tools() -> Vec<DiscoveredTool> {
     ]
 }
 
-fn tool(name: &str, kind: &str, description: &str, input_schema: serde_json::Value) -> DiscoveredTool {
+fn tool(
+    name: &str,
+    kind: &str,
+    description: &str,
+    input_schema: serde_json::Value,
+) -> DiscoveredTool {
     DiscoveredTool {
         name: name.to_string(),
         kind: kind.to_string(),
