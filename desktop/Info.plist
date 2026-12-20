@@ -6,11 +6,13 @@
 <key>CFBundleExecutable</key><string>Link</string>
 <key>CFBundleIdentifier</key><string>io.github.novnski.link</string>
 <key>CFBundleShortVersionString</key><string>0.2.0</string>
-<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleVersion</key><string>3</string>
 <key>CFBundleIconFile</key><string>Link.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>LSEnvironment</key>
+<dict><key>MallocSpaceEfficient</key><string>1</string></dict>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
 </dict></plist>

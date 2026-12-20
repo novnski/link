@@ -2805,10 +2805,17 @@ checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
 name = "link-desktop"
 version = "0.2.0"
 dependencies = [
+ "accesskit",
+ "accesskit_macos",
+ "anyhow",
  "async-channel",
+ "cc",
  "chrono",
+ "futures-channel",
  "gpui",
  "gpui_platform",
+ "raw-window-handle",
+ "serde",
  "serde_json",
  "unicode-segmentation",
  "ureq",

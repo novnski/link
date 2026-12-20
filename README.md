@@ -10,7 +10,7 @@ Link runs JavaScript and TypeScript apps, MCP providers over HTTP and stdio, Ope
 
 The release build on macOS ARM64 measured about 4.5 MiB for the stripped CLI and gateway binary. The gateway's physical footprint was about 3.5 MiB just after startup and 8 MiB after a mixed workload. RSS includes shared pages and was about 16 MiB after load. These numbers exclude downstream processes.
 
-The optional desktop is a separate process. On this Mac it settled around 59–62 MiB with a brief startup peak around 257 MiB. Closing the last window exits that process. [Startup memory investigation](https://github.com/novnski/link/issues/42)
+The optional [GPUI desktop](desktop/README.md) exits when its last window closes. On macOS ARM64 its measured physical footprint peaked at **13.68 MB** across twelve signed package launches and **15.25 MB** during a longer 3,000-tool interaction run. These are process measurements on one machine. The [desktop memory check](desktop/bench/README.md) enforces a 20,000,000-byte peak budget in the test and reports RSS separately.
 
 In the [repeatable loopback check](tests/README.md), four clients made 1,000 searches over 300 synthetic tools. Half used code mode. One release run measured 1.20 ms median and 1.98 ms p95, with a 1.63 ms first lookup. Results depend on hardware, profile and provider latency.
 

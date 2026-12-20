@@ -1,10 +1,10 @@
 # Link for macOS
 
-This GPUI application displays the local gateway's saved connections and tools. The gateway owns credentials, discovery, sessions and permissions. The window uses authenticated loopback requests and a revision notification to follow changes. Closing the last window exits the desktop process.
+The desktop is a GPUI client of the running Link gateway. It displays saved connections and tools. The gateway owns credentials, discovery, sessions and permissions. Closing the last window exits the desktop and leaves the gateway running.
 
 ## Build and open
 
-Use stable Rust, Xcode with its Metal toolchain, and macOS. Run these commands from the repository root.
+Use current stable Rust and Xcode, including its Metal build tools for the upstream GPUI dependency. Run these commands from the repository root. Skip service startup if your gateway is already running.
 
 ```sh
 cargo build --locked --release
@@ -13,14 +13,33 @@ cargo build --locked --release
 open desktop/target/Link.app
 ```
 
-The package is ad hoc signed for local use. To install it, copy `desktop/target/Link.app` into Applications. Run `link desktop` to reopen it. A custom local profile can be selected at launch with `LINK_DATA_DIR=/path/to/profile desktop/target/Link.app/Contents/MacOS/Link`.
+The bundle is ad hoc signed for local use. Quit an older window before replacing the application. Copy `desktop/target/Link.app` into Applications and run `link desktop` to reopen it.
 
-## Work with a connection
+For a different local profile, set `LINK_DATA_DIR` when launching the executable. The optional `--background` flag opens the same window without requesting focus.
 
-- Press **⌘F** to search connection names and tool paths. Use **Tab** or **← / →** to switch panes and **↑ / ↓** to select. **Return** inspects a tool. **⌘C** copies the selected path.
-- **Refresh tools** or **⇧⌘R** asks the selected provider to rediscover its tools. **⌘R** reloads the local snapshot.
-- **Refresh token** tries renewal. **Sign in again** opens the provider flow on the gateway machine. During sign-in, choose **Cancel** to discard the pending attempt.
-- Click a tool's access value or the connection default, or press **⌘P**. Choose an option with **1–4** and press **Return** to save. **Escape** discards the edit. An explicit tool setting wins over the connection default. **Inherit** removes that override.
-- **⌘W** closes the window. The gateway keeps running.
+```sh
+LINK_DATA_DIR=/path/to/profile desktop/target/Link.app/Contents/MacOS/Link --background
+```
 
-The connection browser displays saved gateway profiles. Native app imports remain accessible from the CLI and the terminal's Apps tab. The desktop never opens the database directly.
+## Find a connection or tool
+
+- **⌘F** or **⌘K** selects the search field. Filter by connection, namespace, transport or tool. A query can combine a server name with a tool name. Matching tools appear inline.
+- The filter beside search shows connections that need attention. Click it again to restore the list. The amber indicator marks a pending problem.
+- Select a row to expand it. **↑ / ↓** move between visible entries. **→** enters the tools and **←** returns to the connection. **Return** inspects the selected tool. **Escape** dismisses the current overlay or clears the search.
+- **⌘C** copies the selected namespace or tool path. Click the endpoint in the footer to copy the gateway URL.
+
+## Update the live gateway
+
+**Refresh tools** or **⇧⌘R** asks the selected provider for its current tools. **⌘R** reloads the local snapshot. The actions menu on each connection lists its supported commands.
+
+**Refresh token** requests renewal. **Sign in again** opens an interactive flow on the gateway machine. A pending sign-in can be cancelled. The last successful renewal survives failed attempts. A verification-only provider reports its last check separately when no renewal is recorded.
+
+Click the access value, or press **⌘P**. Choose an option with **1–4** and press **Return** to save. A dot marks an explicit rule. A tool override takes precedence over the connection default. **Inherit** removes the selected override. If another client changes the same rule, the gateway rejects the stale save.
+
+The browser covers saved gateway profiles. Native app imports remain available from the CLI and the terminal's **Apps & Tools** tab. The desktop does not open the database.
+
+## Rendering and measurement
+
+The Rust view constructs a GPUI canvas and a matching tree of accessible hit targets. On macOS the window presents this canvas through reusable Core Animation layers. Only visible rows need text and control layers. A resize updates the content area and input bounds together in logical points. The display scale is applied to the backing layers.
+
+The [memory and resize checks](bench/README.md) cover the package, an isolated GPUI window, a synthetic provider and an opt-in interactive benchmark. The desktop's memory budget is independent of the gateway and any downstream processes.

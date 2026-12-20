@@ -4,13 +4,40 @@ use async_channel::Sender;
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, thread, time::Duration};
 
+use crate::model::{Catalog, Description};
+use serde::{Deserialize, de::DeserializeOwned};
+
 pub enum Update {
-    Catalog(Value),
-    Status(Value),
-    Detail(String, Value),
+    Catalog(Catalog),
+    Detail(String, Option<Description>),
     Notice(String),
     Offline,
 }
+#[derive(Deserialize)]
+struct Revision {
+    revision: String,
+}
+#[derive(Deserialize)]
+struct Descriptions {
+    items: Vec<Description>,
+}
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Outcome {
+    tool_count: usize,
+    pending_until: Option<String>,
+}
+#[derive(Deserialize)]
+struct Failure {
+    message: String,
+}
+#[derive(Deserialize)]
+struct Reply {
+    ok: bool,
+    data: Option<Outcome>,
+    error: Option<Failure>,
+}
+
 fn dir() -> PathBuf {
     std::env::var_os("LINK_DATA_DIR")
         .map(PathBuf::from)
@@ -72,7 +99,7 @@ impl Client {
             agent,
         })
     }
-    fn send(&self, path: &str, body: Option<Value>) -> Option<Value> {
+    fn send<T: DeserializeOwned>(&self, path: &str, body: Option<Value>) -> Option<T> {
         let url = format!("{}{path}", self.base);
         let auth = format!("Bearer {}", self.bearer);
         let mut resp = if let Some(input) = body {
@@ -88,15 +115,16 @@ impl Client {
                 .call()
                 .ok()?
         };
-        resp.body_mut()
+        let stream = resp
+            .body_mut()
             .with_config()
             .limit(8 * 1024 * 1024)
-            .read_json()
-            .ok()
+            .reader();
+        serde_json::from_reader(std::io::BufReader::new(stream)).ok()
     }
-    fn catalog(&self) -> Option<Value> {
-        let mut data = self.send("/api/gateway/catalog", None)?;
-        data["endpoint"] = json!(format!("{}/mcp", self.base));
+    fn catalog(&self) -> Option<Catalog> {
+        let mut data: Catalog = self.send("/api/gateway/catalog", None)?;
+        data.endpoint = format!("{}/mcp", self.base);
         Some(data)
     }
 }
@@ -108,36 +136,22 @@ pub fn watch(out: Sender<Update>) {
                 && let Some(data) = client.catalog()
             {
                 backoff = 1;
-                let mut rev = data["revision"].clone();
+                let mut rev = data.revision.clone();
                 if out.send_blocking(Update::Catalog(data)).is_err() {
                     return;
                 }
-                loop {
-                    let Some(next) = client.send(
-                        &format!(
-                            "/api/gateway/auth/status?after={}",
-                            rev.as_str().unwrap_or("")
-                        ),
-                        None,
-                    ) else {
+                while !out.is_closed() {
+                    let Some(next) = client
+                        .send::<Revision>(&format!("/api/gateway/auth/status?after={rev}"), None)
+                    else {
                         break;
                     };
-                    if next["revision"] != rev {
-                        if out.send_blocking(Update::Status(next)).is_err() {
+                    if next.revision != rev {
+                        let Some(data) = client.catalog() else { break };
+                        rev = data.revision.clone();
+                        if out.send_blocking(Update::Catalog(data)).is_err() {
                             return;
                         }
-                        // Session changes, rediscovery and policy edits use the same
-                        // revision signal. Fetch the inexpensive public catalog on change.
-                        let Some(catalog) = client.catalog() else {
-                            break;
-                        };
-                        rev = catalog["revision"].clone();
-                        if out.send_blocking(Update::Catalog(catalog)).is_err() {
-                            return;
-                        }
-                    }
-                    if out.is_closed() {
-                        return;
                     }
                 }
             }
@@ -145,53 +159,27 @@ pub fn watch(out: Sender<Update>) {
                 return;
             }
             thread::sleep(Duration::from_secs(backoff));
-            backoff = (backoff * 2).min(15);
+            backoff = (backoff * 2).min(12);
         }
     });
 }
 pub fn reload(out: Sender<Update>) {
     thread::spawn(move || {
-        let m = Client::local()
+        let result = Client::local()
             .and_then(|c| c.catalog())
             .map(Update::Catalog)
             .unwrap_or(Update::Offline);
-        let _ = out.send_blocking(m);
+        let _ = out.send_blocking(result);
     });
 }
 pub fn describe(out: Sender<Update>, path: String) {
     thread::spawn(move || {
-        let result = Client::local()
-            .and_then(|c| c.send("/v1/tools/describe", Some(json!({"paths":[path]}))));
-        let _ = out.send_blocking(Update::Detail(path, result.unwrap_or(Value::Null)));
-    });
-}
-pub fn action(out: Sender<Update>, address: String, mode: &'static str) {
-    thread::spawn(move || {
-        let op = if mode == "cancel" {
-            "cancel"
-        } else {
-            "refresh"
-        };
-        let result = Client::local().and_then(|c| {
-            c.send(
-                &format!("/api/gateway/auth/{op}"),
-                Some(json!({"address":address,"mode":if op=="cancel"{"auto"}else{mode}})),
-            )
-        });
-        let message = match result {
-            Some(ref v) if v["ok"] == true && op == "cancel" => "Sign-in cancelled.".to_string(),
-            Some(ref v) if v["ok"] == true && v["data"]["pendingUntil"].is_string() => {
-                "Continue sign-in in the provider window.".to_string()
-            }
-            Some(ref v) if v["ok"] == true => "Connection updated.".to_string(),
-            Some(v) => v["error"]["message"]
-                .as_str()
-                .unwrap_or("Could not refresh.")
-                .replace('_', " "),
-            None => "Gateway unavailable. Reload to check the last result.".into(),
-        };
-        let _ = out.send_blocking(Update::Notice(message));
-        reload(out);
+        let item = Client::local()
+            .and_then(|c| {
+                c.send::<Descriptions>("/v1/tools/describe", Some(json!({"paths":[path]})))
+            })
+            .and_then(|d| d.items.into_iter().next());
+        let _ = out.send_blocking(Update::Detail(path, item));
     });
 }
 pub fn manage(out: Sender<Update>, op: &'static str, args: Value) {
@@ -200,20 +188,31 @@ pub fn manage(out: Sender<Update>, op: &'static str, args: Value) {
             let _ = out.send_blocking(Update::Offline);
             return;
         };
-        let result = client.send(&format!("/api/gateway/{op}"), Some(args));
-        let message = match result {
-            Some(v) if v["ok"] == true && op == "refresh" => {
-                format!("Tool list updated  ·  {} tools", v["data"]["toolCount"])
+        let response = client.send::<Reply>(&format!("/api/gateway/{op}"), Some(args));
+        let failed = response.as_ref().is_none_or(|v| !v.ok);
+        let message = match response {
+            Some(v) if v.ok => {
+                let data = v.data.unwrap_or_default();
+                match op {
+                    "refresh" => format!("Tool list updated · {} tools", data.tool_count),
+                    "access" => "Access updated".into(),
+                    "auth/cancel" => "Sign-in cancelled".into(),
+                    _ if data.pending_until.is_some() => {
+                        "Continue sign-in in the provider window".into()
+                    }
+                    _ => "Connection updated".into(),
+                }
             }
-            Some(v) if v["ok"] == true => "Access updated".to_string(),
-            Some(v) => v["error"]["message"]
-                .as_str()
-                .unwrap_or("Action failed")
-                .to_string(),
-            None => "Connection interrupted. Reload before retrying.".to_string(),
+            Some(v) => v
+                .error
+                .map(|e| e.message.replace('_', " "))
+                .unwrap_or_else(|| "Action failed".into()),
+            None => "Connection interrupted. Reload before retrying.".into(),
         };
         let _ = out.send_blocking(Update::Notice(message));
-        if let Some(data) = client.catalog() {
+        // Successful changes publish their own revision. Reconcile ambiguous
+        // failures without submitting an action a second time.
+        if failed && let Some(data) = client.catalog() {
             let _ = out.send_blocking(Update::Catalog(data));
         }
     });
