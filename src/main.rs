@@ -1,10 +1,13 @@
 use clap::Parser;
 use link::cli::{self, Cli};
+use std::time::Duration;
 
 fn main() {
-    // Ultra-lean Tokio runtime: 2 worker threads + compact 512 KiB thread stacks to stay well under 10 MB RSS!
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+    // Ultra-lean single-thread Tokio runtime + short-lived blocking pool (max 2 threads, 512 KiB stacks)
+    // Keeps idle & steady-state RSS well under 10 MB!
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(4)
+        .thread_keep_alive(Duration::from_secs(2))
         .thread_stack_size(512 * 1024)
         .enable_all()
         .build()

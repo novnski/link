@@ -431,7 +431,7 @@ async fn apps_import_openapi_handler(
     let raw = if let Some(s) = req.spec {
         s
     } else if let Some(url) = req.spec_url {
-        match engine.http.get(&url).send().await {
+        match engine.http().get(&url).send().await {
             Ok(r) => match r.text().await {
                 Ok(t) => t,
                 Err(e) => return err_resp(StatusCode::BAD_GATEWAY, &e.to_string()),

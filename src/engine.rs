@@ -28,7 +28,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, RwLock};
 
@@ -97,13 +97,26 @@ pub struct LinkEngine {
     pub config: Config,
     pub db: Database,
     pub vault: Vault,
-    pub http: reqwest::Client,
+    http_client: Arc<OnceLock<reqwest::Client>>,
     catalog_cache: Arc<RwLock<HashMap<String, CachedAppCatalog>>>,
     pending: Arc<Mutex<HashMap<String, PendingRequest>>>,
     finished_requests: Arc<Mutex<HashMap<String, String>>>, // request_id -> reason ("answered"|"expired"|"ended")
 }
 
 impl LinkEngine {
+    /// Lazily construct the outbound HTTP/TLS client only when an outbound request is actually made.
+    /// Avoids loading Mozilla WebPKI root certificates (~2-3 MB heap) at idle!
+    pub fn http(&self) -> &reqwest::Client {
+        self.http_client.get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(60))
+                .pool_max_idle_per_host(0)
+                .user_agent(format!("link/{}", env!("CARGO_PKG_VERSION")))
+                .build()
+                .expect("failed to build reqwest client")
+        })
+    }
+
     pub fn open(config: Config) -> Result<Self, String> {
         config
             .ensure_dirs()
@@ -114,23 +127,19 @@ impl LinkEngine {
             config.encryption_key_hex.as_deref(),
         )
         .map_err(|e| e.to_string())?;
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(60))
-            .pool_max_idle_per_host(2)
-            .user_agent(format!("link/{}", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
 
         let engine = Self {
             config,
             db,
             vault,
-            http,
+            http_client: Arc::new(OnceLock::new()),
             catalog_cache: Arc::new(RwLock::new(HashMap::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
             finished_requests: Arc::new(Mutex::new(HashMap::new())),
         };
         engine.ensure_builtin_app()?;
+        engine.db.shrink_memory();
+        crate::runtime::reclaim_allocator_memory();
         Ok(engine)
     }
 
@@ -144,22 +153,19 @@ impl LinkEngine {
             config.encryption_key_hex.as_deref(),
         )
         .map_err(|e| e.to_string())?;
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(60))
-            .pool_max_idle_per_host(2)
-            .build()
-            .map_err(|e| e.to_string())?;
 
         let engine = Self {
             config,
             db,
             vault,
-            http,
+            http_client: Arc::new(OnceLock::new()),
             catalog_cache: Arc::new(RwLock::new(HashMap::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
             finished_requests: Arc::new(Mutex::new(HashMap::new())),
         };
         engine.ensure_builtin_app()?;
+        engine.db.shrink_memory();
+        crate::runtime::reclaim_allocator_memory();
         Ok(engine)
     }
 
@@ -516,7 +522,7 @@ impl LinkEngine {
         cfg: McpConnectorConfig,
     ) -> Result<Value, String> {
         // Verify connectivity & discover tools immediately
-        let discovered = discover_mcp_tools(&self.http, &cfg, &HashMap::new()).await?;
+        let discovered = discover_mcp_tools(self.http(), &cfg, &HashMap::new()).await?;
         let slug = self.allocate_unique_slug(slug_opt.unwrap_or(name))?;
         let app_id = new_app_id();
         let dep_id = new_deployment_id();
@@ -624,7 +630,7 @@ impl LinkEngine {
         endpoint: &str,
         headers: HashMap<String, String>,
     ) -> Result<Value, String> {
-        let tools = discover_graphql_tools(&self.http, endpoint, &headers).await?;
+        let tools = discover_graphql_tools(self.http(), endpoint, &headers).await?;
         let slug = self.allocate_unique_slug(slug_opt.unwrap_or(name))?;
         let app_id = new_app_id();
         let dep_id = new_deployment_id();
@@ -797,6 +803,14 @@ impl LinkEngine {
     // ==================== CATALOG & MANIFEST LOADING ====================
 
     pub async fn load_app_manifest(&self, app: &AppRecord) -> Result<AppManifest, String> {
+        self.load_app_manifest_opts(app, true).await
+    }
+
+    pub async fn load_app_manifest_opts(
+        &self,
+        app: &AppRecord,
+        offload_blocking: bool,
+    ) -> Result<AppManifest, String> {
         if app.kind == "builtin" {
             return Ok(AppManifest {
                 tools: builtin_tools(),
@@ -836,14 +850,18 @@ impl LinkEngine {
                     return Err("App has no deployed source".to_string());
                 }
                 let mem = self.config.js_memory_limit_bytes;
-                tokio::task::spawn_blocking(move || evaluate_app_source(&files, mem))
-                    .await
-                    .map_err(|e| e.to_string())??
+                if offload_blocking {
+                    tokio::task::spawn_blocking(move || evaluate_app_source(&files, mem))
+                        .await
+                        .map_err(|e| e.to_string())??
+                } else {
+                    evaluate_app_source(&files, mem)?
+                }
             }
             "mcp" => {
                 let cfg: McpConnectorConfig =
                     serde_json::from_str(&app.config_json).map_err(|e| e.to_string())?;
-                let tools = discover_mcp_tools(&self.http, &cfg, &HashMap::new()).await?;
+                let tools = discover_mcp_tools(self.http(), &cfg, &HashMap::new()).await?;
                 AppManifest {
                     tools,
                     ..Default::default()
@@ -864,7 +882,7 @@ impl LinkEngine {
                 let tools = if !cfg.cached_tools.is_empty() {
                     cfg.cached_tools
                 } else {
-                    discover_graphql_tools(&self.http, &cfg.endpoint, &cfg.headers).await?
+                    discover_graphql_tools(self.http(), &cfg.endpoint, &cfg.headers).await?
                 };
                 AppManifest {
                     tools,
@@ -1806,6 +1824,7 @@ impl LinkEngine {
                     input.clone(),
                     approval_approved || self.config.approval_mode == ApprovalMode::Automatic,
                     elicitation_answer,
+                    true,
                 )
                 .await
             }
@@ -1813,7 +1832,7 @@ impl LinkEngine {
                 let cfg: McpConnectorConfig =
                     serde_json::from_str(&app.config_json).map_err(|e| e.to_string())?;
                 let extra_headers = self.connector_auth_headers(&app.id);
-                call_mcp_tool(&self.http, &cfg, &extra_headers, tool_name, input.clone())
+                call_mcp_tool(self.http(), &cfg, &extra_headers, tool_name, input.clone())
                     .await
                     .map(ToolExecOutcome::Completed)
             }
@@ -1821,7 +1840,7 @@ impl LinkEngine {
                 let cfg: OpenApiConnectorConfig =
                     serde_json::from_str(&app.config_json).map_err(|e| e.to_string())?;
                 let extra_headers = self.connector_auth_headers(&app.id);
-                call_openapi_tool(&self.http, &cfg, &extra_headers, tool_name, input.clone())
+                call_openapi_tool(self.http(), &cfg, &extra_headers, tool_name, input.clone())
                     .await
                     .map(ToolExecOutcome::Completed)
             }
@@ -1829,7 +1848,7 @@ impl LinkEngine {
                 let cfg: GraphQlConnectorConfig =
                     serde_json::from_str(&app.config_json).map_err(|e| e.to_string())?;
                 let extra_headers = self.connector_auth_headers(&app.id);
-                call_graphql_tool(&self.http, &cfg, &extra_headers, tool_name, input.clone())
+                call_graphql_tool(self.http(), &cfg, &extra_headers, tool_name, input.clone())
                     .await
                     .map(ToolExecOutcome::Completed)
             }
@@ -1854,6 +1873,74 @@ impl LinkEngine {
             error_message: err_msg,
             created_at: Utc::now().to_rfc3339(),
         });
+        self.db.shrink_memory();
+
+        outcome
+    }
+
+    /// Variant called from inside an already-blocking code-mode thread so we never spawn a 2nd OS thread.
+    pub async fn invoke_tool_path_inline(
+        &self,
+        raw_path: &str,
+        input: Value,
+        approval_approved: bool,
+        elicitation_answer: Option<Value>,
+    ) -> Result<ToolExecOutcome, String> {
+        let canonical = canonicalize_tool_path(raw_path);
+        let rest = canonical
+            .strip_prefix("tools.")
+            .ok_or_else(|| format!("UnknownTool: path must start with 'tools.': {raw_path}"))?;
+        let (slug, tool_name) = rest
+            .split_once('.')
+            .ok_or_else(|| format!("UnknownTool: path must be 'tools.<slug>.<tool>': {raw_path}"))?;
+
+        let app = self
+            .db
+            .get_app(slug)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("UnknownTool: app '{slug}' not found"))?;
+
+        if input.get("$accounts").is_some() {
+            return Err("AccountChoiceUnsupported: calls cannot pass $accounts; link accounts to the app instead".to_string());
+        }
+
+        if app.kind != "script" {
+            return self
+                .invoke_tool_path(raw_path, input, approval_approved, elicitation_answer)
+                .await;
+        }
+
+        let start = Instant::now();
+        let outcome = self
+            .invoke_script_tool(
+                &app,
+                tool_name,
+                input.clone(),
+                approval_approved || self.config.approval_mode == ApprovalMode::Automatic,
+                elicitation_answer,
+                false,
+            )
+            .await;
+
+        let duration_ms = start.elapsed().as_millis() as i64;
+        let (outcome_str, err_msg) = match &outcome {
+            Ok(ToolExecOutcome::Completed(_)) => ("success", None),
+            Ok(ToolExecOutcome::ApprovalRequired { .. })
+            | Ok(ToolExecOutcome::InputRequired { .. }) => ("awaiting-approval", None),
+            Err(e) => ("failure", Some(e.clone())),
+        };
+        let _ = self.db.record_tool_call(&ToolCallRecord {
+            id: new_call_id(),
+            app_id: app.id.clone(),
+            app_slug: app.slug.clone(),
+            tool: tool_name.to_string(),
+            input_json: input.to_string(),
+            outcome: outcome_str.to_string(),
+            duration_ms,
+            error_message: err_msg,
+            created_at: Utc::now().to_rfc3339(),
+        });
+        self.db.shrink_memory();
 
         outcome
     }
@@ -1865,8 +1952,9 @@ impl LinkEngine {
         input: Value,
         approval_approved: bool,
         elicitation_answer: Option<Value>,
+        offload_blocking: bool,
     ) -> Result<ToolExecOutcome, String> {
-        let manifest = self.load_app_manifest(app).await?;
+        let manifest = self.load_app_manifest_opts(app, offload_blocking).await?;
         let tool_def = manifest
             .tools
             .iter()
@@ -1887,7 +1975,7 @@ impl LinkEngine {
             app_id: app.id.clone(),
             db: self.db.clone(),
             app_db_dir: self.config.app_db_dir(),
-            http: self.http.clone(),
+            http: self.http_client.clone(),
             tokio_handle: tokio::runtime::Handle::current(),
             secrets,
             app_accounts_json,
@@ -1898,11 +1986,15 @@ impl LinkEngine {
         let tool_name_owned = tool_name.to_string();
         let mem = self.config.js_memory_limit_bytes;
 
-        tokio::task::spawn_blocking(move || {
+        if offload_blocking {
+            tokio::task::spawn_blocking(move || {
+                execute_app_tool(&files, &tool_name_owned, validated_input, false, app_ctx, mem)
+            })
+            .await
+            .map_err(|e| format!("Tool execution task panicked: {e}"))?
+        } else {
             execute_app_tool(&files, &tool_name_owned, validated_input, false, app_ctx, mem)
-        })
-        .await
-        .map_err(|e| format!("Tool execution task panicked: {e}"))?
+        }
     }
 
     pub async fn run_schedule(&self, schedule: &ScheduleRecord) -> Result<Value, String> {
@@ -1922,7 +2014,7 @@ impl LinkEngine {
             app_id: app.id.clone(),
             db: self.db.clone(),
             app_db_dir: self.config.app_db_dir(),
-            http: self.http.clone(),
+            http: self.http_client.clone(),
             tokio_handle: tokio::runtime::Handle::current(),
             secrets,
             app_accounts_json,
@@ -2257,7 +2349,7 @@ impl LinkEngine {
                 let spec_raw = if let Some(s) = input.get("spec").and_then(|v| v.as_str()) {
                     s.to_string()
                 } else if let Some(url) = input.get("specUrl").and_then(|v| v.as_str()) {
-                    self.http
+                    self.http()
                         .get(url)
                         .send()
                         .await
@@ -2329,12 +2421,15 @@ impl LinkEngine {
         let accounts = self.db.list_accounts(None).unwrap_or_default().len();
         let pending = self.list_pending_approvals().len();
         let rss_kb = current_rss_kb();
+        let footprint_kb = current_phys_footprint_kb().unwrap_or(rss_kb);
         json!({
             "name": "link",
             "version": env!("CARGO_PKG_VERSION"),
             "pid": std::process::id(),
             "rssKb": rss_kb,
             "rssMb": ((rss_kb as f64 / 1024.0) * 100.0).round() / 100.0,
+            "physFootprintKb": footprint_kb,
+            "physFootprintMb": ((footprint_kb as f64 / 1024.0) * 100.0).round() / 100.0,
             "appsCount": apps.len(),
             "toolsCount": total_tools,
             "accountsCount": accounts,
@@ -2399,7 +2494,7 @@ impl CodeModeBridge for EngineCodeModeBridge {
     fn call_tool(&self, path: &str, input: Value) -> Result<Value, String> {
         let first = self
             .handle
-            .block_on(self.engine.invoke_tool_path(path, input.clone(), false, None))?;
+            .block_on(self.engine.invoke_tool_path_inline(path, input.clone(), false, None))?;
         match first {
             ToolExecOutcome::Completed(val) => Ok(val),
             ToolExecOutcome::ApprovalRequired { message } => {
@@ -2431,7 +2526,7 @@ impl CodeModeBridge for EngineCodeModeBridge {
                 }
                 match self
                     .handle
-                    .block_on(self.engine.invoke_tool_path(path, input, true, None))?
+                    .block_on(self.engine.invoke_tool_path_inline(path, input, true, None))?
                 {
                     ToolExecOutcome::Completed(v) => Ok(v),
                     _ => Err("Unexpected pause after approval".to_string()),
@@ -2472,7 +2567,7 @@ impl CodeModeBridge for EngineCodeModeBridge {
                     .handle
                     .block_on(
                         self.engine
-                            .invoke_tool_path(path, input, true, Some(elicit_val)),
+                            .invoke_tool_path_inline(path, input, true, Some(elicit_val)),
                     )? {
                     ToolExecOutcome::Completed(v) => Ok(v),
                     _ => Err("Unexpected nested elicitation".to_string()),
@@ -2578,12 +2673,23 @@ fn levenshtein(a: &str, b: &str) -> usize {
 pub fn current_rss_kb() -> u64 {
     #[cfg(target_os = "macos")]
     {
-        // Use mach task_basic_info / rusage or `ps -o rss= -p <pid>`?
-        // Actually `mach_task_self` / `getrusage` gives maxrss (bytes on macOS), while `ps -o rss=` gives live RSS in KB!
-        // Use fast sysctl/proc_pidinfo via libc if available, or rusage fallback.
+        // Query true live resident size via proc_pidinfo(PROC_PIDTASKINFO) (matches `ps -o rss=`)
+        let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+        let ret = unsafe {
+            libc::proc_pidinfo(
+                libc::getpid(),
+                libc::PROC_PIDTASKINFO,
+                0,
+                (&mut info as *mut libc::proc_taskinfo).cast::<libc::c_void>(),
+                size,
+            )
+        };
+        if ret == size {
+            return info.pti_resident_size / 1024;
+        }
         let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
         if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } == 0 {
-            // On macOS, ru_maxrss is in bytes!
             return (usage.ru_maxrss as u64) / 1024;
         }
         0
@@ -2603,5 +2709,28 @@ pub fn current_rss_kb() -> u64 {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         0
+    }
+}
+
+/// Measure physical dirty footprint in KiB on macOS (`ri_phys_footprint`, matching `footprint` & Activity Monitor).
+pub fn current_phys_footprint_kb() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+        let ret = unsafe {
+            libc::proc_pid_rusage(
+                libc::getpid(),
+                libc::RUSAGE_INFO_V2,
+                (&mut info as *mut libc::rusage_info_v2).cast::<*mut libc::c_void>(),
+            )
+        };
+        if ret == 0 && info.ri_phys_footprint > 0 {
+            return Some(info.ri_phys_footprint / 1024);
+        }
+        None
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
     }
 }

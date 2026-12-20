@@ -157,6 +157,11 @@ impl Database {
         self.conn.lock().expect("sqlite mutex poisoned")
     }
 
+    pub fn shrink_memory(&self) {
+        let conn = self.lock();
+        let _ = conn.execute_batch("PRAGMA shrink_memory;");
+    }
+
     // --- Apps ---
 
     pub fn list_apps(&self) -> DbResult<Vec<AppRecord>> {
@@ -779,15 +784,16 @@ impl Database {
     }
 }
 
-/// Configure SQLite for ultra-low memory footprint (< 1 MB page cache, no mmap RSS bloat).
+/// Configure SQLite for ultra-low memory footprint (256 KiB page cache, no mmap RSS bloat).
 pub fn configure_low_memory_pragmas(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
-         PRAGMA cache_size = -512;
+         PRAGMA cache_size = -128;
          PRAGMA mmap_size = 0;
          PRAGMA temp_store = FILE;
+         PRAGMA wal_autocheckpoint = 100;
          PRAGMA busy_timeout = 5000;",
     )
 }

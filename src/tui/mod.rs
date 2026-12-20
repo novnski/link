@@ -1,5 +1,5 @@
 use crate::db::{AppRecord, ToolCallRecord};
-use crate::engine::{current_rss_kb, LinkEngine, PendingSummary, ResumeResponse};
+use crate::engine::{current_phys_footprint_kb, current_rss_kb, LinkEngine, PendingSummary, ResumeResponse};
 use crate::runtime::DiscoveredTool;
 use crate::schema::{first_line_summary, render_search_input, render_tool_signature};
 use crossterm::{
@@ -201,7 +201,7 @@ impl TuiState {
             selected_activity: 0,
             status_msg: "Ready".to_string(),
             total_tools: 0,
-            rss_kb: current_rss_kb(),
+            rss_kb: current_phys_footprint_kb().unwrap_or_else(current_rss_kb),
         }
     }
 
@@ -220,7 +220,7 @@ impl TuiState {
         self.accounts = engine.list_accounts_redacted(None).unwrap_or_default();
         self.approvals = engine.list_pending_approvals();
         self.activity = engine.db.list_tool_calls(50).unwrap_or_default();
-        self.rss_kb = current_rss_kb();
+        self.rss_kb = current_phys_footprint_kb().unwrap_or_else(current_rss_kb);
     }
 
     async fn refresh_selected_app_tools(&mut self, engine: &LinkEngine) {
@@ -597,7 +597,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &TuiState) {
         .collect();
 
     let header_title = format!(
-        " LINK v{}  |  {:.2} MB RSS  |  {} apps · {} tools · {} accounts ",
+        " LINK v{}  |  {:.2} MB RAM  |  {} apps · {} tools · {} accounts ",
         env!("CARGO_PKG_VERSION"),
         rss_mb,
         state.apps.len(),

@@ -721,7 +721,7 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
                         .map_err(|e| format!("Failed to read {}: {e}", path.display()))?
                 } else if let Some(u) = spec_url {
                     engine
-                        .http
+                        .http()
                         .get(&u)
                         .send()
                         .await

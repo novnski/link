@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 const APPS_SDK_JS: &str = include_str!("apps_sdk.js");
@@ -228,10 +228,11 @@ pub fn evaluate_app_source(
         Ok(val)
     })?;
 
-    // Explicitly run GC and drop before returning
+    // Explicitly run GC, drop runtime, and ask OS allocator to reclaim freed pages
     rt.run_gc();
     drop(ctx);
     drop(rt);
+    reclaim_allocator_memory();
 
     let raw: Value = serde_json::from_str(&manifest_json)
         .map_err(|e| format!("Failed to parse app manifest: {e}"))?;
@@ -283,7 +284,7 @@ pub struct AppToolContext {
     pub app_id: String,
     pub db: Database,
     pub app_db_dir: PathBuf,
-    pub http: reqwest::Client,
+    pub http: Arc<OnceLock<reqwest::Client>>,
     pub tokio_handle: tokio::runtime::Handle,
     pub secrets: SecretHandleRegistry,
     pub app_accounts_json: Value,
@@ -372,7 +373,13 @@ pub fn execute_app_tool(
                     None
                 };
 
-                let http = ac.http.clone();
+                let http = ac.http.get_or_init(|| {
+                    reqwest::Client::builder()
+                        .timeout(std::time::Duration::from_secs(60))
+                        .pool_max_idle_per_host(0)
+                        .build()
+                        .expect("failed to build reqwest client")
+                }).clone();
                 let secrets = ac.secrets.clone();
                 let res = ac.tokio_handle.block_on(async move {
                     let req_method = reqwest::Method::from_bytes(method.as_bytes())
@@ -682,6 +689,7 @@ globalThis.__exec_error = null;
     rt.run_gc();
     drop(ctx);
     drop(rt);
+    reclaim_allocator_memory();
 
     let parsed: Value = serde_json::from_str(&result_json)
         .map_err(|e| format!("Invalid tool execution output: {e}"))?;
@@ -1029,6 +1037,7 @@ globalThis.__cm_err_kind = null;
     rt.run_gc();
     drop(ctx);
     drop(rt);
+    reclaim_allocator_memory();
 
     let captured_logs = logs.lock().unwrap().clone();
     let captured_calls = tool_calls.lock().unwrap().clone();
@@ -1073,6 +1082,28 @@ fn eval_script<'js, T: rquickjs::FromJs<'js>>(
         }
         format!("JS error: {e}")
     })
+}
+
+/// Ask the platform allocator to return freed QuickJS pages back to the OS kernel immediately.
+pub fn reclaim_allocator_memory() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: libc::size_t) -> libc::size_t;
+        }
+        unsafe {
+            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        }
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: libc::size_t) -> libc::c_int;
+        }
+        unsafe {
+            malloc_trim(0);
+        }
+    }
 }
 
 #[cfg(test)]

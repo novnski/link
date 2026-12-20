@@ -966,21 +966,7 @@ fn transform_esm_to_cjs(src: &str, current_file: &str) -> String {
             || rest.starts_with("export async function ")
             || rest.starts_with("export function ")
         {
-            // Emit declaration and also record export name
-            let after_export = &rest["export ".len()..];
-            if let Some(name) = extract_decl_name(after_export) {
-                let (decl, consumed) = read_until_newline_or_semi(&rest["export ".len()..]);
-                out.push_str(&decl);
-                // If it's a single-line decl or function, append export after; simpler: keep var in scope and export at end or inline
-                // Better: just collect exported names and append `exports.X = X;` at module end!
-                let _ = (name, consumed);
-            }
-            // Actually handle cleanly: strip `export ` and collect the name to export at bottom!
-            if let Some(name) = extract_decl_name(after_export) {
-                // We'll push a marker and resolve below—even cleaner: do a two-pass collection!
-                let _ = name;
-            }
-            // Skip `export ` keyword here and we'll do named-export appending cleanly via pass below
+            // Strip `export ` prefix; exported names are attached to `exports` at module end
             i += "export ".len();
             continue;
         }
@@ -1216,11 +1202,6 @@ fn extract_decl_name(after_export: &str) -> Option<String> {
     } else {
         Some(name)
     }
-}
-
-fn read_until_newline_or_semi(s: &str) -> (String, usize) {
-    let idx = s.find('\n').unwrap_or(s.len());
-    (s[..idx].to_string(), idx)
 }
 
 #[cfg(test)]
