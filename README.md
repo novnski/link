@@ -1,10 +1,10 @@
 # Link
 
-**Ultra-fast, sub-10MB Rust port of [Executor](https://github.com/novnski/executor) — everything your agent needs, drivable as code.**
+**Ultra-fast, sub-10MB Rust MCP runtime — everything your agent needs, drivable as code.**
 
 Link is a single ~4 MB native Rust binary that runs TypeScript/JavaScript apps (`defineApp`), remote MCP servers (HTTP & stdio), OpenAPI 3.x specs, and GraphQL APIs behind **one MCP endpoint** (`/mcp` or stdio) with encrypted downstream credentials, host-locked secret handles, approvals/resume, and an interactive keyboard TUI.
 
-No user-auth bloat, no Electron/desktop shell, no Node/Bun runtime, no PGlite WASM. Just pure MCP + apps + CLI + TUI.
+No desktop shell, no Node/Bun runtime, no external database server. Just pure MCP + apps + CLI + TUI.
 
 ## Performance & Memory
 
@@ -19,7 +19,7 @@ Measured on macOS ARM64 (`cargo build --release`, stripped binary `4.1 MB`):
 | TypeScript tool call latency (`execute` + `call`) | **1–2 ms** |
 
 How Link stays tiny:
-- **Single-thread Tokio runtime** + max 1 short-lived blocking thread (exits after 2s idle)
+- **Single-thread Tokio runtime** + up to 4 short-lived blocking threads (exit after 2s idle)
 - **Ephemeral QuickJS runtimes** (`rquickjs`, capped heap, dropped + `malloc_zone_pressure_relief` / `malloc_trim` immediately after execution -> **0 B JS heap at idle**)
 - **Bundled SQLite** in WAL mode with 128 KiB page cache, `mmap_size = 0`, and `PRAGMA shrink_memory`
 - **Lazy outbound HTTP/TLS client** (`OnceLock<reqwest::Client>` -> 0 B TLS root bundle at idle)
@@ -121,11 +121,11 @@ link accounts add --provider prv_... --label "GitHub PAT" --fields '{"token":"gh
 link accounts link --app github --requirement github --account acc_...
 ```
 
-## MCP Tools (1:1 with Executor)
+## MCP Tools
 
-Link exposes the exact 6 Executor MCP tools over Streamable HTTP (`/mcp`) and stdio (`link mcp`), supporting protocol versions `2026-07-28`, `2025-11-25`, `2025-06-18`, and `2025-03-26`:
+Link exposes 6 core MCP tools over Streamable HTTP (`/mcp`) and stdio (`link mcp`), supporting protocol versions `2026-07-28`, `2025-11-25`, `2025-06-18`, and `2025-03-26`:
 
-- `skills` — list/read built-in (`link` / `executor`, `code-mode`, `app-authoring`) and app-shipped skills
+- `skills` — list/read built-in (`link`, `code-mode`, `app-authoring`) and app-shipped skills
 - `search` — ranked search across tool paths, descriptions, inputs, and account labels with namespace filter & pagination
 - `describe` — full descriptions, TypeScript signatures, and fuzzy suggestions for missing paths
 - `call` — direct single or batch tool calls with schema validation, defaults, and approval/elicitation pauses
@@ -156,7 +156,7 @@ link status                   Server status, live RAM/RSS, app & tool counts
 
 ## Configuration
 
-Flags override environment variables (`LINK_*`, with `EXECUTOR_*` fallbacks):
+Flags override environment variables:
 
 - `LINK_DATA_DIR` (default: `~/.link`)
 - `LINK_BIND` (default: `127.0.0.1`)
