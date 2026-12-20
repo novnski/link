@@ -651,6 +651,7 @@ impl LinkEngine {
             )
             .map_err(|e| e.to_string())?;
 
+        self.publish_catalog(&app.id, &manifest.tools)?;
         self.catalog_cache.write().await.insert(
             app.id.clone(),
             CachedAppCatalog {
@@ -706,6 +707,7 @@ impl LinkEngine {
         self.db
             .activate_deployment(&dep, &manifest, false)
             .map_err(|e| e.to_string())?;
+        self.publish_catalog(&app.id, &manifest.tools)?;
         self.catalog_cache.write().await.insert(
             app.id.clone(),
             CachedAppCatalog {
@@ -747,9 +749,7 @@ impl LinkEngine {
             return Err("Cannot delete the built-in Link app".to_string());
         }
         self.db.delete_app(&app.id).map_err(|e| e.to_string())?;
-        if app.kind == "saved-mcp" {
-            self.gateway.auth.changed();
-        }
+        self.gateway.auth.changed();
         self.invalidate_app_cache(&app.id).await;
         // Remove app-specific sqlite DB if any
         let app_db = self.config.app_db_dir().join(format!("{}.db", app.id));
@@ -759,6 +759,69 @@ impl LinkEngine {
         Ok(json!({ "deleted": app.id, "slug": app.slug }))
     }
 
+    fn publish_catalog(&self, id: &str, tools: &[DiscoveredTool]) -> Result<(), String> {
+        let serialized = self.seal_config(
+            id,
+            &serde_json::to_string(tools).map_err(|e| e.to_string())?,
+        )?;
+        self.db
+            .lock()
+            .execute(
+                "INSERT OR REPLACE INTO native_catalog(app_id,tools) VALUES(?,?)",
+                rusqlite::params![id, serialized],
+            )
+            .map_err(|e| e.to_string())?;
+        self.gateway.auth.changed();
+        Ok(())
+    }
+    pub(crate) fn native_tools(
+        &self,
+        app: &AppRecord,
+    ) -> Result<Option<Vec<DiscoveredTool>>, String> {
+        use rusqlite::OptionalExtension;
+        let saved = self
+            .db
+            .lock()
+            .query_row(
+                "SELECT tools FROM native_catalog WHERE app_id=?",
+                [&app.id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        saved
+            .map(|config_json| {
+                self.connector_config(&AppRecord {
+                    config_json,
+                    ..app.clone()
+                })
+            })
+            .transpose()
+    }
+    pub(crate) async fn refresh_native(&self, app: &AppRecord) -> Result<Value, String> {
+        let tools = match app.kind.as_str() {
+            "mcp" => {
+                let cfg = self.connector_config(app)?;
+                discover_mcp_tools(&self.mcp_http(&cfg).await?, &cfg, &HashMap::new()).await?
+            }
+            "graphql" => {
+                let cfg: GraphQlConnectorConfig = self.connector_config(app)?;
+                discover_graphql_tools(
+                    &self.checked_http(&cfg.endpoint).await?,
+                    &cfg.endpoint,
+                    &cfg.headers,
+                )
+                .await?
+            }
+            _ => self.load_app_manifest(app).await?.tools,
+        };
+        if tools.is_empty() && self.native_tools(app)?.is_some_and(|t| !t.is_empty()) {
+            return Err("empty_catalog_previous_preserved".into());
+        }
+        self.publish_catalog(&app.id, &tools)?;
+        self.invalidate_app_cache(&app.id).await;
+        Ok(json!({"address":format!("tools.{}",app.slug),"toolCount":tools.len()}))
+    }
     // ==================== CONNECTOR IMPORTS ====================
 
     pub async fn import_mcp_app(
@@ -793,6 +856,7 @@ impl LinkEngine {
         };
         self.db.insert_app(&app).map_err(|e| e.to_string())?;
 
+        self.publish_catalog(&app_id, &discovered)?;
         self.catalog_cache.write().await.insert(
             app_id.clone(),
             CachedAppCatalog {
@@ -877,6 +941,7 @@ impl LinkEngine {
         };
         self.db.insert_app(&app).map_err(|e| e.to_string())?;
 
+        self.publish_catalog(&app_id, &tools)?;
         self.catalog_cache.write().await.insert(
             app_id.clone(),
             CachedAppCatalog {
@@ -934,6 +999,7 @@ impl LinkEngine {
         };
         self.db.insert_app(&app).map_err(|e| e.to_string())?;
 
+        self.publish_catalog(&app_id, &tools)?;
         self.catalog_cache.write().await.insert(
             app_id.clone(),
             CachedAppCatalog {
@@ -1155,6 +1221,22 @@ impl LinkEngine {
             return Ok(cached.manifest.clone());
         }
 
+        if matches!(app.kind.as_str(), "mcp" | "graphql" | "openapi")
+            && let Some(tools) = self.native_tools(app)?
+        {
+            let manifest = AppManifest {
+                tools,
+                ..Default::default()
+            };
+            self.catalog_cache.write().await.insert(
+                app.id.clone(),
+                CachedAppCatalog {
+                    manifest: manifest.clone(),
+                    loaded_at: Instant::now(),
+                },
+            );
+            return Ok(manifest);
+        }
         let manifest = match app.kind.as_str() {
             "script" => {
                 let files = self
@@ -1210,6 +1292,9 @@ impl LinkEngine {
             other => return Err(format!("Unknown app kind '{other}'")),
         };
 
+        if self.native_tools(app)?.is_none() {
+            self.publish_catalog(&app.id, &manifest.tools)?;
+        }
         self.catalog_cache.write().await.insert(
             app.id.clone(),
             CachedAppCatalog {

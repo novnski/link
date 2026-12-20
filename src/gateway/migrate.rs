@@ -30,6 +30,94 @@ fn credential(store: &Value, key: &str) -> Result<String> {
         .map(str::to_owned)
         .ok_or_else(|| "An imported credential is missing. No changes made.".into())
 }
+/// Inspect only schema names, counts and row ordinals. Private source values
+/// are never copied into a diagnostic.
+fn compatibility(src: &Db, engine: &LinkEngine) -> Result<Value> {
+    let mut warnings = Vec::new();
+    for (table, required) in [
+        (
+            "connection",
+            "integration owner name tenant subject template provider item_ids expires_at provider_state refresh_item_id oauth_client oauth_client_owner oauth_scope oauth_token_url row_id",
+        ),
+        ("integration", "slug plugin_id name config tenant"),
+        (
+            "tool",
+            "integration owner connection tenant subject name description input_schema output_schema annotations plugin_id",
+        ),
+        ("tool_policy", "id owner pattern position action"),
+        (
+            "oauth_client",
+            "slug owner subject tenant origin_issuer authorization_url origin_redirect_uri origin_integration client_id client_secret_item_id token_url resource",
+        ),
+    ] {
+        let mut q = src
+            .prepare("SELECT name FROM pragma_table_info(?)")
+            .map_err(err)?;
+        let fields = q
+            .query_map([table], |r| r.get::<_, String>(0))
+            .map_err(err)?
+            .collect::<rusqlite::Result<HashSet<_>>>()
+            .map_err(err)?;
+        let missing = required
+            .split_whitespace()
+            .filter(|key| !fields.contains(*key))
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            warnings.push(format!("{table} missing {}", missing.join(",")))
+        }
+    }
+    if !warnings.is_empty() {
+        return Err(format!(
+            "Incompatible source schema. {}. Export a compatible profile and retry.",
+            warnings.join(". ")
+        ));
+    }
+    let mut q=src.prepare("SELECT c.integration,c.owner,c.name,i.plugin_id,i.config,c.item_ids FROM connection c LEFT JOIN integration i ON c.integration=i.slug AND c.tenant=i.tenant ORDER BY c.row_id").map_err(err)?;
+    let mut rows = q.query([]).map_err(err)?;
+    let mut seen = HashSet::new();
+    let mut count = 0;
+    while let Some(row) = rows.next().map_err(err)? {
+        count += 1;
+        let field = |i| row.get::<_, String>(i).unwrap_or_default();
+        let key = (field(0), field(1), field(2));
+        if !valid_part(&key.0) || !valid_part(&key.1) || !valid_part(&key.2) {
+            warnings.push(format!("row {count} invalid address"))
+        }
+        if field(3) != "mcp" {
+            warnings.push(format!("row {count} unsupported plugin"))
+        }
+        if !seen.insert(key.clone()) {
+            warnings.push(format!("row {count} duplicate address"))
+        }
+        if engine.db.get_app(&key.0).map_err(err)?.is_some() {
+            warnings.push(format!("row {count} destination slug collision"))
+        }
+        let config = serde_json::from_str::<Value>(&field(4)).unwrap_or_default();
+        if !matches!(
+            config["transport"].as_str(),
+            Some("stdio" | "http" | "remote")
+        ) || !config["authenticationTemplate"].is_array()
+        {
+            warnings.push(format!(
+                "row {count} unsupported transport or missing authentication template"
+            ))
+        }
+        if serde_json::from_str::<Value>(&field(5)).is_err() {
+            warnings.push(format!("row {count} invalid credential references"))
+        }
+        if warnings.len() >= 12 {
+            break;
+        }
+    }
+    if !warnings.is_empty() {
+        return Err(format!(
+            "Import preflight failed. {}. No changes made. Correct the source export or use an empty destination.",
+            warnings.join(". ")
+        ));
+    }
+    Ok(json!({"compatible":true,"checkedConnections":count,"sourceReadOnly":true}))
+}
+
 pub fn import(
     engine: &LinkEngine,
     root: &Path,
@@ -40,6 +128,7 @@ pub fn import(
         Db::open_with_flags(root.join("data.db"), OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
     src.execute_batch("PRAGMA query_only=ON; BEGIN;")
         .map_err(err)?;
+    let report = compatibility(&src, engine)?;
     let token = get_string(&read_json(&root.join("server-control/auth.json"))?, "token")?;
     if token.len() < 32 || !token.bytes().all(|c| c.is_ascii_graphic()) {
         return Err("Invalid control-plane credential".into());
@@ -310,5 +399,7 @@ pub fn import(
         access::install_token(&engine.config, &token)?;
         tx.commit().map_err(err)?;
     }
-    Ok(json!({"connections":seen.len(),"tools":count,"policies":policies.len(),"dryRun":dry}))
+    Ok(
+        json!({"compatibility":report,"connections":seen.len(),"tools":count,"policies":policies.len(),"dryRun":dry}),
+    )
 }

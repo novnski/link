@@ -15,6 +15,10 @@ CREATE TABLE IF NOT EXISTS gateway_tools(
  kind TEXT NOT NULL, input TEXT NOT NULL, output TEXT,
  UNIQUE(address,upstream));
 CREATE INDEX IF NOT EXISTS gateway_tools_by_address ON gateway_tools(address);
+CREATE TABLE IF NOT EXISTS gateway_aliases(
+ address TEXT NOT NULL REFERENCES gateway_connections(address) ON DELETE CASCADE,
+ upstream TEXT NOT NULL, path TEXT NOT NULL UNIQUE, PRIMARY KEY(address,upstream));
+CREATE TABLE IF NOT EXISTS native_catalog(app_id TEXT PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,tools TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS gateway_access(
  target TEXT PRIMARY KEY, address TEXT NOT NULL REFERENCES gateway_connections(address) ON DELETE CASCADE,
  action TEXT NOT NULL CHECK(action IN ('approve','ask','block')));
@@ -323,9 +327,10 @@ impl LinkEngine {
         let mut db = self.db.lock();
         let tx = db.transaction().map_err(err)?;
         let policies = read_policies(&tx)?;
+        tx.execute("INSERT OR IGNORE INTO gateway_aliases SELECT address,upstream,path FROM gateway_tools WHERE address=?",[&c.address]).map_err(err)?;
         let old: BTreeMap<String, String> = {
             let mut q = tx
-                .prepare("select upstream,path from gateway_tools where address=?1")
+                .prepare("select upstream,path from gateway_aliases where address=?1")
                 .map_err(err)?;
             q.query_map([&c.address], |r| Ok((r.get(0)?, r.get(1)?)))
                 .map_err(err)?
@@ -337,16 +342,45 @@ impl LinkEngine {
         }
         tx.execute("DELETE FROM gateway_tools WHERE address=?1", [&c.address])
             .map_err(err)?;
-        for item in tools {
+        let mut sorted = tools.iter().collect::<Vec<_>>();
+        sorted.sort_by_key(|v| v["name"].as_str().unwrap_or(""));
+        let mut seen = std::collections::HashSet::new();
+        let mut reserved = old
+            .values()
+            .cloned()
+            .collect::<std::collections::HashSet<_>>();
+        for item in sorted {
+            if item.get("inputSchema").is_some_and(|s| !s.is_object())
+                || item
+                    .get("annotations")
+                    .is_some_and(|v| !v.is_object() && !v.is_null())
+            {
+                return Err("invalid_discovery_schema".into());
+            }
             let upstream = item["name"]
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or("invalid_tool_name")?;
-            let alias = old
-                .get(upstream)
-                .and_then(|p| p.get(c.address.len() + 1..))
-                .map(str::to_string)
-                .unwrap_or_else(|| upstream.replace(['-', '.'], "_"));
+            if !seen.insert(upstream) {
+                return Err("duplicate_upstream_tool".into());
+            }
+            let alias = if let Some(path) = old.get(upstream) {
+                path[c.address.len() + 1..].to_string()
+            } else {
+                let seed = upstream.replace(['-', '.'], "_");
+                let mut alias = seed.clone();
+                let mut i = 1;
+                while !reserved.insert(format!("{}.{alias}", c.address)) {
+                    i += 1;
+                    alias = format!("{seed}_{i}");
+                }
+                tx.execute(
+                    "INSERT INTO gateway_aliases(address,upstream,path) VALUES(?,?,?)",
+                    params![c.address, upstream, format!("{}.{alias}", c.address)],
+                )
+                .map_err(err)?;
+                alias
+            };
             let readonly = item["annotations"]["readOnlyHint"] == true
                 && item["annotations"]["destructiveHint"] != true;
             let input = item
@@ -370,6 +404,7 @@ impl LinkEngine {
                 &policies,
             )?;
         }
+        tx.execute("DELETE FROM gateway_access WHERE address=?1 AND target<>?1 AND NOT EXISTS(SELECT 1 FROM gateway_tools WHERE path=target)",[&c.address]).map_err(err)?;
         tx.commit().map_err(err)
     }
 }

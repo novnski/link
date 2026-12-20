@@ -50,6 +50,14 @@ async fn access_rule(State(e): State<LinkEngine>, Json(args): Json<Value>) -> Js
 }
 async fn discover(State(e): State<LinkEngine>, Json(args): Json<Value>) -> Json<Value> {
     let result = async {
+        if let Some(address) = args["address"].as_str()
+            && let Some(app) =
+                e.db.get_app(address.trim_start_matches("tools."))
+                    .map_err(err)?
+            && matches!(app.kind.as_str(), "script" | "graphql" | "mcp" | "openapi")
+        {
+            return e.refresh_native(&app).await;
+        }
         let c = e.selected(&args)?;
         e.refresh_catalog(&c).await
     }

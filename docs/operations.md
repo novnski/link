@@ -94,3 +94,9 @@ Direct calls replay the handler using the ordered answers to earlier `ctx.elicit
 `LINK_MCP_MAX_RESULT_BYTES` controls the text and structured result budget for MCP call, execute and resume. The default is 65,536 bytes. Zero disables compaction. Intermediate JavaScript results and binary media blocks retain their contents. For large responses use execute to return only the rows or fields you need.
 
 For OAuth providers with separate HTTPS origins, set `LINK_OAUTH_ENDPOINTS` to a JSON object mapping each exact issuer to its permitted endpoint URLs, for example `{"https://login.example.org":["https://api.example.org/token"]}`. Only add endpoints verified with the provider. Loopback HTTP remains restricted to the issuer origin.
+
+## Import checks and catalog recovery
+
+Run `link import-executor --from /path/to/export --dry-run` offline. Review compatibility counts and row diagnostics first. Use a new destination for address collisions. If interrupted, leave the source alone, stop Link, preserve the entire destination including sidecars, and repeat the dry run. A committed import reports a collision on retry. An uncommitted transaction rolls back and a matching control token may already exist. Never combine a database and key from different snapshots. Rotated remote tokens can require a fresh sign-in after restoring an older snapshot.
+
+Native and saved tools appear in the shared connection catalog. Rows advertise their capabilities. The native catalog retains encrypted metadata across restarts. Refresh a native app by slug to update discovery. Failed discovery preserves its last usable catalog. Saved tool aliases are reserved across refreshes, and grants on deleted tools are removed.

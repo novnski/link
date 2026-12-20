@@ -187,10 +187,42 @@ impl LinkEngine {
                 "template":c.template,"provider":c.provider,"transport":c.transport,"expiresAt":c.expires_at,
                 "override":self.access_override(&c.address)?,"toolCount":self.connection_count(&c.address)?,"reauth":c.reauth,"auth":auth,
                 "lastHealth":if c.reauth{json!({"status":"expired"})}else{Value::Null}});
+            item["capabilities"] =
+                json!({"access":true,"auth":c.renewable||c.reauth,"refresh":true,"deploy":false});
             if details {
                 item["tools"] = Value::Array(self.connection_tools(&c.address)?);
             }
             result.push(item);
+        }
+        let policies = self.policies()?;
+        for app in self.db.list_apps().map_err(err)? {
+            if !matches!(app.kind.as_str(), "script" | "graphql" | "mcp" | "openapi")
+                || app.active_deployment.is_none()
+            {
+                continue;
+            }
+            let address = format!("tools.{}", app.slug);
+            if ["integration", "slug", "address", "name"].iter().any(|k| {
+                filter[*k]
+                    .as_str()
+                    .is_some_and(|v| v != address && v != app.slug)
+            }) || filter["owner"].as_str().is_some_and(|v| v != "local")
+            {
+                continue;
+            }
+            let tools = self
+                .native_tools(&app)
+                .unwrap_or_default()
+                .unwrap_or_default();
+            let mut row = json!({"address":address,"name":app.slug,"label":app.name,"owner":"local","transport":app.kind,"integration":app.slug,"toolCount":tools.len(),"auth":{"state":"local","canRefresh":false},"capabilities":{"access":false,"auth":false,"refresh":true,"deploy":app.kind=="script"}});
+            if details {
+                row["tools"]=Value::Array(tools.iter().map(|t|{
+                    let path=format!("{address}.{}",t.name);
+                    let action=if app.kind=="script"{if t.has_approval{"ask"}else{"approve"}}else{store::policy_for(&policies,&path,t.has_approval || t.kind!="query")};
+                    json!({"name":t.name,"path":path,"address":path,"kind":t.kind,"policy":action,"inherited":action})
+                }).collect());
+            }
+            result.push(row);
         }
         Ok(result)
     }
@@ -266,6 +298,7 @@ impl LinkEngine {
     pub async fn refresh_catalog(&self, c: &Connection) -> Result<Value> {
         let mut tools = Vec::new();
         let mut params = json!({});
+        let mut cursors = std::collections::HashSet::new();
         for _ in 0..64 {
             let result = self.saved_rpc(c, "tools/list", params).await?;
             let page = result["tools"].as_array().ok_or("invalid_discovery")?;
@@ -273,7 +306,13 @@ impl LinkEngine {
             if tools.len() > 10_000 {
                 return Err("catalog_too_large".into());
             }
+            if !result["nextCursor"].is_null() && !result["nextCursor"].is_string() {
+                return Err("invalid_discovery_cursor".into());
+            }
             if let Some(cursor) = result["nextCursor"].as_str().filter(|s| !s.is_empty()) {
+                if !cursors.insert(cursor.to_owned()) {
+                    return Err("repeated_discovery_cursor".into());
+                }
                 params = json!({"cursor":cursor});
             } else {
                 self.replace_tools(c, &tools)?;

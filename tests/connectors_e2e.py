@@ -23,6 +23,8 @@ receipt = Path(sys.argv[2]).resolve()
 os.umask(0o077)
 proof = []
 calls = []
+discovery = "normal"
+discoveries = []
 introspection = []
 token = secrets.token_hex(24)
 spec_key = secrets.token_hex(16)
@@ -238,6 +240,7 @@ class Upstream(http.server.BaseHTTPRequestHandler):
                     "capabilities": {"tools": {}},
                 }
             elif data["method"] == "tools/list":
+                discoveries.append(discovery)
                 result = {
                     "tools": [
                         {"name": "read", "annotations": {"readOnlyHint": True}},
@@ -252,12 +255,153 @@ class Upstream(http.server.BaseHTTPRequestHandler):
                         },
                     ]
                 }
+                if discovery == "collide":
+                    result = {"tools": [{"name": n} for n in ("a_b", "a.b", "a-b")]}
+                if discovery == "duplicate":
+                    result = {"tools": [{"name": "twice"}] * 2}
+                if discovery == "loop":
+                    result = {"tools": [{"name": "one"}], "nextCursor": "again"}
+                if discovery == "partial":
+                    result = {"bad": "shape"}
+                if discovery == "rename":
+                    result = {"tools": [{"name": "a_b"}, {"name": "other.name"}]}
             else:
                 calls.append(("mcp", data["params"]["name"]))
                 result = {"content": [{"type": "text", "text": "fixture-ok"}]}
             self.send_json({"jsonrpc": "2.0", "id": data["id"], "result": result})
         else:
             self.do_GET()
+
+
+def migration_checks(source):
+    import hashlib
+
+    def digest():
+        return hashlib.sha256((source / "data.db").read_bytes()).hexdigest()
+
+    before = digest()
+    prior = cli("--standalone", "apps", "list")
+    cmd = ["import-executor", "--from", source]
+    report = cli(*cmd, "--dry-run")
+    check(
+        "39 dry run compatibility",
+        report["compatibility"]["compatible"]
+        and prior == cli("--standalone", "apps", "list")
+        and before == digest(),
+    )
+    with contextlib.closing(sqlite3.connect(dest / "link.db")) as lock:
+        lock.execute("BEGIN IMMEDIATE")
+        with subprocess.Popen(
+            [binary, *cmd],
+            env=env,
+            cwd=root,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ) as child:
+            time.sleep(0.12)
+            check("39 interrupted before commit", child.poll() is None)
+            child.terminate()
+            child.wait(4)
+        lock.rollback()
+    check(
+        "39 interruption preserves both stores",
+        before == digest() and prior == cli("--standalone", "apps", "list"),
+    )
+    import shutil
+
+    incompatible = root / "invalid"
+    shutil.copytree(source, incompatible)
+    with contextlib.closing(sqlite3.connect(incompatible / "data.db")) as db, db:
+        db.execute("UPDATE integration SET config='private-diagnostic-marker'")
+    failure = cli("import-executor", "--from", incompatible, "--dry-run", fail=True)
+    check(
+        "39 sanitized diagnostics",
+        "row 1" in failure and "private-diagnostic-marker" not in failure,
+    )
+    with contextlib.closing(sqlite3.connect(incompatible / "data.db")) as db, db:
+        db.execute("DROP TABLE tool")
+    check(
+        "39 missing fields",
+        "tool missing"
+        in cli("import-executor", "--from", incompatible, "--dry-run", fail=True),
+    )
+    return before
+
+
+def collision_checks():
+    global discovery
+
+    def refresh():
+        return api("/api/gateway/refresh", {"address": "stored"})
+
+    def stored():
+        return next(
+            s["tools"]
+            for s in api("/api/gateway/catalog")["servers"]
+            if s["integration"] == "stored"
+        )
+
+    discovery = "collide"
+    check("34 collision refresh", refresh()["ok"])
+    previous = stored()
+    check("34 normalized names unique", len({row["name"] for row in previous}) == 3)
+    old = previous[0]["path"]
+    cli("access", old, "approve")
+    for case in ["duplicate", "loop", "partial"]:
+        discovery = case
+        check(
+            "34 preserve on " + case,
+            not refresh()["ok"]
+            and [v["path"] for v in stored()] == [v["path"] for v in previous],
+        )
+    discovery = "rename"
+    check(
+        "34 no inherited grant",
+        refresh()["ok"]
+        and all(r["path"] != old and r["policy"] == "ask" for r in stored()),
+    )
+    discovery = "collide"
+    check(
+        "34 same identities after return",
+        refresh()["ok"] and stored()[0]["override"] is None,
+    )
+    return [r["path"] for r in stored()]
+
+
+def catalog_checks():
+    global discovery
+
+    def catalog():
+        return api("/api/gateway/catalog")
+
+    before = catalog()
+    kinds = {r["transport"] for r in before["servers"]}
+    check(
+        "30 one row per kind",
+        {"script", "graphql", "mcp", "openapi"} <= kinds
+        and len({r["address"] for r in before["servers"]}) == len(before["servers"]),
+    )
+    check(
+        "30 native capabilities",
+        all(
+            not r["capabilities"]["access"]
+            for r in before["servers"]
+            if r["owner"] == "local"
+        ),
+    )
+    discovery = "partial"
+    r = api("/api/gateway/refresh", {"address": "native"})
+    check(
+        "30 native failure preserves catalog",
+        not r["ok"] and before["servers"] == catalog()["servers"],
+    )
+    discovery = "normal"
+    api("/v1/apps/blocked", method="DELETE")
+    check(
+        "30 deletion revision",
+        before["revision"] != catalog()["revision"]
+        and all(r["integration"] != "blocked" for r in catalog()["servers"]),
+    )
 
 
 def import_saved():
@@ -300,7 +444,18 @@ def import_saved():
             ("d", "native.blocked", "5", "block"),
         ]
         db.executemany("INSERT INTO tool_policy VALUES(?,'user',?,?,?,'t')", rows)
+    import hashlib
+
+    original = migration_checks(source)
     info = cli("import-executor", "--from", source)
+    current = cli("--standalone", "apps", "list")
+    retry = cli("import-executor", "--from", source, fail=True)
+    check(
+        "39 retry preserves populated destination",
+        "collision" in retry
+        and current == cli("--standalone", "apps", "list")
+        and original == hashlib.sha256((source / "data.db").read_bytes()).hexdigest(),
+    )
     check("18 imported policy fixture", info["policies"] == len(rows))
 
 
@@ -661,6 +816,9 @@ def legacy_profile():
 
 def legacy_graphql():
     with contextlib.closing(sqlite3.connect(dest / "link.db")) as db, db:
+        db.execute(
+            "DELETE FROM native_catalog WHERE app_id=(SELECT id FROM apps WHERE slug='graph')"
+        )
         stored = {
             "endpoint": upstream + "/graphql",
             "headers": {"X-Legacy": spec_key},
@@ -752,6 +910,24 @@ with (
         redaction()
         graphql()
         approvals()
+        catalog_checks()
+        expected_paths = collision_checks()
+    previous_probes = len(discoveries)
+    with service("model"):
+        rows = api("/api/gateway/catalog")["servers"]
+        check(
+            "34 stable aliases across restart",
+            [t["path"] for t in rows[0]["tools"]] == expected_paths,
+        )
+        check(
+            "30 offline catalog after restart",
+            len(discoveries) == previous_probes
+            and any(
+                row["integration"] == "native" and row["toolCount"] == 4 for row in rows
+            ),
+        )
+        discovery = "normal"
+        cli("refresh", "stored")
     check(
         "12 standalone authenticated spec",
         cli(*standalone, upstream + "/spec")["toolsCount"] == 3,
