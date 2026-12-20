@@ -100,3 +100,19 @@ For OAuth providers with separate HTTPS origins, set `LINK_OAUTH_ENDPOINTS` to a
 Run `link import-executor --from /path/to/export --dry-run` offline. Review compatibility counts and row diagnostics first. Use a new destination for address collisions. If interrupted, leave the source alone, stop Link, preserve the entire destination including sidecars, and repeat the dry run. A committed import reports a collision on retry. An uncommitted transaction rolls back and a matching control token may already exist. Never combine a database and key from different snapshots. Rotated remote tokens can require a fresh sign-in after restoring an older snapshot.
 
 Native and saved tools appear in the shared connection catalog. Rows advertise their capabilities. The native catalog retains encrypted metadata across restarts. Refresh a native app by slug to update discovery. Failed discovery preserves its last usable catalog. Saved tool aliases are reserved across refreshes, and grants on deleted tools are removed.
+
+## Create a saved connection
+
+Use a private JSON file owned by the current user with mode 0600. For a remote public MCP server, use a file such as `{"label":"Example","transport":"http","endpoint":"https://api.example.org/mcp"}`. Supply secrets only inside this protected file. Optional `values` map keys are referenced by `placements` entries with `carrier`, `name`, `variable` and optional `prefix`.
+
+```sh
+link connection add demo --file /private/path/connection.json
+link refresh demo
+link connection edit demo --file /private/path/replacement.json
+link connection remove demo
+link connection remove demo --confirm tools.demo.user.default
+```
+
+Editing replaces the definition and clears the previous catalog and access overrides. Rediscover tools after an edit. The first remove command previews the affected address and tool count. The second confirms it. The authenticated control endpoint is `POST /api/gateway/manage` with `action`, `slug`, `config` or `confirm`.
+
+For a registered OAuth public client, add an `oauth` object with `issuer`, `authorize`, `token`, `client`, `resource`, `redirect` and optional `scope`. Set `resource` to the exact MCP endpoint and register the gateway's loopback `/api/oauth/callback` URL. Use `link auth refresh demo --browser` for initial authorization. No grant is stored until the callback and token exchange succeed. After authorization use `link auth refresh demo --silent` when a refresh token was issued.

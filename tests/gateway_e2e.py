@@ -595,6 +595,51 @@ with tempfile.TemporaryDirectory(prefix="executor-private-fixture-") as tmp:
             ),
             "private_key_files",
         )
+        # Native lifecycle with a public client, no imported grant for this connection.
+        settings=home/"new-connection.json"
+        new={"transport":"http","endpoint":issuer+"/mcp","label":"Initial",
+             "oauth":{"client":"test-client","issuer":issuer,"authorize":issuer+"/authorize","token":issuer+"/token","resource":issuer+"/mcp","redirect":redirect,"scope":"read"}}
+        settings.write_text(json.dumps(new))
+        settings.chmod(0o600)
+        def change(action):
+            return cli("connection",action,"newclient","--file",str(settings))
+        address=change("add")["address"]
+        require(address=="tools.newclient.user.default","31_native_add")
+        def manage(data):
+            return endpoint("POST","/api/gateway/manage",data)[2]
+        require(not manage({"action":"add","slug":"newclient","config":new})["ok"],"31_duplicate_rejected")
+        invalid={**new,"oauth":{**new["oauth"],"resource":issuer+"/other"}}
+        require(not manage({"action":"edit","slug":"newclient","config":invalid})["ok"],"32_invalid_resource_rejected")
+        require(cli("access",address)["label"]=="Initial","31_failed_edit_rollback")
+        settings.write_text(json.dumps({**new,"label":"Updated"}))
+        require(change("edit")["generation"]==1,"31_edit")
+        def begin():
+            cli("auth","refresh",address,"--browser","--json")
+            return browser()
+        stale=begin()
+        require(stale["code_challenge_method"]==["S256"] and stale["resource"]==[issuer+"/mcp"],"32_setup_pkce_and_resource")
+        cli("auth","cancel",address,"--json")
+        require(respond(state=stale["state"][0],iss=issuer,code="example-code").endswith("failed"),"32_cancel_setup")
+        stale=begin()
+        stop()
+        start()
+        require(cli("access",address)["label"]=="Updated" and respond(state=stale["state"][0],iss=issuer,code="example-code").endswith("failed"),"31_32_restart_preserves_edit_discards_flow")
+        q=begin()
+        require(respond(state=q["state"][0],iss=issuer,code="example-code").endswith("connected"),"32_initial_authorization")
+        require(respond(state=q["state"][0],iss=issuer,code="example-code").endswith("failed"),"32_duplicate_refused")
+        rejection.clear()
+        require(cli("auth","refresh",address,"--silent","--json")["connections"][0]["state"]=="connected","32_silent_after_setup")
+        require(cli("refresh",address)["toolCount"]==2,"31_refresh_after_add")
+        cli("access",address+".ping","ask")
+        pending=cli("call",address+".ping")
+        require(cli("connection","remove","newclient")["preview"],"31_preview")
+        require(cli("connection","remove","newclient","--confirm",address)["removed"]==address,"31_confirm")
+        require(not any(row["address"]==address for row in cli("connections")["connections"]),"31_gone")
+        with sqlite3.connect(dest/"link.db") as clean:
+            require(all(clean.execute("SELECT count(*) FROM "+table+" WHERE address=?",(address,)).fetchone()[0]==0 for table in ["gateway_connections","gateway_tools","gateway_access","gateway_aliases"]),"31_cascade")
+        require(cli("resume",pending["requestId"],"--action","accept")["status"]=="unavailable","31_stale_approval")
+
+        address = "tools.test_mcp.user.default"
         if args.terminal_helper:
             stop()
             data = sqlite3.connect(folder / "data.db")

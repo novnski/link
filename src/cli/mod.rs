@@ -54,6 +54,16 @@ pub enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Add or replace a saved connection from a private JSON file. Preview removal before confirming.
+    Connection {
+        #[arg(value_parser=["add","edit","remove"])]
+        action: String,
+        slug: String,
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        confirm: Option<String>,
+    },
     /// List saved MCP connections on the live gateway.
     Connections,
     /// Change a full tool path or connection address. Omit the action to inspect.
@@ -513,6 +523,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         command,
         Commands::Auth { .. }
             | Commands::Connections
+            | Commands::Connection { .. }
             | Commands::Whoami
             | Commands::Access { .. }
             | Commands::Refresh { .. }
@@ -526,7 +537,42 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             return gateway::auth(&config, &url, action).await;
         }
         let http = crate::gateway::access::client(&config, &url).await?;
-        let data = if let Commands::Refresh { connection } = command {
+        let data = if let Commands::Connection {
+            action,
+            slug,
+            file,
+            confirm,
+        } = command
+        {
+            let cfg = if action == "remove" {
+                Value::Null
+            } else {
+                let path = file.ok_or("Pass --file with a private JSON connection file")?;
+                let meta =
+                    std::fs::symlink_metadata(&path).map_err(|_| "Cannot open connection file")?;
+                if !meta.is_file() {
+                    return Err("Expected a regular file".into());
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
+                        return Err("Connection file must be owned by you with mode 0600".into());
+                    }
+                }
+                serde_json::from_slice(
+                    &std::fs::read(path).map_err(|_| "Cannot read connection file")?,
+                )
+                .map_err(|_| "Invalid connection JSON")?
+            };
+            gateway::post(
+                &http,
+                &url,
+                "manage",
+                json!({"action":action,"slug":slug,"config":cfg,"confirm":confirm}),
+            )
+            .await?
+        } else if let Commands::Refresh { connection } = command {
             gateway::post(&http, &url, "refresh", json!({"address":connection})).await?
         } else if let Commands::Access { target, action } = command {
             if let Some(action) = action {

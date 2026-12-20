@@ -13,6 +13,7 @@ pub fn routes() -> Router<LinkEngine> {
  .route("/mcp/whoami",get(||async{Json(json!({"organization":null,"access":{"kind":"all"},"mode":"model","toolMode":"legacy"}))}))
  .route("/v1/tui",get(tui))
  .route("/api/gateway/catalog",get(catalog))
+ .route("/api/gateway/manage",post(manage))
  .route("/api/gateway/access",post(access_rule))
  .route("/api/gateway/refresh",post(discover))
  .route("/api/gateway/auth/status",get(status))
@@ -119,4 +120,8 @@ async fn callback(
     } else {
         "/api/oauth/failed"
     })
+}
+
+async fn manage(State(e): State<LinkEngine>, Json(args): Json<Value>) -> Json<Value> {
+    respond(e.manage_connection(&args).await)
 }

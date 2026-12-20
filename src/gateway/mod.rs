@@ -1,6 +1,7 @@
 //! The gateway owns saved MCP sessions. Clients see public metadata only.
 pub mod access;
 pub mod auth;
+mod manage;
 pub mod migrate;
 pub mod routes;
 pub mod sessions;

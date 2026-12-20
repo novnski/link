@@ -40,7 +40,14 @@ impl Auth {
     pub fn changed(&self) {
         self.revision.send_replace(crate::ids::new_call_id());
     }
-    fn lock(&self, address: &str) -> Lock {
+    pub(super) fn forget(&self, address: &str) {
+        if let Some(mut flow) = self.flows.lock().unwrap().remove(address)
+            && let Some(stop) = flow.stop.take()
+        {
+            let _ = stop.send(());
+        }
+    }
+    pub(super) fn lock(&self, address: &str) -> Lock {
         self.locks
             .lock()
             .unwrap()
@@ -288,8 +295,25 @@ impl LinkEngine {
             Err(_) => Err("refresh_failed".into()),
         }
     }
+    fn flow_credentials(&self, c: &Connection) -> Result<PrivateConnection> {
+        let mut private = self.secret_for(c)?;
+        if private.grant.is_none()
+            && c.method.as_deref() == Some("oauth")
+            && let Some(metadata) = private.config.get("oauth")
+        {
+            let grant: Grant =
+                serde_json::from_value(metadata.clone()).map_err(|_| "invalid_public_client")?;
+            validate(&grant)?;
+            if grant.resource.as_deref() != private.config["endpoint"].as_str() {
+                return Err("invalid_resource_binding".into());
+            }
+            private.grant = Some(grant);
+        }
+        Ok(private)
+    }
+
     async fn start_refresh(&self, c: &mut Connection, mode: &str) -> Result<()> {
-        let p = self.secret_for(c)?;
+        let p = self.flow_credentials(c)?;
         if p.grant.is_none() && p.helper.is_none() {
             return Err("provider_does_not_offer_refresh".into());
         }
@@ -472,7 +496,7 @@ impl LinkEngine {
         let lock = self.gateway.auth.lock(&address);
         let _guard = lock.lock().await;
         let mut c = self.latest(&address)?;
-        let p = self.secret_for(&c)?;
+        let p = self.flow_credentials(&c)?;
         let g = p.grant.as_ref().ok_or("unsupported")?;
         if g.redirect != format!("http://{host}/api/oauth/callback") {
             return Err("invalid_callback".into());

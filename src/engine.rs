@@ -2238,6 +2238,21 @@ impl LinkEngine {
         }
     }
 
+    pub(crate) fn cancel_connection_requests(&self, app: &str, prefix: &str) {
+        let mut pending = self.pending.lock().unwrap();
+        pending.retain(|id, request| {
+            if request.summary.app == app && request.summary.tool.starts_with(prefix) {
+                let _ = self.claim_decision(id);
+                self.finished_requests
+                    .lock()
+                    .unwrap()
+                    .insert(id.clone(), "ended".into());
+                false
+            } else {
+                true
+            }
+        });
+    }
     pub fn list_pending_approvals(&self) -> Vec<PendingSummary> {
         self.prune_expired_pending();
         self.pending
