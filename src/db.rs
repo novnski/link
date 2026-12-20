@@ -414,6 +414,53 @@ impl Database {
         Ok(files)
     }
 
+    /// Return the app's working source files from `head_commit` (including uncommitted-to-deploy edits).
+    pub fn get_head_source_files(&self, app: &AppRecord) -> DbResult<Vec<SourceFile>> {
+        let Some(hash) = &app.head_commit else {
+            return self.get_active_source_files(app);
+        };
+        let Some(commit) = self.get_commit(&app.id, hash)? else {
+            return Ok(Vec::new());
+        };
+        let files: Vec<SourceFile> = serde_json::from_str(&commit.files_json)?;
+        Ok(files)
+    }
+
+    pub fn list_apps_linked_to_account(&self, account_id: &str) -> DbResult<Vec<String>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT app_id FROM app_account_links WHERE account_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![account_id], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn prune_app_schedules(&self, app_id: &str, keep_names: &[String]) -> DbResult<()> {
+        let conn = self.lock();
+        if keep_names.is_empty() {
+            conn.execute("DELETE FROM schedules WHERE app_id = ?1", params![app_id])?;
+            return Ok(());
+        }
+        let existing: Vec<String> = {
+            let mut stmt = conn.prepare("SELECT name FROM schedules WHERE app_id = ?1")?;
+            let rows = stmt.query_map(params![app_id], |r| r.get::<_, String>(0))?;
+            rows.filter_map(Result::ok).collect()
+        };
+        for name in existing {
+            if !keep_names.iter().any(|k| k == &name) {
+                let _ = conn.execute(
+                    "DELETE FROM schedules WHERE app_id = ?1 AND name = ?2",
+                    params![app_id, name],
+                );
+            }
+        }
+        Ok(())
+    }
+
     // --- Providers & Accounts ---
 
     pub fn upsert_provider(&self, p: &ProviderRecord) -> DbResult<()> {
@@ -926,6 +973,7 @@ fn map_account_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AccountRecord> {
 }
 
 /// Execute a parameterized SQL query against an app's isolated SQLite database (`ctx.sql`).
+/// Enforces native SQLite `PRAGMA query_only = ON` when `read_only` is true (unbypassable even with SQL comments).
 pub fn execute_app_sql(
     app_db_dir: &Path,
     app_id: &str,
@@ -933,20 +981,14 @@ pub fn execute_app_sql(
     params_val: &[Value],
     read_only: bool,
 ) -> Result<Vec<Value>, String> {
-    if read_only {
-        let upper = query.trim_start().to_ascii_uppercase();
-        if !(upper.starts_with("SELECT")
-            || upper.starts_with("WITH")
-            || upper.starts_with("EXPLAIN")
-            || upper.starts_with("PRAGMA"))
-        {
-            return Err("Queries cannot mutate app storage; use a mutation instead".to_string());
-        }
-    }
     std::fs::create_dir_all(app_db_dir).map_err(|e| e.to_string())?;
     let db_file = app_db_dir.join(format!("{app_id}.db"));
     let conn = Connection::open(&db_file).map_err(|e| e.to_string())?;
     configure_low_memory_pragmas(&conn).map_err(|e| e.to_string())?;
+    if read_only {
+        conn.execute_batch("PRAGMA query_only = ON;")
+            .map_err(|e| e.to_string())?;
+    }
 
     let sql_params: Vec<rusqlite::types::Value> = params_val
         .iter()
@@ -965,12 +1007,27 @@ pub fn execute_app_sql(
         })
         .collect();
 
-    let mut stmt = conn.prepare(query).map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(query).map_err(|e| {
+        if read_only && e.to_string().to_ascii_lowercase().contains("readonly") {
+            "Queries cannot mutate app storage; use a mutation instead".to_string()
+        } else {
+            e.to_string()
+        }
+    })?;
+    if read_only && !stmt.readonly() {
+        return Err("Queries cannot mutate app storage; use a mutation instead".to_string());
+    }
     let col_names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
 
     if col_names.is_empty() {
         stmt.execute(rusqlite::params_from_iter(sql_params.iter()))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                if read_only {
+                    format!("Queries cannot mutate app storage; use a mutation instead ({e})")
+                } else {
+                    e.to_string()
+                }
+            })?;
         return Ok(Vec::new());
     }
 

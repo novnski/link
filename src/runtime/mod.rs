@@ -8,9 +8,10 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const APPS_SDK_JS: &str = include_str!("apps_sdk.js");
+const MAX_FETCH_RESPONSE_BYTES: usize = 8 * 1024 * 1024; // 8 MiB response body cap for <10MB target
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,6 +86,8 @@ pub fn evaluate_app_source(
     let rt = Runtime::new().map_err(|e| format!("QuickJS runtime init failed: {e}"))?;
     rt.set_memory_limit(memory_limit_bytes);
     rt.set_max_stack_size(512 * 1024);
+    let eval_deadline = Instant::now() + Duration::from_secs(10);
+    rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= eval_deadline)));
 
     let ctx = Context::full(&rt).map_err(|e| format!("QuickJS context init failed: {e}"))?;
     let manifest_json: String = ctx.with(|ctx| -> Result<String, String> {
@@ -95,7 +98,10 @@ pub fn evaluate_app_source(
         eval_script::<()>(&ctx, &assign_src, "index.ts")?;
 
         let introspect_js = r#"
-(function() {
+globalThis.__introspect_result = null;
+globalThis.__introspect_error = null;
+
+(async function() {
   const app = globalThis.__app_def;
   if (!app || app._kind !== "app") {
     throw new Error("Default export must be created with defineApp(requirements, definition)");
@@ -133,63 +139,27 @@ pub fn evaluate_app_source(
   collectScope("app", app.requirements && app.requirements.app);
   collectScope("user", app.requirements && app.requirements.user);
 
+  const stubCtx = { app: { accounts: {} }, user: { accounts: {} } };
   let def = app.definition;
   if (typeof def === "function") {
-    // Sync factory invocation during static introspection (pass empty stub context)
-    const stubCtx = { app: { accounts: {} }, user: { accounts: {} } };
-    const maybe = def(stubCtx);
-    if (maybe && typeof maybe.then !== "function") {
-      def = maybe;
-    } else {
-      def = {};
-    }
+    def = await def(stubCtx);
   }
   def = def || {};
 
-  // Flatten tools & routers synchronously for introspection
+  // Flatten tools & routers using the full __collectTools engine (supports dynamicRouter, withApprovals, renameTools, accountRouter)
   const tools = [];
   const routers = [];
-  function walk(node, prefix) {
-    if (!node) return;
-    if (node._kind === "operation") {
-      tools.push({
-        name: prefix,
-        kind: node.opKind || "query",
-        description: node.description || "",
-        inputSchema: node.input || { type: "object", properties: {} },
-        outputSchema: node.output || null,
-        hasApproval: Boolean(node.approval),
-        approvalStatic: (typeof node.approval === "object" || typeof node.approval === "boolean" || typeof node.approval === "string") ? node.approval : null,
-        annotations: node.annotations || {},
-      });
-      return;
-    }
-    if (node._kind === "router") {
-      if (node.title || node.description || node.instructions) {
-        routers.push({
-          path: prefix,
-          title: node.title || null,
-          description: node.description || null,
-          instructions: node.instructions || null,
-        });
-      }
-      for (const [k, v] of Object.entries(node.children || {})) {
-        walk(v, prefix ? `${prefix}.${k}` : k);
-      }
-      return;
-    }
-    if (typeof node === "object" && !Array.isArray(node) && !node._kind) {
-      for (const [k, v] of Object.entries(node)) {
-        walk(v, prefix ? `${prefix}.${k}` : k);
-      }
-    }
-  }
-  walk(def.tools, "");
+  const handlers = {};
+  await __apps_sdk.__collectTools(def.tools, "", tools, routers, handlers, stubCtx);
 
-  // Collect skills
+  // Collect static or dynamic skills
   const skills = [];
-  if (Array.isArray(def.skills)) {
-    for (const s of def.skills) {
+  let rawSkills = def.skills;
+  if (rawSkills && rawSkills._kind === "dynamic_skills" && typeof rawSkills.load === "function") {
+    rawSkills = await rawSkills.load(stubCtx);
+  }
+  if (Array.isArray(rawSkills)) {
+    for (const s of rawSkills) {
       if (!s || !s.name) continue;
       const filesMap = {};
       if (s.files && typeof s.files === "object") {
@@ -222,10 +192,24 @@ pub fn evaluate_app_source(
   }
 
   return JSON.stringify({ tools, routers, providers, skills, schedules });
-})()
+})().then(
+  (jsonStr) => { globalThis.__introspect_result = jsonStr; },
+  (err) => { globalThis.__introspect_error = err && err.message ? String(err.message) : String(err); }
+);
 "#;
-        let val: String = eval_script(&ctx, introspect_js, "introspect.js")?;
-        Ok(val)
+        eval_script::<()>(&ctx, introspect_js, "introspect.js")?;
+        while ctx.execute_pending_job() {}
+
+        let globals = ctx.globals();
+        let err_val: JsValue = globals.get("__introspect_error").map_err(|e| e.to_string())?;
+        if let Some(s) = err_val.as_string() {
+            return Err(s.to_string().unwrap_or_else(|_| "Introspection error".to_string()));
+        }
+        let res_val: JsValue = globals.get("__introspect_result").map_err(|e| e.to_string())?;
+        if let Some(s) = res_val.as_string() {
+            return Ok(s.to_string().unwrap_or_else(|_| "{}".to_string()));
+        }
+        Err("App introspection did not settle (unresolved async promise or timeout)".to_string())
     })?;
 
     // Explicitly run GC, drop runtime, and ask OS allocator to reclaim freed pages
@@ -318,6 +302,8 @@ pub fn execute_app_tool(
     let rt = Runtime::new().map_err(|e| format!("QuickJS runtime init failed: {e}"))?;
     rt.set_memory_limit(memory_limit_bytes);
     rt.set_max_stack_size(512 * 1024);
+    let tool_deadline = Instant::now() + Duration::from_secs(60);
+    rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= tool_deadline)));
 
     let ctx = Context::full(&rt).map_err(|e| format!("QuickJS context init failed: {e}"))?;
 
@@ -348,38 +334,79 @@ pub fn execute_app_tool(
                 };
 
                 // Resolve secret handles in URL, headers, and body with host enforcement
-                let resolved_url = match ac.secrets.resolve_for_host(&method, &target_host, url_raw) {
-                    Ok(u) => u,
-                    Err(e) => return json!({ "error": e, "networkRefused": true }).to_string(),
-                };
+                let mut used_secret = false;
+                let (resolved_url, u_used) =
+                    match ac.secrets.resolve_for_host_checked(&method, &target_host, url_raw) {
+                        Ok(r) => r,
+                        Err(e) => return json!({ "error": e, "networkRefused": true }).to_string(),
+                    };
+                used_secret |= u_used;
+
+                // Re-parse resolved URL after substitution to prevent host-confusion via '@' or '/' inside secrets!
+                if u_used {
+                    match url::Url::parse(&resolved_url) {
+                        Ok(re_url) if re_url.host_str() == Some(target_host.as_str()) => {}
+                        _ => {
+                            return json!({
+                                "error": "NetworkRefused: secret substitution altered target URL host",
+                                "networkRefused": true
+                            })
+                            .to_string();
+                        }
+                    }
+                }
 
                 let mut resolved_headers = Vec::new();
                 if let Some(hm) = headers_map {
                     for (k, v) in hm {
                         let val_str = v.as_str().unwrap_or_default();
-                        match ac.secrets.resolve_for_host(&method, &target_host, val_str) {
-                            Ok(rv) => resolved_headers.push((k.clone(), rv)),
+                        match ac
+                            .secrets
+                            .resolve_for_host_checked(&method, &target_host, val_str)
+                        {
+                            Ok((rv, h_used)) => {
+                                used_secret |= h_used;
+                                resolved_headers.push((k.clone(), rv));
+                            }
                             Err(e) => return json!({ "error": e, "networkRefused": true }).to_string(),
                         }
                     }
                 }
 
                 let resolved_body = if let Some(b) = body_raw {
-                    match ac.secrets.resolve_for_host(&method, &target_host, b) {
-                        Ok(rb) => Some(rb),
+                    match ac.secrets.resolve_for_host_checked(&method, &target_host, b) {
+                        Ok((rb, b_used)) => {
+                            used_secret |= b_used;
+                            Some(rb)
+                        }
                         Err(e) => return json!({ "error": e, "networkRefused": true }).to_string(),
                     }
                 } else {
                     None
                 };
 
-                let http = ac.http.get_or_init(|| {
-                    reqwest::Client::builder()
+                // When carrying credentials, disable redirects so a 302 cannot exfiltrate credentials to another host!
+                let http = if used_secret {
+                    match reqwest::Client::builder()
                         .timeout(std::time::Duration::from_secs(60))
                         .pool_max_idle_per_host(0)
+                        .redirect(reqwest::redirect::Policy::none())
                         .build()
-                        .expect("failed to build reqwest client")
-                }).clone();
+                    {
+                        Ok(c) => c,
+                        Err(e) => return json!({ "error": e.to_string() }).to_string(),
+                    }
+                } else {
+                    ac.http
+                        .get_or_init(|| {
+                            reqwest::Client::builder()
+                                .timeout(std::time::Duration::from_secs(60))
+                                .pool_max_idle_per_host(0)
+                                .build()
+                                .expect("failed to build reqwest client")
+                        })
+                        .clone()
+                };
                 let secrets = ac.secrets.clone();
                 let res = ac.tokio_handle.block_on(async move {
                     let req_method = reqwest::Method::from_bytes(method.as_bytes())
@@ -391,7 +418,14 @@ pub fn execute_app_tool(
                     if let Some(b) = resolved_body {
                         req = req.body(b);
                     }
-                    let resp = req.send().await.map_err(|e| e.to_string())?;
+                    let mut resp = req.send().await.map_err(|e| e.to_string())?;
+                    if let Some(cl) = resp.content_length()
+                        && cl as usize > MAX_FETCH_RESPONSE_BYTES
+                    {
+                        return Err(format!(
+                            "Response body ({cl} bytes) exceeds 8 MiB limit"
+                        ));
+                    }
                     let status = resp.status().as_u16();
                     let mut resp_headers = serde_json::Map::new();
                     for (k, v) in resp.headers() {
@@ -402,7 +436,14 @@ pub fn execute_app_tool(
                             );
                         }
                     }
-                    let text = resp.text().await.map_err(|e| e.to_string())?;
+                    let mut buf = Vec::new();
+                    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+                        if buf.len() + chunk.len() > MAX_FETCH_RESPONSE_BYTES {
+                            return Err("Response body exceeds 8 MiB limit".to_string());
+                        }
+                        buf.extend_from_slice(&chunk);
+                    }
+                    let text = String::from_utf8_lossy(&buf).into_owned();
                     let redacted_text = secrets.redact_response(&text);
                     Ok::<Value, String>(json!({
                         "status": status,
@@ -751,8 +792,9 @@ pub fn execute_code_mode(
     bridge: Arc<dyn CodeModeBridge>,
     max_tool_calls: usize,
     memory_limit_bytes: usize,
+    timeout_ms: u64,
 ) -> CodeModeResult {
-    if code.len() > 65_536 {
+    if code.chars().count() > 65_536 {
         return CodeModeResult {
             ok: false,
             value: None,
@@ -783,6 +825,24 @@ pub fn execute_code_mode(
     };
     rt.set_memory_limit(memory_limit_bytes);
     rt.set_max_stack_size(512 * 1024);
+
+    // Track active JS execution budget (pausing while waiting on user approval/elicitation!)
+    let budget_deadline = Arc::new(Mutex::new(
+        Instant::now() + Duration::from_millis(timeout_ms),
+    ));
+    let paused_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let dl = budget_deadline.clone();
+        let pf = paused_flag.clone();
+        rt.set_interrupt_handler(Some(Box::new(move || {
+            if pf.load(std::sync::atomic::Ordering::Relaxed) {
+                return false;
+            }
+            dl.lock()
+                .map(|d| Instant::now() >= *d)
+                .unwrap_or(false)
+        })));
+    }
 
     let ctx = match Context::full(&rt) {
         Ok(c) => c,
@@ -861,6 +921,8 @@ pub fn execute_code_mode(
             let br = bridge.clone();
             let calls_ref = tool_calls.clone();
             let count_ref = call_count.clone();
+            let pf = paused_flag.clone();
+            let dl = budget_deadline.clone();
             let call_fn = Function::new(
                 ctx.clone(),
                 move |path: String, input_json: String| -> String {
@@ -880,8 +942,14 @@ pub fn execute_code_mode(
                     let input: Value =
                         serde_json::from_str(&input_json).unwrap_or_else(|_| json!({}));
                     let start = Instant::now();
+                    pf.store(true, std::sync::atomic::Ordering::Relaxed);
                     let res = br.call_tool(&path, input);
-                    let duration_ms = start.elapsed().as_millis() as u64;
+                    let wait_elapsed = start.elapsed();
+                    if let Ok(mut d) = dl.lock() {
+                        *d += wait_elapsed;
+                    }
+                    pf.store(false, std::sync::atomic::Ordering::Relaxed);
+                    let duration_ms = wait_elapsed.as_millis() as u64;
 
                     match res {
                         Ok(val) => {
@@ -929,56 +997,85 @@ pub fn execute_code_mode(
                 .map_err(|e| ("ExecutionFailure".to_string(), e.to_string()))?;
         }
 
-        // Build sandboxed environment matching Executor's code-mode contract
+        // Build sandboxed environment matching Executor's code-mode contract.
+        // Captures host hooks inside an IIFE and deletes them from globalThis so user code cannot bypass `tools`.
         let sandbox_setup = r#"
-const console = {
-  log(...args) { __cm_log(args.map(a => typeof a === "string" ? a : JSON.stringify(a)).join(" ")); },
-  warn(...args) { __cm_log("[warn] " + args.map(a => typeof a === "string" ? a : JSON.stringify(a)).join(" ")); },
-  error(...args) { __cm_log("[error] " + args.map(a => typeof a === "string" ? a : JSON.stringify(a)).join(" ")); },
-  info(...args) { __cm_log(args.map(a => typeof a === "string" ? a : JSON.stringify(a)).join(" ")); },
-};
+const __link_sandbox = (function() {
+  const _log = globalThis.__cm_log;
+  const _search = globalThis.__cm_search;
+  const _describe = globalThis.__cm_describe;
+  const _call = globalThis.__cm_call;
+  delete globalThis.__cm_log;
+  delete globalThis.__cm_search;
+  delete globalThis.__cm_describe;
+  delete globalThis.__cm_call;
 
-function __makeToolProxy(prefix) {
-  const fn = async function(input = {}) {
-    const raw = __cm_call(prefix, JSON.stringify(input === undefined ? {} : input));
+  function safeFormat(a) {
+    if (typeof a === "string") return a;
+    if (a === undefined) return "undefined";
+    if (a instanceof Error) return `${a.name}: ${a.message}`;
+    try { return JSON.stringify(a); } catch (_) { return String(a); }
+  }
+
+  const console = Object.freeze({
+    log(...args) { _log(args.map(safeFormat).join(" ")); },
+    warn(...args) { _log("[warn] " + args.map(safeFormat).join(" ")); },
+    error(...args) { _log("[error] " + args.map(safeFormat).join(" ")); },
+    info(...args) { _log(args.map(safeFormat).join(" ")); },
+  });
+
+  function __makeToolProxy(prefix) {
+    const fn = async function(input = {}) {
+      let serialized;
+      try {
+        serialized = JSON.stringify(input === undefined ? {} : input);
+      } catch (e) {
+        const err = new Error("InvalidToolInput: tool input is not JSON-serializable: " + e.message);
+        err._kind = "InvalidToolInput";
+        throw err;
+      }
+      const raw = _call(prefix, serialized);
+      const res = JSON.parse(raw);
+      if (!res.ok) {
+        const err = new Error(res.error || "Tool call failed");
+        err._kind = res.kind || "ToolFailure";
+        throw err;
+      }
+      return res.value;
+    };
+    return new Proxy(fn, {
+      get(_target, prop) {
+        if (typeof prop !== "string") return undefined;
+        if (prop === "then" || prop === "catch" || prop === "finally") return undefined;
+        const next = prefix ? `${prefix}.${prop}` : prop;
+        return __makeToolProxy(next);
+      }
+    });
+  }
+
+  const __searchFn = async function(opts = {}) {
+    const raw = _search(JSON.stringify(opts || {}));
     const res = JSON.parse(raw);
-    if (!res.ok) {
-      const err = new Error(res.error || "Tool call failed");
-      err._kind = res.kind || "ToolFailure";
-      throw err;
-    }
+    if (!res.ok) throw new Error(res.error || "Search failed");
     return res.value;
   };
-  return new Proxy(fn, {
+  __searchFn.describe = async function(opts = {}) {
+    const raw = _describe(JSON.stringify(opts || {}));
+    const res = JSON.parse(raw);
+    if (!res.ok) throw new Error(res.error || "Describe failed");
+    return res.value;
+  };
+
+  const tools = new Proxy({}, {
     get(_target, prop) {
+      if (prop === "search") return __searchFn;
       if (typeof prop !== "string") return undefined;
-      if (prop === "then" || prop === "catch" || prop === "finally") return undefined;
-      const next = prefix ? `${prefix}.${prop}` : prop;
-      return __makeToolProxy(next);
+      return __makeToolProxy(`tools.${prop}`);
     }
   });
-}
 
-const __searchFn = async function(opts = {}) {
-  const raw = __cm_search(JSON.stringify(opts || {}));
-  const res = JSON.parse(raw);
-  if (!res.ok) throw new Error(res.error || "Search failed");
-  return res.value;
-};
-__searchFn.describe = async function(opts = {}) {
-  const raw = __cm_describe(JSON.stringify(opts || {}));
-  const res = JSON.parse(raw);
-  if (!res.ok) throw new Error(res.error || "Describe failed");
-  return res.value;
-};
-
-const tools = new Proxy({}, {
-  get(_target, prop) {
-    if (prop === "search") return __searchFn;
-    if (typeof prop !== "string") return undefined;
-    return __makeToolProxy(`tools.${prop}`);
-  }
-});
+  return { tools, console };
+})();
 
 globalThis.__cm_done = false;
 globalThis.__cm_value = null;
@@ -990,14 +1087,32 @@ globalThis.__cm_err_kind = null;
             .map_err(|e| ("ExecutionFailure".to_string(), e))?;
 
         let wrapped = format!(
-            "(async function(tools, console) {{\n{code}\n}})(tools, console).then(\n\
-             (v) => {{ globalThis.__cm_value = JSON.stringify(v === undefined ? null : v); globalThis.__cm_done = true; }},\n\
-             (e) => {{ globalThis.__cm_err = e && e.message ? String(e.message) : String(e); globalThis.__cm_err_kind = (e && e._kind) ? String(e._kind) : (e && e.name === 'SyntaxError' ? 'ParseError' : 'ExecutionFailure'); globalThis.__cm_done = true; }}\n\
+            "(async function(tools, console) {{\n{code}\n}})(__link_sandbox.tools, __link_sandbox.console).then(\n\
+             (v) => {{\n\
+               try {{\n\
+                 const s = JSON.stringify(v === undefined ? null : v);\n\
+                 globalThis.__cm_value = s === undefined ? 'null' : s;\n\
+               }} catch (serErr) {{\n\
+                 globalThis.__cm_err = 'Return value is not JSON-serializable: ' + (serErr && serErr.message ? serErr.message : String(serErr));\n\
+                 globalThis.__cm_err_kind = 'InvalidDataValue';\n\
+               }}\n\
+               globalThis.__cm_done = true;\n\
+             }},\n\
+             (e) => {{\n\
+               const msg = e && e.message ? String(e.message) : String(e);\n\
+               globalThis.__cm_err = msg;\n\
+               globalThis.__cm_err_kind = (e && e._kind) ? String(e._kind)\n\
+                 : (msg.includes('interrupted') ? 'TimeoutExceeded'\n\
+                 : (e && e.name === 'SyntaxError' ? 'ParseError' : 'ExecutionFailure'));\n\
+               globalThis.__cm_done = true;\n\
+             }}\n\
              );"
         );
 
         if let Err(e) = eval_script::<()>(&ctx, &wrapped, "program.js") {
-            let kind = if e.contains("SyntaxError") || e.contains("expecting") {
+            let kind = if e.contains("interrupted") {
+                "TimeoutExceeded"
+            } else if e.contains("SyntaxError") || e.contains("expecting") {
                 "ParseError"
             } else {
                 "ExecutionFailure"
@@ -1006,6 +1121,14 @@ globalThis.__cm_err_kind = null;
         }
 
         while ctx.execute_pending_job() {}
+
+        let done_val: bool = globals.get("__cm_done").unwrap_or(false);
+        if !done_val {
+            return Err((
+                "TimeoutExceeded".to_string(),
+                format!("Execution interrupted (timeout {timeout_ms}ms or unresolved promise)"),
+            ));
+        }
 
         let err_val: JsValue = globals
             .get("__cm_err")

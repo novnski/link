@@ -1449,7 +1449,7 @@ impl LinkEngine {
         });
 
         tokio::task::spawn_blocking(move || {
-            let res = execute_code_mode(&code, bridge, max_calls, mem_limit);
+            let res = execute_code_mode(&code, bridge, max_calls, mem_limit, timeout_ms);
             let payload = json!({
                 "status": "completed",
                 "execution": res,

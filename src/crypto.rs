@@ -62,11 +62,20 @@ impl Vault {
             std::fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(&kf)?;
-        std::fs::write(key_file, json)?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(key_file, std::fs::Permissions::from_mode(0o600));
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(key_file)?;
+            f.write_all(json.as_bytes())?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(key_file, json)?;
         }
         Ok(Self { key })
     }
@@ -158,18 +167,19 @@ impl SecretHandleRegistry {
     }
 
     /// Resolve all secret handles appearing in `input` for a request targeting `target_host`.
-    /// Returns `Err(reason)` if a handle is used for a host not in its provider's allowed hosts,
-    /// or if HTTP method is TRACE while carrying a handle.
-    pub fn resolve_for_host(
+    /// Returns `(resolved_string, used_any_secret)` or `Err(reason)` if a handle is used for a host
+    /// not in its provider's allowed hosts, or if HTTP method is TRACE while carrying a handle.
+    pub fn resolve_for_host_checked(
         &self,
         method: &str,
         target_host: &str,
         input: &str,
-    ) -> Result<String, String> {
+    ) -> Result<(String, bool), String> {
         if self.entries.is_empty() || !input.contains("__link_secret_") {
-            return Ok(input.to_string());
+            return Ok((input.to_string(), false));
         }
         let mut out = input.to_string();
+        let mut used = false;
         for (handle, entry) in &self.entries {
             if out.contains(handle.as_str()) {
                 if method.eq_ignore_ascii_case("TRACE") {
@@ -187,29 +197,44 @@ impl SecretHandleRegistry {
                     ));
                 }
                 out = out.replace(handle.as_str(), &entry.real_value);
+                used = true;
             }
         }
-        Ok(out)
+        Ok((out, used))
     }
 
-    /// Redact any echoed secret values in responses back to their opaque handles.
+    pub fn resolve_for_host(
+        &self,
+        method: &str,
+        target_host: &str,
+        input: &str,
+    ) -> Result<String, String> {
+        self.resolve_for_host_checked(method, target_host, input)
+            .map(|(s, _)| s)
+    }
+
+    /// Redact any echoed secret values (raw or URL-encoded) in responses back to their opaque handles.
     pub fn redact_response(&self, text: &str) -> String {
         if self.entries.is_empty() || text.is_empty() {
             return text.to_string();
         }
         let mut out = text.to_string();
         for entry in self.entries.values() {
-            if !entry.real_value.is_empty()
-                && entry.real_value.len() >= 4
-                && out.contains(&entry.real_value)
-            {
-                out = out.replace(&entry.real_value, &entry.handle);
+            if !entry.real_value.is_empty() && entry.real_value.len() >= 4 {
+                if out.contains(&entry.real_value) {
+                    out = out.replace(&entry.real_value, &entry.handle);
+                }
+                let encoded = url::form_urlencoded::byte_serialize(entry.real_value.as_bytes())
+                    .collect::<String>();
+                if encoded != entry.real_value && out.contains(&encoded) {
+                    out = out.replace(&encoded, &entry.handle);
+                }
             }
         }
         out
     }
 
-    /// Strip any raw secret values from error messages or tool outputs before returning to an agent.
+    /// Strip any raw or URL-encoded secret values from error messages or tool outputs before returning to an agent.
     pub fn scrub_output(&self, text: &str) -> String {
         if self.entries.is_empty() || text.is_empty() {
             return text.to_string();
@@ -217,7 +242,14 @@ impl SecretHandleRegistry {
         let mut out = text.to_string();
         for entry in self.entries.values() {
             if !entry.real_value.is_empty() && entry.real_value.len() >= 4 {
-                out = out.replace(&entry.real_value, "[REDACTED]");
+                if out.contains(&entry.real_value) {
+                    out = out.replace(&entry.real_value, "[REDACTED]");
+                }
+                let encoded = url::form_urlencoded::byte_serialize(entry.real_value.as_bytes())
+                    .collect::<String>();
+                if encoded != entry.real_value && out.contains(&encoded) {
+                    out = out.replace(&encoded, "[REDACTED]");
+                }
             }
         }
         out

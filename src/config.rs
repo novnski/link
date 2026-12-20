@@ -1,19 +1,14 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ApprovalMode {
     /// Auto-approve tool approvals (still pauses on explicit `ctx.elicit` input requests).
     Automatic,
     /// Return `approval-required` / `input-required` to the MCP caller, resumed via `resume`.
+    #[default]
     Model,
-}
-
-impl Default for ApprovalMode {
-    fn default() -> Self {
-        Self::Model
-    }
 }
 
 impl std::str::FromStr for ApprovalMode {
