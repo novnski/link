@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security concern privately
+    url: https://github.com/novnski/link/blob/main/SECURITY.md
+    about: Follow the private reporting instructions before sharing details.
+  - name: Find work to contribute
+    url: https://github.com/novnski/link/blob/main/CONTRIBUTING.md
+    about: Check unassigned issues and coordinate with active contributors.

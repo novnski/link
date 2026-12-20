@@ -1,0 +1,43 @@
+name: Bug report
+description: Report a reproducible Link problem using a disposable profile.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search open issues first. For a security concern, follow [SECURITY.md](https://github.com/novnski/link/blob/main/SECURITY.md).
+        Use synthetic data. Omit credentials, private URLs, real profiles and raw logs.
+  - type: input
+    id: version
+    attributes:
+      label: Link version or commit and operating system
+      placeholder: "0.2.0 on macOS, Apple silicon"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where does it happen?
+      options:
+        - CLI or background service
+        - Desktop
+        - Terminal UI
+        - MCP or API
+        - Apps and connectors
+        - Build or installation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Start with an empty local profile and include the smallest example you can share.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What did you expect, and what happened instead?
+    validations:
+      required: true

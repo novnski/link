@@ -1,0 +1,29 @@
+name: Feature request
+description: Propose a workflow or improvement for Link.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check for an existing ticket first. Use a fictional example with no personal data.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do?
+      description: Describe the user journey and where it becomes difficult.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What should change?
+      description: Include relevant interfaces, behavior and compatibility considerations.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: How can we tell it works?
+      description: Provide one or more observable acceptance checks.
+    validations:
+      required: true

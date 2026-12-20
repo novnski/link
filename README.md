@@ -168,6 +168,12 @@ Flags override environment variables:
 - `LINK_MCP_TIMEOUT_MS` (default: `300000`)
 - `LINK_JS_MEMORY_MB` (default: `8`)
 
+## Contributing
+
+Check the [unassigned issues](https://github.com/novnski/link/issues?q=is%3Aissue+is%3Aopen+no%3Aassignee) and [open pull requests](https://github.com/novnski/link/pulls) before starting. Claim a ticket when you begin work. See [Contributing](CONTRIBUTING.md) for setup, checks and handoffs.
+
+[Community guidelines](CODE_OF_CONDUCT.md) · [Security reports](SECURITY.md)
+
 ## License
 
-MIT
+[MIT](LICENSE)
