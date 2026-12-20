@@ -1,0 +1,68 @@
+# Operating Link
+
+Use one long-running gateway per data directory. The CLI, terminal and native window read live state from it. The daemon owns approvals, sign-in attempts, downstream sessions and policy decisions. The default profile is `~/.link`. Set `LINK_DATA_DIR` consistently when using another profile.
+
+## Start locally
+
+Run `link service start --port 4312` and then `link service status`. Start the desktop or TUI after the service reports ready. The service binds to loopback by default. Keep the gateway on a trusted machine. A holder of its bearer can manage the profile, including changing tool permissions.
+
+For stdio use `link mcp`. For HTTP use the reported MCP URL. Provide the contents of `gateway.token` as the bearer using the client's protected secret mechanism. Never put credentials in a URL. The local Link CLI discovers the registered endpoint and credential automatically. A separate explicit server can use `LINK_SERVER` and `LINK_SERVER_TOKEN`. Do not expose the unencrypted local HTTP listener to the network.
+
+On macOS, first put the executable in a stable location. Run `link service install --port 4312` **instead of** starting an ordinary background process. If you already started one, stop it first. Installation creates a per-profile user LaunchAgent, starts it, and disables local activity history for that job. It uses the file-backed key and model approvals. Use `link service restart` after updating the binary. The registered job retains its endpoint. `link service stop` unloads the job for the current session. `link service uninstall` also removes its login registration and keeps the data directory.
+
+The desktop reads the running gateway's endpoint and local bearer. It does not serve requests or open the credential database. See [desktop controls](../desktop/README.md). The terminal uses the active gateway when present. For a disposable offline app workspace, use `link --data-dir /path/to/scratch --standalone tui`.
+
+## Migrate a single-user profile
+
+Back up the source, stop changes to it and use an empty destination. The importer reads the source database, file-backed credentials and server-control token. It supports saved MCP connections and tools, their policies and supported public-client OAuth grants. It does not transfer account history or provision new providers. Other source schemas and confidential OAuth clients may require separate setup.
+
+```sh
+export LINK_DATA_DIR="$HOME/.link-import"
+link import-executor --from /path/to/source --dry-run
+link import-executor --from /path/to/source
+link service start --port 4312
+link connections
+link auth status
+```
+
+The dry run may initialize an empty Link database and local vault key. It does not commit imported connections or the source bearer. Compare the resulting tool inventory with your source before redirecting any client. To preserve the old endpoint, stop the original service and use its port. OAuth callback ports must match the registered redirect. Avoid running two profiles that renew the same grant.
+
+For recovery, stop Link first. Preserve the whole private profile, including the database, key material and any SQLite sidecar files. Restore the previous service and its client URL. A rotated refresh token can invalidate an older backup, in which case sign in again. Never attach a backup to an issue.
+
+## Inspect and refresh
+
+```sh
+link auth status demo --json
+link auth refresh demo --silent
+link auth refresh demo --browser --wait
+link auth cancel demo
+link refresh demo
+```
+
+These are separate examples. Replace `demo` with a unique integration slug or full saved address. A plain `auth refresh` tries silent renewal when possible, then interactive sign-in if the provider supports it. `--silent` never opens a browser. `--browser` explicitly requests sign-in on the gateway machine. `--wait` follows the attempt until it ends. `link refresh` fetches tool definitions.
+
+The last successful renewal belongs to the connection. A failed or cancelled attempt leaves it unchanged. A helper that can only verify an existing login records verification separately, so a check cannot falsely claim a token was renewed. An unavailable renewal method means the gateway has no supported way to replace that credential.
+
+The optional `--helpers` import argument points to a private JSON map keyed by exact saved address. Each value must provide an absolute `program`, with optional `args`, `env`, `verifiedOnly` and `terminal`. Configure only trusted local programs. These run with the gateway user's privileges. Store sensitive inputs in a protected file. A terminal helper opens Terminal on macOS. On other Unix hosts `LINK_TERMINAL` can name an absolute launcher that accepts a script path. No caller can supply a helper program through the renewal tool.
+
+## Change saved tool access
+
+```sh
+link access tools.demo.user.default
+link access tools.demo.user.default ask
+link access tools.demo.user.default.read approve
+link access tools.demo.user.default.write block
+link access tools.demo.user.default.read inherit
+```
+
+Use exact addresses from `link connections` and `link search`. An explicit tool rule takes precedence over a connection default. Choosing `inherit` removes the selected override and restores the next rule, ultimately falling back to the imported or discovered policy. A connection default affects future tools too. Changes are checked at execution time. Terminal and desktop editors reject stale writes and can reload the latest rule.
+
+## Agent workflow
+
+Discover `coreTools.connections.authStatus`, `coreTools.connections.refreshToken`, `coreTools.connections.cancelRefresh` or `coreTools.connections.refresh` through `search` and inspect the exact path with `describe`. Pass the saved address. Token renewal accepts `mode` values `silent`, `auto` and `browser`. Obtain user permission before opening a provider's interactive flow. Follow up with status to confirm success. Never ask a user to send the code or token to chat.
+
+## Privacy and scope
+
+The gateway has no product analytics or account sign-up. `LINK_ACTIVITY=off` disables local call history. When enabled, local history keeps bounded metadata. The gateway still stores the configuration, keys, app data and renewal records needed for operation. Downstream programs have their own privacy and network behavior.
+
+Use only trusted local apps and connectors. The saved-connection vault and controls apply to saved profiles. Native app-import paths have separate limitations tracked in [the issue list](https://github.com/novnski/link/issues). Keep sensitive configuration out of app source, CLI arguments, logs and screenshots.

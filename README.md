@@ -1,70 +1,60 @@
 # Link
 
-**Ultra-fast, sub-10MB Rust MCP runtime — everything your agent needs, drivable as code.**
+**One local gateway for apps, tools and agents.**
 
-Link is a single ~4 MB native Rust binary that runs TypeScript/JavaScript apps (`defineApp`), remote MCP servers (HTTP & stdio), OpenAPI 3.x specs, and GraphQL APIs behind **one MCP endpoint** (`/mcp` or stdio) with encrypted downstream credentials, host-locked secret handles, approvals/resume, and an interactive keyboard TUI.
+Link runs JavaScript and TypeScript apps, MCP providers over HTTP and stdio, OpenAPI 3.x specs and GraphQL APIs. Use the CLI, the terminal UI or the optional [GPUI desktop app](desktop/README.md) to work with the same service. The Rust gateway runs without a desktop process or a separate database server.
 
-No desktop shell, no Node/Bun runtime, no external database server. Just pure MCP + apps + CLI + TUI.
+[Build](#install--build) · [Manage connections](#2-manage-connections) · [Migrate a profile](docs/operations.md) · [Contribute](CONTRIBUTING.md)
 
 ## Performance & Memory
 
-Measured on macOS ARM64 (`cargo build --release`, stripped binary `4.1 MB`):
+The release build on macOS ARM64 measured about 4.5 MiB for the stripped CLI and gateway binary. The gateway's physical footprint was about 3.5 MiB just after startup and 8 MiB after a mixed workload. RSS includes shared pages and was about 16 MiB after load. These numbers exclude downstream processes.
 
-| Metric | Link (Rust) |
-| --- | --- |
-| Binary size (stripped) | **4.1 MB** |
-| Idle physical footprint (`phys_footprint`) | **~3.0 MB** |
-| Post-load physical footprint (after TS app deploy + QuickJS code mode) | **~4.0 MB** |
-| Idle RSS (`ps -o rss=`, incl. dyld shared cache) | **~8.9 MB** |
-| TypeScript tool call latency (`execute` + `call`) | **1–2 ms** |
+The optional desktop is a separate process. On this Mac it settled around 59–62 MiB with a brief startup peak around 257 MiB. Closing the last window exits that process. [Startup memory investigation](https://github.com/novnski/link/issues/42)
 
-How Link stays tiny:
-- **Single-thread Tokio runtime** + up to 4 short-lived blocking threads (exit after 2s idle)
-- **Ephemeral QuickJS runtimes** (`rquickjs`, capped heap, dropped + `malloc_zone_pressure_relief` / `malloc_trim` immediately after execution -> **0 B JS heap at idle**)
-- **Bundled SQLite** in WAL mode with 128 KiB page cache, `mmap_size = 0`, and `PRAGMA shrink_memory`
-- **Lazy outbound HTTP/TLS client** (`OnceLock<reqwest::Client>` -> 0 B TLS root bundle at idle)
+In the [repeatable loopback check](tests/README.md), four clients made 1,000 searches over 300 synthetic tools. Half used code mode. One release run measured 1.20 ms median and 1.98 ms p95, with a 1.63 ms first lookup. Results depend on hardware, profile and provider latency.
+
+Link keeps a bounded index of public tool metadata and reads full schemas on demand. The gateway uses short-lived QuickJS runtimes, a small SQLite page cache, lazy HTTP initialization and expiring upstream sessions.
 
 ## Install & Build
+
+Use current stable Rust and a C toolchain. The desktop builds separately.
 
 ```sh
 git clone https://github.com/novnski/link.git
 cd link
-cargo build --release
-# Optional: strip symbols (~4.1 MB)
-strip target/release/link
+cargo build --locked --release
+./target/release/link --version
 ```
+
+The examples assume the built executable is first on your PATH. Run `export PATH="$PWD/target/release:$PATH"` in the current shell to try it. Some systems already have a utility named `link`.
 
 ## Quick Start
 
 ### 1. Connect your MCP client
 
-**Stdio (zero daemon needed — or auto-proxies to running daemon):**
-
 ```sh
-claude mcp add link -- link mcp
-```
-
-**Streamable HTTP (local daemon or remote server):**
-
-```sh
-# Local background daemon
 link service start --port 4312
-
-# Or foreground on a server / Docker
-link serve --bind 0.0.0.0 --port 4312 --approvals automatic
-
-# Point any MCP client at:
-# http://127.0.0.1:4312/mcp
+link service status
+link mcp
 ```
 
-### 2. Interactive TUI
+Use `link mcp` as the stdio client command. It proxies to the running service. Use `link --standalone mcp` for explicit in-process operation on an isolated profile.
+
+For HTTP, point the client at `http://127.0.0.1:4312/mcp` with a bearer credential from the profile's private `gateway.token` file. Keep the token in the client's protected configuration. See [operations and recovery](docs/operations.md) before importing a profile or configuring a login service.
+
+### 2. Manage connections
 
 ```sh
-link tui   # or simply `link` in an interactive terminal
+link connections
+link auth status
+link tui
+link desktop    # macOS, after installing Link.app
 ```
 
-Tabs: `1` Apps & Tools · `2` Execute (Code Mode Playground) · `3` Accounts · `4` Approvals · `5` Activity.
-Press `?` for keybindings, `/` to filter tools (extended-grapheme Unicode-safe), `q` to quit cleanly.
+**Connections** opens by default when saved profiles exist. Press **6** to return to it. Use **/** to filter, **← / →** to switch panes and **Enter** to inspect a tool. Press **p** to set access, **f** to refresh discovery, **a** to renew, **b** for browser sign-in or **x** to cancel a pending login. The other tabs cover apps, code execution, accounts, approvals and activity. Press **?** for help.
+
+The desktop and terminal show the same effective access rules and last successful renewal. The connection browser currently covers saved gateway profiles. Native app imports appear in **Apps & Tools** and `link apps list`.
 
 ### 3. Build & deploy a TypeScript app
 
@@ -100,10 +90,10 @@ link execute --code 'return await tools.hello.greet({ name: "Code Mode" })'
 
 ```sh
 # Remote Streamable HTTP MCP server
-link apps import-mcp --name Linear --url https://mcp.linear.app/mcp --header "Authorization: Bearer $TOKEN"
+link apps import-mcp --name Example --url https://example.org/mcp
 
 # Local stdio MCP server
-link apps import-mcp --name Filesystem --command npx --arg -y --arg @modelcontextprotocol/server-filesystem --arg /tmp
+link apps import-mcp --name ExampleLocal --command /path/to/trusted-server
 
 # OpenAPI 3.x spec (JSON or YAML, local file or URL)
 link apps import-openapi --name Petstore --spec-url https://petstore3.swagger.io/api/v3/openapi.json
@@ -117,7 +107,7 @@ link apps import-graphql --name Countries --endpoint https://countries.trevorbla
 Declare a provider with `hosts: ["api.github.com"]`. App code only receives an opaque handle (`__link_secret_...`). Link substitutes the real decrypted secret in Rust **only** on requests targeting an allowed host, refuses any other host with `NetworkRefused`, and redacts echoed secrets in responses.
 
 ```sh
-link accounts add --provider prv_... --label "GitHub PAT" --fields '{"token":"ghp_..."}' --host api.github.com
+link accounts add --provider prv_... --label "Example" --fields-file /path/to/private-fields.json --host api.github.com
 link accounts link --app github --requirement github --account acc_...
 ```
 
@@ -138,6 +128,12 @@ Link exposes 6 core MCP tools over Streamable HTTP (`/mcp`) and stdio (`link mcp
 link [tui]                    Interactive Ratatui TUI (default on TTY)
 link serve                    Run foreground MCP + HTTP server (local or remote)
 link service start|stop|restart|status
+link service install|uninstall  macOS login service
+link desktop                    Open the local GPUI app
+link connections                Saved connection inventory
+link auth status|refresh|cancel  Inspect or renew credentials
+link refresh <connection>       Rediscover tools
+link access <target> [action]   Inspect or change access
 link mcp                      Stdio MCP server (standalone or proxy to daemon)
 link search [query]           Search tools
 link describe <paths...>      Inspect full tool TypeScript signatures
@@ -162,6 +158,8 @@ Flags override environment variables:
 - `LINK_BIND` (default: `127.0.0.1`)
 - `LINK_PORT` (default: `4312`)
 - `LINK_SERVER` (connect CLI to a remote Link server URL)
+- `LINK_SERVER_TOKEN` (bearer for an explicitly configured server)
+- `LINK_ACTIVITY=off` (disable local call history, set by the macOS login service)
 - `LINK_APPROVALS` (`model` | `automatic`, default: `model`)
 - `LINK_ENCRYPTION_KEY` (64 hex chars; auto-generated in `keys.json` if omitted)
 - `LINK_MCP_MAX_TOOL_CALLS` (default: `100`)
