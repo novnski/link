@@ -81,14 +81,14 @@ pub enum Commands {
     /// Run the Link MCP + HTTP server in the foreground (local or server deployment)
     Serve {
         /// Bind host (use 0.0.0.0 for remote/server deployments)
-        #[arg(long, default_value = "127.0.0.1", env = "LINK_BIND")]
-        bind: String,
+        #[arg(long, env = "LINK_BIND")]
+        bind: Option<String>,
         /// Listen port
         #[arg(long, default_value_t = 4312, env = "LINK_PORT")]
         port: u16,
         /// Approval handling mode: model or automatic
-        #[arg(long, default_value = "model", env = "LINK_APPROVALS")]
-        approvals: ApprovalMode,
+        #[arg(long, env = "LINK_APPROVALS")]
+        approvals: Option<ApprovalMode>,
     },
 
     /// Manage the background Link daemon
@@ -519,7 +519,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         if let Commands::Auth { action } = command {
             return gateway::auth(&config, &url, action).await;
         }
-        let http = crate::gateway::access::client(&config, &url)?;
+        let http = crate::gateway::access::client(&config, &url).await?;
         let data = if let Commands::Refresh { connection } = command {
             gateway::post(&http, &url, "refresh", json!({"address":connection})).await?
         } else if let Commands::Access { target, action } = command {
@@ -568,9 +568,13 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             port,
             approvals,
         } => {
-            config.host = bind;
+            if let Some(host) = bind {
+                config.host = host;
+            }
             config.port = port;
-            config.approval_mode = approvals;
+            if let Some(mode) = approvals {
+                config.approval_mode = mode;
+            }
             let _owner = daemon::profile_lock(&config)?;
             crate::gateway::access::protect(&config)?;
             let engine = LinkEngine::open(config.clone())?;
@@ -1002,9 +1006,26 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
     }
 }
 
+/// PathSegmentsMut encodes embedded slashes, percent signs and delimiters.
+/// Reject whole dot segments because URL parsers otherwise normalize them away.
+fn remote_path(base: &str, segments: &[&str]) -> Result<url::Url, String> {
+    let mut url = url::Url::parse(base).map_err(|_| "Invalid server URL")?;
+    if segments
+        .iter()
+        .any(|s| matches!(*s, "" | "." | "..") || s.chars().any(char::is_control))
+    {
+        return Err("Invalid remote identifier".into());
+    }
+    url.path_segments_mut()
+        .map_err(|_| "Invalid server URL")?
+        .pop_if_empty()
+        .extend(segments);
+    Ok(url)
+}
+
 async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Result<Value, String> {
     let base = base_url.trim_end_matches('/');
-    let http = crate::gateway::access::client(config, base)?;
+    let http = crate::gateway::access::client(config, base).await?;
 
     let resp = match cmd {
         Commands::Status => http.get(format!("{base}/v1/status")).send().await,
@@ -1014,11 +1035,7 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
                 .await
         }
         Commands::Schedules { app } => {
-            let url = match app {
-                Some(a) => format!("{base}/v1/schedules?app={a}"),
-                None => format!("{base}/v1/schedules"),
-            };
-            http.get(url).send().await
+            http.get(format!("{base}/v1/schedules")).query(&[("app", app)]).send().await
         }
         Commands::Skills { app, name, file } => {
             let mut body = json!({});
@@ -1120,7 +1137,7 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
                     .map(serde_json::from_str)
                     .transpose()
                     .map_err(|e| format!("Invalid --content JSON: {e}"))?;
-                http.post(format!("{base}/v1/approvals/{request_id}"))
+                http.post(remote_path(base, &["v1", "approvals", &request_id])?)
                     .json(&json!({ "action": action, "content": content_val }))
                     .send()
                     .await
@@ -1128,7 +1145,7 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
         },
         Commands::Apps { action } => match action {
             AppsAction::List => http.get(format!("{base}/v1/apps")).send().await,
-            AppsAction::Get { app } => http.get(format!("{base}/v1/apps/{app}")).send().await,
+            AppsAction::Get { app } => http.get(remote_path(base, &["v1", "apps", &app])?).send().await,
             AppsAction::Create {
                 name,
                 slug,
@@ -1143,14 +1160,17 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
             }
             AppsAction::Source { app, out } => {
                 let r = http
-                    .get(format!("{base}/v1/apps/{app}/source"))
+                    .get(remote_path(base, &["v1", "apps", &app, "source"])?)
                     .send()
                     .await
                     .map_err(|e| e.to_string())?;
+                if !r.status().is_success() {
+                    return Err(format!("Source download failed with HTTP {}", r.status().as_u16()));
+                }
                 let val: Value = r.json().await.map_err(|e| e.to_string())?;
                 if let Some(out_dir) = out {
                     let files: Vec<SourceFile> =
-                        serde_json::from_value(val["files"].clone()).unwrap_or_default();
+                        serde_json::from_value(val["files"].clone()).map_err(|_| "Invalid remote source file list")?;
                     write_source_dir(&out_dir, &files)?;
                     return Ok(json!({ "writtenTo": out_dir, "filesCount": files.len() }));
                 }
@@ -1163,7 +1183,7 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
                 expected,
             } => {
                 let src = load_source_files(&files)?;
-                http.post(format!("{base}/v1/apps/{app}/commits"))
+                http.post(remote_path(base, &["v1", "apps", &app, "commits"])?)
                     .json(&json!({ "files": src, "message": message, "expected": expected }))
                     .send()
                     .await
@@ -1175,30 +1195,30 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
                 message,
             } => {
                 let src = files.as_deref().map(load_source_files).transpose()?;
-                http.post(format!("{base}/v1/apps/{app}/deploy"))
+                http.post(remote_path(base, &["v1", "apps", &app, "deploy"])?)
                     .json(&json!({ "commit": commit, "files": src, "message": message }))
                     .send()
                     .await
             }
             AppsAction::Rollback { app, deployment } => {
-                http.post(format!("{base}/v1/apps/{app}/rollback"))
+                http.post(remote_path(base, &["v1", "apps", &app, "rollback"])?)
                     .json(&json!({ "deployment": deployment }))
                     .send()
                     .await
             }
             AppsAction::History { app } => {
-                http.get(format!("{base}/v1/apps/{app}/history"))
+                http.get(remote_path(base, &["v1", "apps", &app, "history"])?)
                     .send()
                     .await
             }
             AppsAction::Copy { app, name } => {
-                http.post(format!("{base}/v1/apps/{app}/copy"))
+                http.post(remote_path(base, &["v1", "apps", &app, "copy"])?)
                     .json(&json!({ "name": name }))
                     .send()
                     .await
             }
             AppsAction::Delete { app } => {
-                http.delete(format!("{base}/v1/apps/{app}")).send().await
+                http.delete(remote_path(base, &["v1", "apps", &app])?).send().await
             }
             AppsAction::ImportMcp {
                 name,
@@ -1253,11 +1273,7 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
         },
         Commands::Accounts { action } => match action {
             AccountsAction::List { provider } => {
-                let url = match provider {
-                    Some(p) => format!("{base}/v1/accounts?provider={p}"),
-                    None => format!("{base}/v1/accounts"),
-                };
-                http.get(url).send().await
+                http.get(format!("{base}/v1/accounts")).query(&[("provider", provider)]).send().await
             }
             AccountsAction::Add {
                 provider,
@@ -1300,7 +1316,7 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
                     .await
             }
             AccountsAction::Delete { account } => {
-                http.delete(format!("{base}/v1/accounts/{account}"))
+                http.delete(remote_path(base, &["v1", "accounts", &account])?)
                     .send()
                     .await
             }

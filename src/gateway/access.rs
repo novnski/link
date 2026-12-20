@@ -67,7 +67,7 @@ pub fn protect(config: &Config) -> Result<()> {
 }
 
 /// Never forward a local credential to a remote --server, even across redirects.
-pub fn client(config: &Config, url: &str) -> Result<reqwest::Client> {
+pub async fn client(config: &Config, url: &str) -> Result<reqwest::Client> {
     let mut headers = HeaderMap::new();
     let local = Url::parse(url).ok().is_some_and(|u| {
         u.scheme() == "http"
@@ -75,11 +75,15 @@ pub fn client(config: &Config, url: &str) -> Result<reqwest::Client> {
             && u.username().is_empty()
             && u.password().is_none()
     });
-    let registered = crate::cli::daemon::read_service_url(config);
     let token = if local
-        && registered.as_deref().map(|s| s.trim_end_matches('/')) == Some(url.trim_end_matches('/'))
+        && let Some(rec) = crate::cli::daemon::read_service_record(config)
+        && rec.url.trim_end_matches('/') == url.trim_end_matches('/')
     {
-        read_token(config)?
+        if crate::cli::daemon::probe_record(&rec).await.is_some() {
+            read_token(config)?
+        } else {
+            None
+        }
     } else {
         std::env::var("LINK_SERVER_TOKEN").ok()
     };

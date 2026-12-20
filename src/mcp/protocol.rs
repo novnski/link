@@ -59,10 +59,8 @@ async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
                 json!({
                     "protocolVersion": negotiated,
                     "capabilities": {
-                        "tools": { "listChanged": true },
-                        "resources": { "subscribe": false, "listChanged": true },
-                        "logging": {},
-                        "completions": {}
+                        "tools": {},
+                        "resources": {}
                     },
                     "serverInfo": {
                         "name": "Link",
@@ -73,11 +71,6 @@ async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
             ))
         }
         "ping" => Some(rpc_ok(id, json!({}))),
-        "logging/setLevel" => Some(rpc_ok(id, json!({}))),
-        "completion/complete" => Some(rpc_ok(
-            id,
-            json!({ "completion": { "values": [], "hasMore": false } }),
-        )),
         "tools/list" => Some(rpc_ok(id, json!({ "tools": mcp_tool_definitions() }))),
         "tools/call" => {
             let tool_name = match params.get("name").and_then(|v| v.as_str()) {

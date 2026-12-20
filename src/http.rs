@@ -76,7 +76,7 @@ pub async fn serve(engine: LinkEngine) -> Result<(), String> {
         .await
         .map_err(|e| format!("Failed to bind {addr}: {e}"))?;
 
-    crate::cli::daemon::publish(&engine.config)?;
+    let _registration = crate::cli::daemon::publish(&engine.config)?;
     spawn_scheduler(engine.clone());
 
     let app = build_router(engine);

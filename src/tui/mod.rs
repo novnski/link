@@ -311,7 +311,7 @@ pub async fn run_tui(engine: LinkEngine) -> Result<(), String> {
     run(Backend::Local(Box::new(engine))).await
 }
 pub async fn run_client(config: &crate::config::Config, url: String) -> Result<(), String> {
-    run(Backend::remote(config, url)?).await
+    run(Backend::remote(config, url).await?).await
 }
 struct TerminalGuard;
 impl Drop for TerminalGuard {

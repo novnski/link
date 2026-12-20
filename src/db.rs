@@ -834,7 +834,7 @@ impl Database {
     }
 }
 
-/// Configure SQLite for ultra-low memory footprint (256 KiB page cache, no mmap RSS bloat).
+/// Configure SQLite for ultra-low memory footprint (128 KiB page cache, no mmap RSS bloat).
 pub fn configure_low_memory_pragmas(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;

@@ -200,7 +200,7 @@ fn channel(c: &Connection, secret: &PrivateConnection) -> Result<Channel> {
     }
 }
 
-async fn response(mut resp: reqwest::Response, id: u64) -> Result<Value> {
+pub(crate) async fn response(mut resp: reqwest::Response, id: &Value) -> Result<Value> {
     if resp.status().as_u16() == 401 {
         return Err("oauth_reauth_required".into());
     }
@@ -227,7 +227,7 @@ async fn response(mut resp: reqwest::Response, id: u64) -> Result<Value> {
                 frame.push(b'\n');
             } else if line.is_empty() && !frame.is_empty() {
                 if let Ok(packet) = serde_json::from_slice::<Value>(&frame)
-                    && packet["id"] == id
+                    && packet.get("id") == Some(id)
                 {
                     return Ok(packet);
                 }
@@ -237,7 +237,7 @@ async fn response(mut resp: reqwest::Response, id: u64) -> Result<Value> {
     }
     let packet: Value = serde_json::from_slice(if frame.is_empty() { &bytes } else { &frame })
         .map_err(|_| "invalid_upstream_response")?;
-    if packet["id"] != id {
+    if packet.get("id") != Some(id) {
         return Err("unexpected_response_id".into());
     }
     Ok(packet)
@@ -290,7 +290,7 @@ impl Wire {
                         Err("initialization_refused".into())
                     };
                 }
-                response(resp, id).await?
+                response(resp, &json!(id)).await?
             }
             Channel::Stdio {
                 child,

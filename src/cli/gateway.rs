@@ -48,7 +48,7 @@ pub async fn get(http: &reqwest::Client, uri: String) -> Result<Value, String> {
         .map_err(|_| "Invalid response from Link".into())
 }
 pub async fn auth(config: &Config, base: &str, action: AuthAction) -> Result<(), String> {
-    let client = access::client(config, base)?;
+    let client = access::client(config, base).await?;
     let (op, selector, mode, wait, machine) = match action {
         AuthAction::Status { connection, json } => ("status", connection, "auto", false, json),
         AuthAction::Refresh {
@@ -110,12 +110,12 @@ pub async fn auth(config: &Config, base: &str, action: AuthAction) -> Result<(),
         rows = vec![result["data"].clone()];
         while wait && rows[0]["pendingUntil"].is_string() {
             let after = data["revision"].as_str().unwrap_or_default();
-            data = tokio::time::timeout(
-                Duration::from_secs(25),
-                get(&client, format!("{path}/status?after={after}")),
-            )
-            .await
-            .map_err(|_| "Status timed out")??;
+            let mut status =
+                url::Url::parse(&format!("{path}/status")).map_err(|_| "Invalid server URL")?;
+            status.query_pairs_mut().append_pair("after", after);
+            data = tokio::time::timeout(Duration::from_secs(25), get(&client, status.into()))
+                .await
+                .map_err(|_| "Status timed out")??;
             rows = select(&data);
             if rows.len() != 1 {
                 return Err("Connection changed during sign-in".into());

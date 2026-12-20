@@ -52,7 +52,8 @@ pub async fn run_stdio_proxy(
     config: &crate::config::Config,
 ) -> Result<(), String> {
     let mcp_url = format!("{}/mcp", server_url.trim_end_matches('/'));
-    let http = crate::gateway::access::client(config, server_url)?;
+    let http = crate::gateway::access::client(config, server_url).await?;
+    let mut headers = reqwest::header::HeaderMap::new();
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
     let mut lines = BufReader::new(stdin).lines();
@@ -79,45 +80,68 @@ pub async fn run_stdio_proxy(
             }
         };
 
-        let is_notification = parsed.get("id").is_none();
-        let resp = http
+        let init = parsed["method"] == "initialize";
+        if init {
+            headers.clear();
+        }
+        let response = http
             .post(&mcp_url)
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/json")
+            .headers(headers.clone())
+            .header("Accept", "application/json, text/event-stream")
             .json(&parsed)
             .send()
             .await;
-
-        match resp {
-            Ok(r) => {
-                if !is_notification {
-                    let text = r.text().await.unwrap_or_default();
-                    let t = text.trim();
-                    if !t.is_empty() {
-                        stdout
-                            .write_all(format!("{t}\n").as_bytes())
-                            .await
-                            .map_err(|e| e.to_string())?;
-                        stdout.flush().await.map_err(|e| e.to_string())?;
-                    }
+        let Some(id) = parsed.get("id") else { continue };
+        let result: Result<Value, String> = async {
+            let resp = response.map_err(|_| "Link server unreachable")?;
+            if !resp.status().is_success() {
+                if resp.status().as_u16() == 404 {
+                    headers.clear();
+                }
+                return Err(format!(
+                    "Link server returned HTTP {}",
+                    resp.status().as_u16()
+                ));
+            }
+            let session = resp.headers().get("mcp-session-id").cloned();
+            let protocol = resp.headers().get("mcp-protocol-version").cloned();
+            let packet = crate::gateway::sessions::response(resp, id).await?;
+            if packet["jsonrpc"] != "2.0"
+                || packet.get("result").is_some() == packet.get("error").is_some()
+            {
+                return Err("Invalid JSON-RPC response".into());
+            }
+            if packet.get("error").is_none() {
+                if let Some(session) = session {
+                    headers.insert("mcp-session-id", session);
+                }
+                let version = if init {
+                    packet["result"]["protocolVersion"]
+                        .as_str()
+                        .map(reqwest::header::HeaderValue::from_str)
+                        .transpose()
+                        .map_err(|_| "Invalid protocol version")?
+                        .or(protocol)
+                } else {
+                    protocol
+                };
+                if let Some(version) = version {
+                    headers.insert("mcp-protocol-version", version);
                 }
             }
-            Err(e) => {
-                if !is_notification {
-                    let id = parsed.get("id").cloned().unwrap_or(Value::Null);
-                    let err = serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "error": { "code": -32000, "message": format!("Link server unreachable at {mcp_url}: {e}") }
-                    });
-                    stdout
-                        .write_all(format!("{err}\n").as_bytes())
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    stdout.flush().await.map_err(|e| e.to_string())?;
-                }
-            }
+            Ok(packet)
         }
+        .await;
+        let packet = result.unwrap_or_else(|message| {
+            serde_json::json!({
+                "jsonrpc": "2.0", "id":id, "error":{"code":-32000,"message": message}
+            })
+        });
+        stdout
+            .write_all(format!("{packet}\n").as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        stdout.flush().await.map_err(|e| e.to_string())?;
     }
 
     Ok(())

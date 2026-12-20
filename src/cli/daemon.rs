@@ -114,7 +114,28 @@ pub async fn start_daemon(config: &Config) -> Result<Value, String> {
     ))
 }
 
-pub fn publish(config: &Config) -> Result<(), String> {
+pub struct Registration(Config);
+
+fn remove_registration(config: &Config, pid: u32) {
+    if read_service_record(config).is_some_and(|rec| rec.pid == pid) {
+        let _ = std::fs::remove_file(config.service_file_path());
+    }
+    if std::fs::read_to_string(config.pid_file_path())
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        == Some(pid)
+    {
+        let _ = std::fs::remove_file(config.pid_file_path());
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        remove_registration(&self.0, std::process::id());
+    }
+}
+
+pub fn publish(config: &Config) -> Result<Registration, String> {
     let pid = std::process::id();
     let rec = ServiceRecord {
         pid,
@@ -127,7 +148,9 @@ pub fn publish(config: &Config) -> Result<(), String> {
     std::fs::write(&temp, serde_json::to_vec(&rec).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     std::fs::rename(temp, config.service_file_path()).map_err(|e| e.to_string())?;
-    std::fs::write(config.pid_file_path(), pid.to_string()).map_err(|e| e.to_string())
+    let registration = Registration(config.clone());
+    std::fs::write(config.pid_file_path(), pid.to_string()).map_err(|e| e.to_string())?;
+    Ok(registration)
 }
 
 pub async fn stop_daemon(config: &Config) -> Result<Value, String> {
@@ -137,8 +160,7 @@ pub async fn stop_daemon(config: &Config) -> Result<Value, String> {
     };
 
     if !process_alive(pid) {
-        let _ = std::fs::remove_file(config.pid_file_path());
-        let _ = std::fs::remove_file(config.service_file_path());
+        remove_registration(config, pid);
         return Ok(json!({ "status": "stopped", "pid": pid, "wasRunning": false }));
     }
 
@@ -171,8 +193,7 @@ pub async fn stop_daemon(config: &Config) -> Result<Value, String> {
         }
     }
 
-    let _ = std::fs::remove_file(config.pid_file_path());
-    let _ = std::fs::remove_file(config.service_file_path());
+    remove_registration(config, pid);
     Ok(json!({ "status": "stopped", "pid": pid, "wasRunning": true }))
 }
 
@@ -196,7 +217,10 @@ pub async fn daemon_status(config: &Config) -> Value {
 /// Probe ONLY the daemon registered for THIS data directory (`service.json`), verifying PID identity
 /// so different `--data-dir` instances never accidentally talk to the wrong daemon on port 4312!
 pub async fn probe_running_daemon(config: &Config) -> Option<Value> {
-    let rec = read_service_record(config)?;
+    probe_record(&read_service_record(config)?).await
+}
+
+pub(crate) async fn probe_record(rec: &ServiceRecord) -> Option<Value> {
     if !process_alive(rec.pid) {
         return None;
     }
@@ -215,7 +239,10 @@ pub async fn probe_running_daemon(config: &Config) -> Option<Value> {
         return None;
     }
     let health = resp.json::<Value>().await.ok()?;
-    if health.get("pid").and_then(|v| v.as_u64()) != Some(rec.pid as u64) {
+    if health["name"] != "link"
+        || health["status"] != "ready"
+        || health.get("pid").and_then(|v| v.as_u64()) != Some(rec.pid as u64)
+    {
         return None;
     }
     Some(health)

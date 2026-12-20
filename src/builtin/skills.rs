@@ -11,7 +11,7 @@ Read Link's built-in skills with `skills({ app: "link", name: "code-mode" })` or
 
 ## Find and call tools
 
-`search({ query: "..." })` returns each tool's exact `path`, such as `tools.<slug>.<tool>`, and its TypeScript input type; `describe({ paths })` returns full descriptions and signatures. Never guess argument names. For one or a few independent calls, use `call({ calls: { path, input } })`; an array of calls runs concurrently.
+`search({ query: "..." })` returns each tool's exact `path`, such as `tools.<slug>.<tool>`, and its TypeScript input type; `describe({ paths })` returns full descriptions and signatures. Never guess argument names. For one or a few independent calls, use `call({ calls: { path, input } })`; an array of calls runs in order.
 
 Write a JavaScript program for `execute` when one call's result feeds another, or when a large result should be filtered before returning. Inside `execute`, `tools.<slug>.<tool>(input)`, `tools.search(...)`, and `tools.search.describe({ paths })` are async functions. Return only the data you need. When `call` or `execute` pauses for approval or input, show the request to the user and call `resume`; never repeat the call or rerun the program.
 

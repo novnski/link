@@ -46,8 +46,8 @@ async fn send(req: RequestBuilder) -> Result<Value, String> {
         .map_err(|_| "Invalid gateway response".into())
 }
 impl Backend {
-    pub fn remote(config: &Config, url: String) -> Result<Self, String> {
-        let client = crate::gateway::access::client(config, &url)?;
+    pub async fn remote(config: &Config, url: String) -> Result<Self, String> {
+        let client = crate::gateway::access::client(config, &url).await?;
         Ok(Self::Remote {
             base: url.trim_end_matches('/').to_string(),
             client,

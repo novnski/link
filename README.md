@@ -155,12 +155,12 @@ link status                   Server status, live RAM/RSS, app & tool counts
 Flags override environment variables:
 
 - `LINK_DATA_DIR` (default: `~/.link`)
-- `LINK_BIND` (default: `127.0.0.1`)
+- `LINK_BIND` (alias `LINK_HOST_BIND`, default: `127.0.0.1`)
 - `LINK_PORT` (default: `4312`)
 - `LINK_SERVER` (connect CLI to a remote Link server URL)
 - `LINK_SERVER_TOKEN` (bearer for an explicitly configured server)
 - `LINK_ACTIVITY=off` (disable local call history, set by the macOS login service)
-- `LINK_APPROVALS` (`model` | `automatic`, default: `model`)
+- `LINK_APPROVALS` (alias `LINK_APPROVAL_MODE`, `model` | `automatic`, default: `model`)
 - `LINK_ENCRYPTION_KEY` (64 hex chars; auto-generated in `keys.json` if omitted)
 - `LINK_MCP_MAX_TOOL_CALLS` (default: `100`)
 - `LINK_MCP_TIMEOUT_MS` (default: `300000`)
