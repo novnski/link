@@ -45,6 +45,20 @@ async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
 
     let mode = engine.config.tool_mode.as_deref().unwrap_or("codemode");
     match method {
+        "server/discover" => Some(rpc_ok(
+            id,
+            json!({"protocolVersion":SUPPORTED_PROTOCOL_VERSIONS[0],"protocolVersions":SUPPORTED_PROTOCOL_VERSIONS,"serverInfo":{"name":"Link","version":env!("CARGO_PKG_VERSION")},"capabilities":{"tools":{},"resources":{},"extensions":{"io.modelcontextprotocol/tasks":{},"io.modelcontextprotocol/ui":{}}},"ttlMs":60000}),
+        )),
+        "tasks/get" | "tasks/result" | "tasks/cancel" | "tasks/update" => Some(
+            match engine
+                .gateway
+                .tasks
+                .action(engine.scope_id(), method, &params)
+            {
+                Ok(v) => rpc_ok(id, v),
+                Err(e) => rpc_error(id, -32602, &e),
+            },
+        ),
         "initialize" => {
             let requested = params
                 .get("protocolVersion")
@@ -86,6 +100,17 @@ async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            if params["task"].is_object()
+                && mode == "codemode"
+                && matches!(tool_name, "call" | "execute")
+            {
+                return Some(
+                    match engine.gateway.tasks.start(engine, tool_name, arguments) {
+                        Ok(v) => rpc_ok(id, v),
+                        Err(e) => rpc_error(id, -32000, &e),
+                    },
+                );
+            }
             if mode != "codemode" {
                 let catalog = match super::exposure::catalog(engine).await {
                     Ok(c) => c,
@@ -144,6 +169,9 @@ async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
                     }));
                 }
             }
+            if let Ok(Value::Array(ui)) = super::extensions::resources(engine, None).await {
+                resources.extend(ui)
+            }
             Some(rpc_ok(id, json!({ "resources": resources })))
         }
         "resources/read" => {
@@ -151,6 +179,14 @@ async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
                 .get("uri")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
+            if uri.starts_with("ui://") {
+                return Some(
+                    match super::extensions::resources(engine, Some(uri)).await {
+                        Ok(v) => rpc_ok(id, v),
+                        Err(e) => rpc_error(id, -32002, &e),
+                    },
+                );
+            }
             if let Some(rest) = uri.strip_prefix("skill://")
                 && let Some((slug, name)) = rest.split_once('/')
             {
@@ -180,7 +216,7 @@ async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
     }
 }
 
-async fn dispatch_mcp_tool(engine: &LinkEngine, name: &str, args: Value) -> Value {
+pub(super) async fn dispatch_mcp_tool(engine: &LinkEngine, name: &str, args: Value) -> Value {
     let res = match name {
         "skills" => engine.mcp_skills(args).await,
         "search" => engine.mcp_search(args).await,

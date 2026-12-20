@@ -322,6 +322,137 @@ def forwarding():
         )
 
 
+def extensions():
+    import threading
+    import http.server
+
+    meta = rpc("server/discover")["result"]
+    check("56 discover", meta["protocolVersion"] == "2026-07-28" and meta["ttlMs"] > 0)
+    for name in ("Mcp-Protocol-Version", "Mcp-Method", "Mcp-Name"):
+        rpc("tools/list", extra={name: "bogus"}, status=400, raw=True)
+    check("56 reject mismatched headers", True)
+
+    def task(code):
+        return rpc(
+            "tools/call",
+            {"name": "execute", "arguments": {"code": code}, "task": {"ttl": 60000}},
+        )["result"]["task"]["taskId"]
+
+    running = task("for (;;) {}")
+    check(
+        "56 poll",
+        rpc("tasks/get", {"taskId": running})["result"]["status"] == "working",
+    )
+    check(
+        "56 cancel",
+        rpc("tasks/cancel", {"taskId": running})["result"]["status"] == "cancelled",
+    )
+    completed = task("return 7")
+    for _ in range(60):
+        if rpc("tasks/get", {"taskId": completed})["result"]["status"] == "completed":
+            break
+        time.sleep(0.02)
+    check(
+        "56 task result",
+        rpc("tasks/result", {"taskId": completed})["result"]["structuredContent"][
+            "execution"
+        ]["value"]
+        == 7,
+    )
+    html = "<main>héllo 雪 &amp; test</main>"
+
+    class UI(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            msg = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if msg["method"] == "tools/list":
+                result = {
+                    "tools": [
+                        {
+                            "name": name,
+                            "annotations": {"readOnlyHint": True},
+                            "_meta": {
+                                "ui": {
+                                    "resourceUri": "ui://cards/dashboard",
+                                    "visibility": visibility,
+                                }
+                            },
+                        }
+                        for name, visibility in [
+                            ("visible", ["app", "model"]),
+                            ("app_only", ["app"]),
+                        ]
+                    ]
+                }
+            elif msg["method"] == "resources/read":
+                result = {
+                    "contents": [
+                        {
+                            "uri": msg["params"]["uri"],
+                            "mimeType": "text/html;profile=mcp-app",
+                            "text": html,
+                        }
+                    ]
+                }
+            else:
+                result = {"protocolVersion": "2026-07-28"}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(
+                json.dumps(
+                    {"id": msg.get("id"), "jsonrpc": "2.0", "result": result}
+                ).encode()
+            )
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), UI) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        endpoint = f"http://127.0.0.1:{server.server_port}/mcp"
+        api("/v1/apps/import/mcp", {"name": "Cards", "url": endpoint})
+        api(
+            "/api/gateway/manage",
+            {
+                "action": "add",
+                "slug": "widgets",
+                "config": {"endpoint": endpoint, "transport": "http"},
+            },
+        )
+        cli("refresh", "widgets")
+        for slug in ("cards", "widgets"):
+            items = tool("search", {"namespace": slug})["items"]
+            check(
+                "56 hidden app tools " + slug,
+                len(items) == 1 and "visible" in items[0]["path"],
+            )
+        listing = rpc("tools/list", endpoint="/mcp?tool_mode=direct")["result"]["tools"]
+        check(
+            "56 visibility metadata",
+            any(
+                t["name"] == "cards__visible"
+                and t["_meta"]["ui"]["visibility"] == ["app", "model"]
+                for t in listing
+            )
+            and "app_only" not in str(listing),
+        )
+        rows = [
+            r
+            for r in rpc("resources/list")["result"]["resources"]
+            if r["uri"].startswith("ui://")
+        ]
+        check("56 namespaced UI", len(rows) == 2)
+        for item in rows:
+            content = rpc("resources/read", {"uri": item["uri"]})["result"]["contents"][
+                0
+            ]
+            check(
+                "56 lossless HTML",
+                content["text"] == html
+                and content["mimeType"] == "text/html;profile=mcp-app",
+            )
+        server.shutdown()
+
+
 def profiles():
     global owner, reader
     owner = cli("profiles", "create", "one", "--allow", "demo")["token"]
@@ -680,6 +811,7 @@ with tempfile.TemporaryDirectory(prefix="link-final-") as tmp:
         clients()
         upstream_checks()
         workspace()
+        extensions()
         changed_server.shutdown()
         changed_server.server_close()
     env["LINK_ACTIVITY"] = "off"

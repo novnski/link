@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS gateway_tools(
  kind TEXT NOT NULL, input TEXT NOT NULL, output TEXT,
  UNIQUE(address,upstream));
 CREATE INDEX IF NOT EXISTS gateway_tools_by_address ON gateway_tools(address);
+CREATE TABLE IF NOT EXISTS tool_ui(path TEXT PRIMARY KEY REFERENCES gateway_tools(path) ON DELETE CASCADE,meta TEXT NOT NULL,app_only INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS discoveries(address TEXT PRIMARY KEY REFERENCES gateway_connections(address) ON DELETE CASCADE, success TEXT,elapsed INTEGER,state TEXT);
 CREATE TABLE IF NOT EXISTS tool_review(path TEXT PRIMARY KEY, address TEXT NOT NULL REFERENCES gateway_connections(address) ON DELETE CASCADE, approved TEXT NOT NULL, current TEXT NOT NULL, approved_schema_hash TEXT NOT NULL, current_hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS gateway_aliases(
@@ -317,7 +318,7 @@ impl LinkEngine {
     }
     pub(crate) fn saved_tools(&self, app: &str, detail: bool) -> Result<Vec<DiscoveredTool>> {
         let db = self.db.lock();
-        let mut s=db.prepare("SELECT t.path,t.kind,t.description,CASE WHEN ?2 THEN t.input END, t.policy FROM effective_gateway_tools t JOIN gateway_connections c ON c.address=t.address WHERE c.app_id=?1 ORDER BY t.path").map_err(err)?;
+        let mut s=db.prepare("SELECT t.path,t.kind,t.description,CASE WHEN ?2 THEN t.input END, t.policy,(SELECT meta FROM tool_ui WHERE path=t.path) FROM effective_gateway_tools t JOIN gateway_connections c ON c.address=t.address WHERE c.app_id=?1 ORDER BY t.path").map_err(err)?;
         s.query_map(params![app, detail], |r| {
             let path: String = r.get(0)?;
             let name = path.splitn(3, '.').nth(2).unwrap_or_default().to_owned();
@@ -332,7 +333,10 @@ impl LinkEngine {
                 output_schema: None,
                 has_approval: r.get::<_, String>(4)? != "approve",
                 approval_static: None,
-                annotations: Value::Null,
+                annotations: r
+                    .get::<_, Option<String>>(5)?
+                    .and_then(|m| serde_json::from_str(&m).ok())
+                    .unwrap_or_default(),
             })
         })
         .map_err(err)?
@@ -431,6 +435,18 @@ impl LinkEngine {
                 },
                 &policies,
             )?;
+            if item["_meta"]["ui"].is_object() {
+                let data = json!({"_meta":item["_meta"]});
+                tx.execute(
+                    "INSERT INTO tool_ui VALUES(?,?,?)",
+                    params![
+                        format!("{}.{alias}", c.address),
+                        data.to_string(),
+                        crate::mcp::extensions::app_only(&data)
+                    ],
+                )
+                .map_err(err)?;
+            }
         }
         tx.execute("DELETE FROM gateway_access WHERE address=?1 AND target<>?1 AND NOT EXISTS(SELECT 1 FROM gateway_tools WHERE path=target)",[&c.address]).map_err(err)?;
         tx.commit().map_err(err)
@@ -477,7 +493,7 @@ impl LinkEngine {
                 "SELECT t.path,t.kind,t.description,
                 (SELECT group_concat(key,' ') FROM json_each(t.input,'$.properties'))
              FROM gateway_connections c JOIN gateway_tools t ON t.address=c.address
-             WHERE c.app_id=?1 ORDER BY t.path",
+             WHERE c.app_id=?1 AND NOT EXISTS(SELECT 1 FROM tool_ui u WHERE u.path=t.path AND u.app_only=1) ORDER BY t.path",
             )
             .map_err(err)?;
         let mut size = app.len() + 128;

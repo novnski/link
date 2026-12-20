@@ -64,7 +64,8 @@ pub(super) async fn catalog(engine: &LinkEngine) -> Result<Catalog, String> {
         };
         manifest.tools.sort_by(|a, b| a.name.cmp(&b.name));
         for t in manifest.tools {
-            if !engine.includes(&app, Some(&t.name)) {
+            if super::extensions::app_only(&t.annotations) || !engine.includes(&app, Some(&t.name))
+            {
                 continue;
             }
             let full = format!("{}.{}", app.slug, t.name);
@@ -107,7 +108,17 @@ pub(super) async fn catalog(engine: &LinkEngine) -> Result<Catalog, String> {
                 let mut annotations = t.annotations.as_object().cloned().unwrap_or_default();
                 annotations.insert("readOnlyHint".into(), json!(t.kind == "query"));
                 annotations.entry("destructiveHint").or_insert(json!(false));
-                defs.push(json!({"name":name,"description":t.description,"inputSchema":t.input_schema,"annotations":annotations}));
+                let mut entry = json!({"name":name,"description":t.description,"inputSchema":t.input_schema,"annotations":annotations});
+                if let Some(uri) = t.annotations["_meta"]["ui"]["resourceUri"].as_str() {
+                    entry["_meta"] = t.annotations["_meta"].clone();
+                    entry["_meta"]["ui"]["resourceUri"] =
+                        json!(super::extensions::namespace(&prefix, uri));
+                    entry["annotations"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("_meta");
+                }
+                defs.push(entry);
                 routes.entry(name).or_default().insert(String::new(), path);
             } else {
                 defs.push(json!({"name":name,"description":format!("Call an operation in tools.{prefix}. Use search to inspect names."),"inputSchema":{"type":"object","properties":{"tool":{"type":"string"},"input":{"type":"object"}},"required":["tool"]}}));

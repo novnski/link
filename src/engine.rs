@@ -236,6 +236,7 @@ struct CachedAppCatalog {
 
 #[derive(Clone)]
 pub struct LinkEngine {
+    pub(crate) cancelled: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) scope: Option<crate::profiles::Scope>,
     pub config: Config,
     pub gateway: Arc<crate::gateway::Gateway>,
@@ -254,7 +255,10 @@ impl LinkEngine {
     pub(crate) async fn checked_http(&self, url: &str) -> Result<reqwest::Client, String> {
         crate::outbound::client(url, &self.config.private_hosts).await
     }
-    async fn mcp_http(&self, cfg: &McpConnectorConfig) -> Result<reqwest::Client, String> {
+    pub(crate) async fn mcp_http(
+        &self,
+        cfg: &McpConnectorConfig,
+    ) -> Result<reqwest::Client, String> {
         match cfg {
             McpConnectorConfig::Http { url, .. } => self.checked_http(url).await,
             McpConnectorConfig::Stdio { .. } => Ok(self.http().clone()),
@@ -284,6 +288,7 @@ impl LinkEngine {
 
         let engine = Self {
             scope: None,
+            cancelled: Default::default(),
             gateway: Arc::new(crate::gateway::Gateway {
                 access: crate::gateway::access::read_token(&config)?,
                 ..Default::default()
@@ -316,6 +321,7 @@ impl LinkEngine {
 
         let engine = Self {
             scope: None,
+            cancelled: Default::default(),
             gateway: Arc::new(crate::gateway::Gateway {
                 access: crate::gateway::access::read_token(&config)?,
                 ..Default::default()
@@ -1591,7 +1597,9 @@ impl LinkEngine {
             app_ns_map.insert(app.slug.clone(), ns_entry);
 
             for tool in search_rows.iter() {
-                if !self.includes(app, Some(&tool.name)) {
+                if crate::mcp::extensions::app_only(&tool.annotations)
+                    || !self.includes(app, Some(&tool.name))
+                {
                     continue;
                 }
                 let full_path = format!("tools.{}.{}", app.slug, tool.name);
@@ -1739,7 +1747,9 @@ impl LinkEngine {
             }
             if let Ok(manifest) = self.load_app_manifest(app).await {
                 for t in manifest.tools {
-                    if !self.includes(app, Some(&t.name)) {
+                    if crate::mcp::extensions::app_only(&t.annotations)
+                        || !self.includes(app, Some(&t.name))
+                    {
                         continue;
                     }
                     let full = format!("tools.{}.{}", app.slug, t.name);
@@ -2401,6 +2411,9 @@ impl LinkEngine {
             .ok_or_else(|| format!("UnknownTool: app '{slug}' not found"))?;
 
         // Check `$accounts` forbidden in Executor spec
+        if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("Execution cancelled".into());
+        }
         self.check_profile(&app, tool_name, true).await?;
         if input.get("$accounts").is_some() {
             return Err("AccountChoiceUnsupported: calls cannot pass $accounts; link accounts to the app instead".to_string());
@@ -2565,6 +2578,9 @@ impl LinkEngine {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("UnknownTool: app '{slug}' not found"))?;
 
+        if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("Execution cancelled".into());
+        }
         self.check_profile(&app, tool_name, false).await?;
         if input.get("$accounts").is_some() {
             return Err("AccountChoiceUnsupported: calls cannot pass $accounts; link accounts to the app instead".to_string());
@@ -2852,7 +2868,7 @@ impl LinkEngine {
         Ok((secrets, Value::Object(app_map), Value::Object(user_map)))
     }
 
-    fn connector_auth_headers(
+    pub(crate) fn connector_auth_headers(
         &self,
         app_id: &str,
         endpoint: &str,
@@ -3258,6 +3274,11 @@ struct EngineCodeModeBridge {
 }
 
 impl CodeModeBridge for EngineCodeModeBridge {
+    fn cancelled(&self) -> bool {
+        self.engine
+            .cancelled
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
     fn search(&self, args: Value) -> Result<Value, String> {
         self.handle.block_on(self.engine.mcp_search(args))
     }

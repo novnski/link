@@ -19,6 +19,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default)]
 pub struct Gateway {
+    pub(crate) tasks: crate::mcp::extensions::Tasks,
     pub(crate) interactive: crate::mcp::interactive::Interactive,
     pub(crate) pages: crate::web::Pages,
     pub access: Option<String>,
@@ -315,7 +316,12 @@ impl LinkEngine {
             Err(message) => failure(&message),
         }))
     }
-    async fn saved_rpc(&self, c: &Connection, method: &str, params: Value) -> Result<Value> {
+    pub(crate) async fn saved_rpc(
+        &self,
+        c: &Connection,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
         let live = self.ensure_token(c).await?;
         let private = self.secret_for(&live)?;
         self.gateway

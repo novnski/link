@@ -175,3 +175,9 @@ Use `tools.link.accounts.createConnectLink` with the app slug, requirement, scop
 Use `link approvals decide ID accept --scope session` for a timed grant or choose `once` or `always`. Review expiry with `link approvals grants`, clear timed grants with `link approvals grants clear` or revoke all remembered choices with `clear-all`. Session length defaults to one hour and can be set with `LINK_APPROVAL_SESSION_SECONDS`. TUI shortcuts on Approvals are a, s, w and c. MCP resume never creates a remembered grant.
 
 For interactive clients, use `link mcp --elicitation-mode native` or `/mcp?elicitation_mode=native`. Advertise elicitation at initialization. HTTP clients must send the returned session ID, accept event streams and POST responses to server form requests on that session. The original call completes on the open stream.
+
+## Extended MCP requests
+
+Use `server/discover` to inspect supported versions. HTTP routing headers must agree with the JSON-RPC method and tool name. A `task` object in tools/call params starts a pollable call or execute job. Use `tasks/get`, `tasks/result` and `tasks/cancel` with the returned taskId. Jobs belong to the originating profile and expire after ten minutes. Cancellation cannot undo a write already delivered to a provider.
+
+Upstream MCP Apps resources use namespaced ui:// addresses. Link forwards their HTML to the client and excludes app-only operations from model discovery.

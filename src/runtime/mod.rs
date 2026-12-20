@@ -791,6 +791,9 @@ globalThis.__exec_error = null;
 
 /// Callback bridge for MCP `execute` code-mode programs.
 pub trait CodeModeBridge: Send + Sync + 'static {
+    fn cancelled(&self) -> bool {
+        false
+    }
     fn search(&self, args: Value) -> Result<Value, String>;
     fn describe(&self, paths: Vec<String>) -> Result<Value, String>;
     fn call_tool(&self, path: &str, input: Value) -> Result<Value, String>;
@@ -875,7 +878,11 @@ pub fn execute_code_mode(
     {
         let dl = budget_deadline.clone();
         let pf = paused_flag.clone();
+        let cancel = bridge.clone();
         rt.set_interrupt_handler(Some(Box::new(move || {
+            if cancel.cancelled() {
+                return true;
+            }
             if pf.load(std::sync::atomic::Ordering::Relaxed) {
                 return false;
             }

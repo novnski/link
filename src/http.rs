@@ -191,6 +191,17 @@ async fn mcp_post_handler(
                 .into_response();
         }
     };
+    if headers.get("mcp-protocol-version").is_some_and(|v| {
+        !crate::mcp::protocol::SUPPORTED_PROTOCOL_VERSIONS.contains(&v.to_str().unwrap_or(""))
+    }) || headers
+        .get("mcp-method")
+        .is_some_and(|v| v.to_str().ok() != payload["method"].as_str())
+        || headers
+            .get("mcp-name")
+            .is_some_and(|v| v.to_str().ok() != payload["params"]["name"].as_str())
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     if options
         .get("elicitation_mode")
         .is_some_and(|s| s == "native")

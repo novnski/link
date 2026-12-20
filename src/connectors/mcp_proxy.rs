@@ -81,7 +81,14 @@ pub async fn discover_mcp_tools(
             .cloned()
             .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
         let output_schema = t.get("outputSchema").cloned();
-        let annotations = t.get("annotations").cloned().unwrap_or_else(|| json!({}));
+        let mut annotations = t
+            .get("annotations")
+            .filter(|v| v.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        if t["_meta"]["ui"].is_object() {
+            annotations["_meta"] = t["_meta"].clone();
+        }
         let read_only =
             annotations["readOnlyHint"] == true && annotations["destructiveHint"] != true;
         out.push(DiscoveredTool {
@@ -111,6 +118,16 @@ pub async fn call_mcp_tool(
         "name": tool_name,
         "arguments": input,
     });
+    resource_rpc(http, cfg, profile, extra_headers, "tools/call", params).await
+}
+pub(crate) async fn resource_rpc(
+    http: &reqwest::Client,
+    cfg: &McpConnectorConfig,
+    profile: &std::path::Path,
+    extra_headers: &HashMap<String, String>,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
     match cfg {
         McpConnectorConfig::Http { url, headers, .. } => {
             let mut merged = headers.clone();
@@ -118,33 +135,14 @@ pub async fn call_mcp_tool(
                 merged.insert(k.clone(), v.clone());
             }
             let session_id = http_mcp_initialize(http, url, &merged).await?;
-            http_mcp_rpc(
-                http,
-                url,
-                &merged,
-                session_id.as_deref(),
-                "tools/call",
-                params,
-            )
-            .await
+            http_mcp_rpc(http, url, &merged, session_id.as_deref(), method, params).await
         }
         McpConnectorConfig::Stdio {
             command,
             args,
             env,
             process_scope,
-        } => {
-            stdio_mcp_request(
-                command,
-                args,
-                env,
-                process_scope,
-                profile,
-                "tools/call",
-                params,
-            )
-            .await
-        }
+        } => stdio_mcp_request(command, args, env, process_scope, profile, method, params).await,
     }
 }
 
