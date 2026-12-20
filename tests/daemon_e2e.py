@@ -204,11 +204,19 @@ def runtime_checks():
     import http.server
     import threading
 
+    gate = threading.Barrier(2, timeout=3)
+
     class Local(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
 
         def do_GET(self):
+            if self.path == "/parallel":
+                try:
+                    gate.wait()
+                except threading.BrokenBarrierError:
+                    self.send_error(503)
+                    return
             self.send_response(302 if self.path == "/redirect" else 200)
             if self.path == "/redirect":
                 self.send_header("Location", "/ok")
@@ -222,6 +230,7 @@ import {defineProvider,defineApp,secrets,router,query,mutation,object,string} fr
 const mock=defineProvider({name:"Demo",hosts:["127.0.0.1"],auth:{token:secrets({fields:object({word:string(),number:string()})})}});
 const atLoad=typeof globalThis.__host_sql;
 export default defineApp({user:{accounts:{demo:mock}}},{tools:router({
+parallel:query({input:object({})},async(ctx)=>(await ctx.fetch("BASE/parallel")).status),
 fetcher:query({input:object({})},async(ctx)=>(await ctx.fetch("BASE/ok")).status),
 redirect:query({input:object({})},async(ctx)=>(await ctx.fetch("BASE/redirect")).status),
 bridge:query({input:object({})},async(ctx)=>[atLoad,typeof globalThis.__host_sql,typeof globalThis.__host_cache,typeof globalThis.__host_fetch,typeof globalThis.__host_enter]),
@@ -276,6 +285,13 @@ recurse:query({input:object({})},async()=>{function f(){return f()}return f()})
         )
         resume(pause, "decline")
         check("13 no redirect", value("redirect") == 302)
+        pair = api(
+            "/v1/tools/call", {"calls": [{"path": "tools.fixture.parallel"}] * 2}
+        )
+        check(
+            "16 requests overlap at provider barrier",
+            [row["value"] for row in pair["execution"]["value"]] == [200, 200],
+        )
         check(
             "59 nested fetch",
             execute("return await tools.fixture.fetcher({})")["execution"]["value"]
@@ -337,10 +353,219 @@ def unicode_inputs():
     check("61 server alive", api("/health")["status"] == "ready")
 
 
+def lifecycle():
+    import sqlite3
+
+    source = """
+import {defineProvider,defineApp,secrets,router,query,object,string,appInterval} from "apps";
+const auth = secrets({fields:object({token:string()})});
+auth.exposure={token:"raw"};
+const provider=defineProvider({name:"Limited",hosts:["127.0.0.1"],auth:{key:auth}});
+export default defineApp({user:{accounts:{slot:provider}}},{
+ schedules:{older:appInterval(86400,async()=>1)},
+ tools:router({
+  fields:query({input:object({})},async(ctx)=>{
+   const f=ctx.user.accounts.slot.fields;
+   return [f.token,f.nested.arr[0],f.nested.arr[1].value].map(v=>v.startsWith("__link_secret_"));
+  }),
+  denied:query({input:object({})},async(ctx)=>{
+    const f=ctx.user.accounts.slot.fields;
+    return await ctx.fetch("http://localhost:1/no",{headers:{"X-Key":f.nested.arr[0]}});
+  })
+ })
+});
+"""
+    old = deploy("lifecycle", source)
+    target = "/v1/apps/lifecycle"
+    prov = api(target)["providers"][0]["providerId"]
+    data = {
+        "provider": prov,
+        "label": "Example",
+        "method": "key",
+        "fields": {
+            "token": "fixture-token",
+            "nested": {"arr": ["inner-key", {"value": "third-key"}]},
+        },
+    }
+    acc = api("/v1/accounts", data)
+    api(
+        "/v1/accounts/link",
+        {
+            "app": "lifecycle",
+            "scope": "user",
+            "requirement": "slot",
+            "account": acc["id"],
+        },
+    )
+    check(
+        "58 nested handles and raw exposure refused",
+        call("lifecycle.fields")["execution"]["value"]["value"] == [True] * 3,
+    )
+
+    def redeploy(code):
+        return api(
+            target + "/deploy", {"files": [{"path": "index.ts", "content": code}]}
+        )
+
+    def names():
+        return [r["name"] for r in api("/v1/schedules?app=lifecycle")["schedules"]]
+
+    changed = source.replace('"127.0.0.1"', '"127.0.0.1","localhost"').replace(
+        "older:", "newer:"
+    )
+    redeploy(changed)
+    check(
+        "58 account host remains authoritative",
+        "NetworkRefused" in str(call("lifecycle.denied")),
+    )
+    check(
+        "58 provider defaults preserved",
+        api("/v1/accounts", data)["hosts"] == ["127.0.0.1"],
+    )
+    check("20 previous schedule pruned", names() == ["newer"])
+    redeploy(changed.replace("Limited", "Other").replace("newer:", "third:"))
+    check(
+        "58 incompatible provider link rejected",
+        "RequirementMismatch" in str(call("lifecycle.fields")),
+    )
+    api(target + "/rollback", {"deployment": old["deployment"]})
+    details = api(target)
+    check(
+        "20 restored schedule and provider",
+        names() == ["older"]
+        and json.loads(details["app"]["requirementsJson"])[0]["providerId"] == prov
+        and call("lifecycle.fields")["execution"]["value"]["ok"],
+    )
+    redeploy(
+        source.replace('"127.0.0.1"', '"localhost"').replace(
+            "http://localhost:1", "http://127.0.0.1:1"
+        )
+    )
+    check(
+        "58 disjoint hosts fail closed",
+        "NetworkRefused" in str(call("lifecycle.denied")),
+    )
+    api(target + "/rollback", {"deployment": old["deployment"]})
+    with sqlite3.connect(profile / "link.db") as db:
+        before = db.execute(
+            "SELECT active_deployment,requirements_json FROM apps WHERE slug='lifecycle'"
+        ).fetchone()
+        db.execute(
+            "CREATE TRIGGER fail_sync BEFORE INSERT ON schedules WHEN NEW.name='newer' BEGIN SELECT RAISE(ABORT,'fixture failure'); END"
+        )
+        db.commit()
+        api(
+            target + "/deploy",
+            {"files": [{"path": "index.ts", "content": changed}]},
+            status=400,
+        )
+        after = db.execute(
+            "SELECT active_deployment,requirements_json FROM apps WHERE slug='lifecycle'"
+        ).fetchone()
+        check(
+            "20 failed activation stays atomic",
+            before == after and names() == ["older"],
+        )
+        db.execute("DROP TRIGGER fail_sync")
+
+
+def catalog_and_calls():
+    paths = ["tools.revew.ping", "tools.fixture.numeric"]
+    reply = api("/v1/tools/describe", {"paths": paths})
+    check(
+        "21 mixed exact and missing namespaces",
+        reply["missing"][0]["matches"][0] == "tools.review.ping"
+        and len(reply["items"]) == 1,
+    )
+    check(
+        "21 unknown namespace",
+        api("/v1/tools/describe", {"paths": paths[:1]})["missing"][0]["matches"][0]
+        == "tools.review.ping",
+    )
+    deploy(
+        "prompt",
+        """
+import {defineApp,router,query,object} from "apps";
+export default defineApp({}, {tools:router({
+ ask:query({input:object({})},async(ctx)=>ctx.elicit({message:"Choose",requestedSchema:{type:"object",properties:{}}}))
+})});
+""",
+    )
+    batch = [
+        {"path": "tools.review.approve", "input": {"target": "first"}},
+        {"path": "tools.review.ping"},
+        {"path": "tools.prompt.ask"},
+        {"path": "tools.review.missing"},
+        {"path": "tools.fixture.numeric"},
+    ]
+    request = api("/v1/tools/call", {"calls": batch})
+    results = request["execution"]["value"]
+    check(
+        "16 ordered mixed batch",
+        len(results) == 5
+        and results[0]["status"] == "approval-required"
+        and results[1]["value"] == 42
+        and results[2]["status"] == "input-required"
+        and not results[3]["ok"]
+        and results[4]["value"]["year"] == 2025,
+    )
+    check(
+        "16 independent pending IDs",
+        results[0]["requestId"] != results[2]["requestId"]
+        and len(request["execution"]["toolCalls"]) == 5,
+    )
+    check("16 independent approval", resume(results[0], "accept")["execution"]["ok"])
+    check("16 independent input", resume(results[2], "accept")["execution"]["ok"])
+    api("/v1/tools/call", {"calls": [batch[0], {}]}, status=400)
+    check("16 malformed batch runs nothing", not api("/v1/approvals")["pending"])
+    args = {
+        "target": "private-argument",
+        "password": "secret-marker",
+        "nested": {"refreshToken": "sensitive-marker", "id": "__link_secret_FAKE__"},
+    }
+    call("review.missing", **args)
+    execute("return await tools.review.missing(" + json.dumps(args) + ")")
+    rows = [
+        c
+        for c in api("/v1/activity")["calls"]
+        if c["appSlug"] == "review" and c["tool"] == "missing"
+    ]
+    check(
+        "10 direct and inline error summaries",
+        len(rows) >= 2
+        and all(
+            "UnknownTool" in r["errorMessage"]
+            and "target" in json.loads(r["inputJson"])
+            and "REDACTED" in r["inputJson"]
+            for r in rows[:2]
+        ),
+    )
+    check(
+        "10 no raw arguments or handles",
+        all(
+            v not in json.dumps(rows)
+            for v in (
+                "secret-marker",
+                "sensitive-marker",
+                "__link_secret_",
+                "private-argument",
+            )
+        ),
+    )
+    call("review.missing", **{f"argument{i}": "long" * 50 for i in range(1200)})
+    item = api("/v1/activity?limit=1")["calls"][0]
+    check(
+        "10 bounded valid JSON",
+        len(item["inputJson"].encode()) <= 2048 and bool(json.loads(item["inputJson"])),
+    )
+
+
 def run():
     approvals()
     runtime_checks()
     unicode_inputs()
+    lifecycle()
+    catalog_and_calls()
     stdio()
 
 
@@ -360,4 +585,9 @@ with tempfile.TemporaryDirectory(prefix="link-acceptance-") as tmp:
     }
     with service():
         run()
+    env["LINK_ACTIVITY"] = "off"
+    with service():
+        before = api("/v1/activity")["calls"]
+        call("review.missing", probe="secret")
+        check("10 disabled activity unchanged", api("/v1/activity")["calls"] == before)
     receipt.write_text(json.dumps(proof, indent=2) + "\n")

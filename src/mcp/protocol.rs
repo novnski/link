@@ -354,7 +354,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "call",
-            "description": "Call Link app tools directly by exact path from search. Pass one { path, input } as calls, or an array of independent calls to run them. If approval-required or input-required is returned, show it to the user and call resume.",
+            "description": "Call Link app tools directly by exact path from search. Pass one { path, input } as calls, or an array of independent calls. Up to four run concurrently. Results follow input order. Show each approval-required or input-required item to the user and resume it separately by requestId.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

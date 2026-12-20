@@ -9,12 +9,12 @@ use crate::connectors::{
 };
 use crate::crypto::{SecretHandleRegistry, Vault};
 use crate::db::{
-    AccountRecord, AppRecord, CommitRecord, Database, DeploymentRecord, ProviderRecord,
-    ScheduleRecord, SourceFile, ToolCallRecord,
+    AccountRecord, AppRecord, CommitRecord, Database, DeploymentRecord, ScheduleRecord, SourceFile,
+    ToolCallRecord,
 };
 use crate::ids::{
     new_account_id, new_app_id, new_approval_id, new_call_id, new_commit_hash, new_deployment_id,
-    new_elicitation_id, new_schedule_id, sha256_hex, slugify, validate_slug,
+    new_elicitation_id, sha256_hex, slugify, validate_slug,
 };
 use crate::runtime::{
     AppManifest, AppToolContext, CodeModeBridge, DiscoveredProvider, DiscoveredRouter,
@@ -131,6 +131,83 @@ fn preview(mut v: Value) -> Value {
     }
     redact(&mut v);
     v
+}
+
+/// Keep argument names and types useful for diagnosis without retaining
+/// credentials, URLs, source code or arbitrary argument values.
+fn activity_input(input: &Value) -> String {
+    let Some(fields) = input.as_object() else {
+        return json!({"input":"[REDACTED]"}).to_string();
+    };
+    let mut summary = Map::new();
+    for (name, value) in fields.iter().take(24) {
+        if name.len() > 48
+            || name.contains("__link_secret_")
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'$'))
+        {
+            summary.insert("_hiddenField".into(), json!(true));
+            continue;
+        }
+        let key = name.to_ascii_lowercase();
+        let label = if [
+            "password",
+            "token",
+            "secret",
+            "authorization",
+            "api_key",
+            "apikey",
+            "credential",
+            "cookie",
+            "key",
+            "header",
+        ]
+        .iter()
+        .any(|k| key.contains(k))
+        {
+            "[REDACTED]"
+        } else {
+            match value {
+                Value::String(s) if s.contains("__link_secret_") => "[REDACTED]",
+                Value::String(_) => "string",
+                Value::Bool(_) => "boolean",
+                Value::Number(_) => "number",
+                Value::Null => "null",
+                Value::Object(_) => "object",
+                Value::Array(_) => "array",
+            }
+        };
+        summary.insert(name.clone(), json!(label));
+    }
+    if fields.len() > 24 {
+        summary.insert("_omitted".into(), json!(fields.len() - 24));
+    }
+    Value::Object(summary).to_string()
+}
+
+// Upstream errors and JavaScript exceptions can contain arbitrary secret
+// values. Record an actionable explanation from a fixed vocabulary.
+fn activity_failure(error: &str) -> &'static str {
+    match error.split(':').next().unwrap_or_default() {
+        "UnknownTool" => "UnknownTool: check the path against the active catalog",
+        "InvalidToolInput" => "InvalidToolInput: verify field names and types with describe",
+        "AccountRequired" => "AccountRequired: link the required account",
+        "RequirementMismatch" => "RequirementMismatch: check the linked provider",
+        "AccountChoiceUnsupported" => "AccountChoiceUnsupported: use the linked account",
+        _ if error.contains("NetworkRefused") => {
+            "NetworkRefused: verify the account and provider host lists"
+        }
+        _ if error.contains("stack overflow") => "ExecutionFailure: script stack limit exceeded",
+        _ if error.contains("timed out") => "ExecutionFailure: request timed out",
+        _ if error.contains("read-only") || error.contains("readonly") => {
+            "ExecutionFailure: write attempted in a read-only context"
+        }
+        _ if error.contains("blocked") || error.contains("denied") => {
+            "AccessDenied: check the tool access policy"
+        }
+        _ => "ToolFailure: execution failed, see the original call response",
+    }
 }
 
 #[derive(Clone)]
@@ -466,48 +543,19 @@ impl LinkEngine {
             }
         };
 
-        // Persist discovered providers & schedules
-        for p in &manifest.providers {
-            let _ = self.db.upsert_provider(&ProviderRecord {
-                id: p.provider_id.clone(),
-                name: p.name.clone(),
-                methods_json: p.methods.to_string(),
-                hosts_json: serde_json::to_string(&p.hosts).unwrap_or_else(|_| "[]".to_string()),
-                created_at: now.clone(),
-            });
-        }
-        let keep_schedule_names: Vec<String> =
-            manifest.schedules.iter().map(|s| s.name.clone()).collect();
-        let _ = self.db.prune_app_schedules(&app.id, &keep_schedule_names);
-        for s in &manifest.schedules {
-            let _ = self.db.upsert_schedule(&ScheduleRecord {
-                id: new_schedule_id(),
-                app_id: app.id.clone(),
-                name: s.name.clone(),
-                kind: s.kind.clone(),
-                spec: s.spec.clone(),
-                enabled: true,
-                last_run_at: None,
-                next_run_at: Some(now.clone()),
-                last_status: None,
-                last_error: None,
-            });
-        }
-
-        let req_json =
-            serde_json::to_string(&manifest.providers).unwrap_or_else(|_| "[]".to_string());
         self.db
-            .insert_deployment(&DeploymentRecord {
-                id: dep_id.clone(),
-                app_id: app.id.clone(),
-                commit_hash: target_commit.clone(),
-                status: "active".to_string(),
-                error: None,
-                created_at: now,
-            })
-            .map_err(|e| e.to_string())?;
-        self.db
-            .update_app_state(&app.id, None, Some(&dep_id), Some(&req_json), None)
+            .activate_deployment(
+                &DeploymentRecord {
+                    id: dep_id.clone(),
+                    app_id: app.id.clone(),
+                    commit_hash: target_commit.clone(),
+                    status: "active".to_owned(),
+                    error: None,
+                    created_at: now,
+                },
+                &manifest,
+                true,
+            )
             .map_err(|e| e.to_string())?;
 
         self.catalog_cache.write().await.insert(
@@ -551,10 +599,27 @@ impl LinkEngine {
         if dep.status == "failed" {
             return Err("Cannot activate a failed deployment".to_string());
         }
+        let commit = self
+            .db
+            .get_commit(&app.id, &dep.commit_hash)
+            .map_err(|e| e.to_string())?
+            .ok_or("Missing deployment source")?;
+        let files: Vec<SourceFile> =
+            serde_json::from_str(&commit.files_json).map_err(|e| e.to_string())?;
+        let limit = self.config.js_memory_limit_bytes;
+        let manifest = tokio::task::spawn_blocking(move || evaluate_app_source(&files, limit))
+            .await
+            .map_err(|e| format!("Rollback build failed: {e}"))??;
         self.db
-            .update_app_state(&app.id, None, Some(&dep.id), None, None)
+            .activate_deployment(&dep, &manifest, false)
             .map_err(|e| e.to_string())?;
-        self.invalidate_app_cache(&app.id).await;
+        self.catalog_cache.write().await.insert(
+            app.id.clone(),
+            CachedAppCatalog {
+                manifest,
+                loaded_at: Instant::now(),
+            },
+        );
         Ok(json!({
             "id": app.id,
             "slug": app.slug,
@@ -1381,12 +1446,22 @@ impl LinkEngine {
         let mut all_paths: Vec<String> = Vec::new();
         let mut tool_index: HashMap<String, (AppRecord, DiscoveredTool)> = HashMap::new();
 
+        let slugs: HashSet<_> = paths
+            .iter()
+            .map(|path| canonicalize_tool_path(path))
+            .filter_map(|path| {
+                path.strip_prefix("tools.")?
+                    .split_once('.')
+                    .map(|(slug, _)| slug.to_owned())
+            })
+            .collect();
+        // Keep exact requests on the per-namespace fast path. A misspelled
+        // namespace needs the full set of candidate paths, even for mixed lists.
+        let unknown = slugs
+            .iter()
+            .any(|slug| !apps.iter().any(|a| a.slug == *slug));
         for app in &apps {
-            let prefix = format!("tools.{}.", app.slug);
-            if !paths
-                .iter()
-                .any(|path| canonicalize_tool_path(path).starts_with(&prefix))
-            {
+            if !unknown && !slugs.contains(&app.slug) {
                 continue;
             }
             if let Ok(manifest) = self.load_app_manifest(app).await {
@@ -1468,146 +1543,151 @@ impl LinkEngine {
         if call_list.len() > self.config.max_tool_calls {
             return Err("Tool call limit exceeded".into());
         }
-        let mut results = Vec::with_capacity(call_list.len());
-        let mut recorded_calls = Vec::new();
-
-        for call_obj in call_list {
-            let path = call_obj
-                .get("path")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| "InvalidToolInput: call item missing 'path'".to_string())?;
-            let input = call_obj.get("input").cloned().unwrap_or_else(|| json!({}));
-
-            let start = Instant::now();
-            match self
-                .invoke_tool_path(path, input.clone(), false, None)
-                .await
-            {
-                Ok(ToolExecOutcome::Completed(val)) => {
-                    let dur = start.elapsed().as_millis() as u64;
-                    let is_err = val.get("isError").and_then(|v| v.as_bool()) == Some(true);
-                    recorded_calls.push(RecordedToolCall {
-                        name: path.to_string(),
-                        outcome: if is_err { "failure" } else { "success" }.to_string(),
-                        duration_ms: Some(dur),
-                        reference: None,
-                    });
-                    results.push(json!({ "ok": true, "value": val }));
-                }
-                Ok(ToolExecOutcome::ApprovalRequired { message }) => {
-                    let (app_id, tool_name) = self.resolve_path_ids(path)?;
-                    let req_id = new_approval_id();
-                    let expires_at = (Utc::now().timestamp() + APPROVAL_TTL_SECS) * 1000;
-                    let summary = PendingSummary {
-                        request_id: req_id.clone(),
-                        status: "approval-required".to_string(),
-                        app: app_id.clone(),
-                        tool: tool_name.clone(),
-                        message: message.clone(),
-                        expires_at,
-                    };
-                    self.pending.lock().unwrap().insert(
-                        req_id.clone(),
-                        PendingRequest {
-                            summary,
-                            kind: PendingKind::DirectCall {
-                                app_id: app_id.clone(),
-                                tool_name: tool_name.clone(),
-                                input: input.clone(),
-                                is_approval: true,
-                            },
-                            busy: false,
-                        },
-                    );
-                    return Ok(json!({
-                        "status": "approval-required",
-                        "requestId": req_id,
-                        "expiresAt": expires_at,
-                        "elicitation": {
-                            "mode": "form",
-                            "message": message,
-                            "requestedSchema": { "type": "object", "properties": {} }
-                        },
-                        "invocation": {
-                            "app": app_id,
-                            "tool": tool_name,
-                            "input": preview(input),
-                            "owner": "local",
-                            "accounts": { "app": {}, "user": {} }
-                        }
-                    }));
-                }
-                Ok(ToolExecOutcome::InputRequired {
-                    message,
-                    requested_schema,
-                }) => {
-                    let (app_id, tool_name) = self.resolve_path_ids(path)?;
-                    let req_id = new_elicitation_id();
-                    let expires_at = (Utc::now().timestamp() + APPROVAL_TTL_SECS) * 1000;
-                    let summary = PendingSummary {
-                        request_id: req_id.clone(),
-                        status: "input-required".to_string(),
-                        app: app_id.clone(),
-                        tool: tool_name.clone(),
-                        message: message.clone(),
-                        expires_at,
-                    };
-                    self.pending.lock().unwrap().insert(
-                        req_id.clone(),
-                        PendingRequest {
-                            summary,
-                            kind: PendingKind::DirectCall {
-                                app_id: app_id.clone(),
-                                tool_name: tool_name.clone(),
-                                input: input.clone(),
-                                is_approval: false,
-                            },
-                            busy: false,
-                        },
-                    );
-                    return Ok(json!({
-                        "status": "input-required",
-                        "requestId": req_id,
-                        "expiresAt": expires_at,
-                        "elicitation": {
-                            "mode": "form",
-                            "message": message,
-                            "requestedSchema": requested_schema,
-                        },
-                        "tool": {
-                            "app": app_id,
-                            "tool": tool_name,
-                        }
-                    }));
-                }
-                Err(err) => {
-                    let dur = start.elapsed().as_millis() as u64;
-                    recorded_calls.push(RecordedToolCall {
-                        name: path.to_string(),
-                        outcome: "failure".to_string(),
-                        duration_ms: Some(dur),
-                        reference: None,
-                    });
-                    results.push(json!({ "ok": false, "error": err }));
-                }
+        // Validate the entire shape before allowing any item to have side effects.
+        let calls = call_list
+            .into_iter()
+            .map(|mut item| {
+                let path = item
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("InvalidToolInput: call item missing 'path'")?
+                    .to_owned();
+                let input = item
+                    .get_mut("input")
+                    .map(Value::take)
+                    .unwrap_or_else(|| json!({}));
+                Ok::<_, String>((path, input))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut output = Vec::with_capacity(calls.len());
+        if is_single {
+            let (path, input) = calls.into_iter().next().expect("single object");
+            let (result, record) = self.direct_call(path, input).await;
+            if result.get("requestId").is_some() {
+                return Ok(result);
             }
+            output.push((0, result, record));
+        } else {
+            // Keep at most four independent invocations in flight. A pause
+            // completes its own slot immediately and keeps its own resume ID.
+            let mut tasks = tokio::task::JoinSet::new();
+            let mut queue = calls.into_iter().enumerate();
+            loop {
+                while tasks.len() < 4 {
+                    let Some((index, (path, input))) = queue.next() else {
+                        break;
+                    };
+                    let engine = self.clone();
+                    tasks.spawn(async move {
+                        let (result, record) = engine.direct_call(path, input).await;
+                        (index, result, record)
+                    });
+                }
+                let Some(item) = tasks.join_next().await else {
+                    break;
+                };
+                output.push(item.map_err(|_| "Batch worker stopped")?);
+            }
+            output.sort_by_key(|(index, _, _)| *index);
         }
-
+        let (mut results, recorded_calls): (Vec<_>, Vec<_>) =
+            output.into_iter().map(|(_, v, r)| (v, r)).unzip();
         let value = if is_single {
-            results.into_iter().next().unwrap_or(Value::Null)
+            results.remove(0)
         } else {
             Value::Array(results)
         };
-
         Ok(json!({
             "status": "completed",
-            "execution": {
-                "ok": true,
-                "value": value,
-                "toolCalls": recorded_calls,
-            },
+            "execution": {"ok": true,"value": value,"toolCalls": recorded_calls},
             "unavailableApps": [],
         }))
+    }
+
+    async fn direct_call(&self, path: String, input: Value) -> (Value, RecordedToolCall) {
+        let start = Instant::now();
+        let result = match self
+            .invoke_tool_path(&path, input.clone(), false, None)
+            .await
+        {
+            Ok(ToolExecOutcome::Completed(value)) => Ok(json!({"ok":true,"value":value})),
+            Ok(ToolExecOutcome::ApprovalRequired { message }) => {
+                self.pause_direct(&path, input, message, None)
+            }
+            Ok(ToolExecOutcome::InputRequired {
+                message,
+                requested_schema,
+            }) => self.pause_direct(&path, input, message, Some(requested_schema)),
+            Err(error) => Err(error),
+        }
+        .unwrap_or_else(|error| json!({"ok":false,"error":error}));
+        let reference = result
+            .get("requestId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let outcome = if reference.is_some() {
+            "awaiting-approval"
+        } else if result["ok"] == false || result["value"]["isError"] == true {
+            "failure"
+        } else {
+            "success"
+        };
+        let record = RecordedToolCall {
+            name: path,
+            outcome: outcome.to_owned(),
+            duration_ms: Some(start.elapsed().as_millis() as u64),
+            reference,
+        };
+        (result, record)
+    }
+
+    fn pause_direct(
+        &self,
+        path: &str,
+        input: Value,
+        message: String,
+        schema: Option<Value>,
+    ) -> Result<Value, String> {
+        let (app_id, tool_name) = self.resolve_path_ids(path)?;
+        let is_approval = schema.is_none();
+        let (req_id, status) = if is_approval {
+            (new_approval_id(), "approval-required")
+        } else {
+            (new_elicitation_id(), "input-required")
+        };
+        let expires_at = (Utc::now().timestamp() + APPROVAL_TTL_SECS) * 1000;
+        let summary = PendingSummary {
+            request_id: req_id.clone(),
+            status: status.into(),
+            app: app_id.clone(),
+            tool: tool_name.clone(),
+            message: message.clone(),
+            expires_at,
+        };
+        let mut reply = json!({
+            "status":status,"requestId":req_id,"expiresAt":expires_at,
+            "elicitation":{"mode":"form","message":message,"requestedSchema":schema.unwrap_or_else(||json!({"type":"object","properties":{}}))}
+        });
+        if is_approval {
+            reply["invocation"] = json!({"app":app_id,"tool":tool_name,"input":preview(input.clone()),"owner":"local","accounts":{"app":{},"user":{}}});
+        } else {
+            reply["tool"] = json!({"app":app_id,"tool":tool_name});
+        }
+        self.pending.lock().unwrap().insert(
+            req_id,
+            PendingRequest {
+                summary,
+                kind: PendingKind::DirectCall {
+                    app_id,
+                    tool_name,
+                    input,
+                    is_approval,
+                },
+                busy: false,
+            },
+        );
+        Ok(reply)
     }
 
     // ==================== MCP TOOL 5: EXECUTE (CODE MODE) ====================
@@ -2049,26 +2129,7 @@ impl LinkEngine {
             other => Err(format!("Unsupported app kind '{other}'")),
         };
 
-        let duration_ms = start.elapsed().as_millis() as i64;
-        let (outcome_str, err_msg) = match &outcome {
-            Ok(ToolExecOutcome::Completed(_)) => ("success", None),
-            Ok(ToolExecOutcome::ApprovalRequired { .. })
-            | Ok(ToolExecOutcome::InputRequired { .. }) => ("awaiting-approval", None),
-            Err(e) => ("failure", Some(e.clone())),
-        };
-        let _ = self.db.record_tool_call(&ToolCallRecord {
-            id: new_call_id(),
-            app_id: app.id.clone(),
-            app_slug: app.slug.clone(),
-            tool: tool_name.to_string(),
-            input_json: String::new(),
-            outcome: outcome_str.to_string(),
-            duration_ms,
-            error_message: err_msg,
-            created_at: Utc::now().to_rfc3339(),
-        });
-        self.db.shrink_memory();
-
+        self.record_activity(&app, tool_name, &input, &outcome, start);
         outcome
     }
 
@@ -2116,27 +2177,43 @@ impl LinkEngine {
             )
             .await;
 
-        let duration_ms = start.elapsed().as_millis() as i64;
-        let (outcome_str, err_msg) = match &outcome {
+        self.record_activity(&app, tool_name, &input, &outcome, start);
+        outcome
+    }
+
+    fn record_activity(
+        &self,
+        app: &AppRecord,
+        tool: &str,
+        input: &Value,
+        outcome: &Result<ToolExecOutcome, String>,
+        start: Instant,
+    ) {
+        if std::env::var("LINK_ACTIVITY").as_deref() == Ok("off") {
+            return;
+        }
+        let (status, error) = match outcome {
+            Ok(ToolExecOutcome::Completed(v)) if v["isError"] == true => {
+                ("failure", Some("Upstream tool reported an error"))
+            }
             Ok(ToolExecOutcome::Completed(_)) => ("success", None),
-            Ok(ToolExecOutcome::ApprovalRequired { .. })
-            | Ok(ToolExecOutcome::InputRequired { .. }) => ("awaiting-approval", None),
-            Err(e) => ("failure", Some(e.clone())),
+            Ok(
+                ToolExecOutcome::ApprovalRequired { .. } | ToolExecOutcome::InputRequired { .. },
+            ) => ("awaiting-approval", None),
+            Err(e) => ("failure", Some(activity_failure(e))),
         };
         let _ = self.db.record_tool_call(&ToolCallRecord {
             id: new_call_id(),
             app_id: app.id.clone(),
             app_slug: app.slug.clone(),
-            tool: tool_name.to_string(),
-            input_json: String::new(),
-            outcome: outcome_str.to_string(),
-            duration_ms,
-            error_message: err_msg,
+            tool: tool.to_string(),
+            input_json: activity_input(input),
+            outcome: status.into(),
+            duration_ms: start.elapsed().as_millis() as i64,
+            error_message: error.map(str::to_owned),
             created_at: Utc::now().to_rfc3339(),
         });
         self.db.shrink_memory();
-
-        outcome
     }
 
     async fn invoke_script_tool(
@@ -2287,48 +2364,46 @@ impl LinkEngine {
                 else {
                     continue;
                 };
+                if acc.provider_id != prov.provider_id {
+                    return Err(
+                        "RequirementMismatch: relink the account for this deployment".into(),
+                    );
+                }
                 let pt = self
                     .vault
                     .decrypt(&acc.id, &acc.encrypted_credentials)
                     .map_err(|e| format!("Failed to decrypt account '{}': {e}", acc.id))?;
-                let raw_fields: Value = serde_json::from_slice(&pt).unwrap_or_else(|_| json!({}));
-
-                // Wrap secret fields in opaque handles when provider declares `hosts`
-                let effective_hosts: Vec<String> = if !prov.hosts.is_empty() {
-                    prov.hosts.clone()
-                } else {
-                    serde_json::from_str(&acc.hosts_json).unwrap_or_default()
-                };
-
-                let exposed_fields = if effective_hosts.is_empty() {
-                    raw_fields
-                } else {
-                    // Check exposure map (plain/raw fields skip handle wrapping)
-                    let exposure = prov
-                        .methods
-                        .get(&acc.method)
-                        .and_then(|m| m.get("exposure"))
-                        .and_then(|e| e.as_object());
-                    let mut out_fields = Map::new();
-                    if let Some(obj) = raw_fields.as_object() {
-                        for (k, v) in obj {
-                            let exp_kind = exposure.and_then(|e| e.get(k)).and_then(|x| x.as_str());
-                            if matches!(exp_kind, Some("plain") | Some("raw")) {
-                                out_fields.insert(k.clone(), v.clone());
-                            } else if let Some(s) = v.as_str() {
-                                let handle = secrets.register(
-                                    s.to_string(),
-                                    prov.name.clone(),
-                                    effective_hosts.clone(),
-                                );
-                                out_fields.insert(k.clone(), Value::String(handle));
-                            } else {
-                                out_fields.insert(k.clone(), v.clone());
-                            }
+                let mut exposed_fields: Value =
+                    serde_json::from_slice(&pt).map_err(|_| "Invalid credential record")?;
+                let hosts: Vec<String> =
+                    serde_json::from_str(&acc.hosts_json).map_err(|_| "Invalid account hosts")?;
+                // Only account owners can authorize raw exposure. No such consent
+                // is stored today, so even nested fields always become handles.
+                fn wrap(
+                    v: &mut Value,
+                    secrets: &mut SecretHandleRegistry,
+                    prov: &DiscoveredProvider,
+                    hosts: &[String],
+                ) {
+                    match v {
+                        Value::String(value) => {
+                            *value = secrets.register_scoped(
+                                std::mem::take(value),
+                                prov.name.clone(),
+                                hosts.to_vec(),
+                                prov.hosts.clone(),
+                            )
                         }
+                        Value::Array(items) => items
+                            .iter_mut()
+                            .for_each(|item| wrap(item, secrets, prov, hosts)),
+                        Value::Object(items) => items
+                            .values_mut()
+                            .for_each(|item| wrap(item, secrets, prov, hosts)),
+                        _ => {}
                     }
-                    Value::Object(out_fields)
-                };
+                }
+                wrap(&mut exposed_fields, &mut secrets, prov, &hosts);
 
                 built_accounts.push(json!({
                     "id": acc.id,

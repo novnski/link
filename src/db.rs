@@ -335,7 +335,10 @@ impl Database {
     }
 
     pub fn insert_deployment(&self, dep: &DeploymentRecord) -> DbResult<()> {
-        let conn = self.lock();
+        Self::insert_deployment_on(&self.lock(), dep)
+    }
+
+    fn insert_deployment_on(conn: &Connection, dep: &DeploymentRecord) -> DbResult<()> {
         conn.execute(
             "INSERT INTO app_deployments (id, app_id, commit_hash, status, error, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -439,8 +442,76 @@ impl Database {
         Ok(out)
     }
 
+    /// Publish the manifest and its active deployment as one SQLite change.
+    /// Provider defaults belong to the profile and cannot be redefined by a later app.
+    pub(crate) fn activate_deployment(
+        &self,
+        dep: &DeploymentRecord,
+        manifest: &crate::runtime::AppManifest,
+        create: bool,
+    ) -> DbResult<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        if create {
+            Self::insert_deployment_on(&tx, dep)?;
+        }
+        let now = Utc::now().to_rfc3339();
+        for provider in &manifest.providers {
+            Self::register_provider(
+                &tx,
+                &ProviderRecord {
+                    id: provider.provider_id.clone(),
+                    name: provider.name.clone(),
+                    methods_json: provider.methods.to_string(),
+                    hosts_json: serde_json::to_string(&provider.hosts)?,
+                    created_at: now.clone(),
+                },
+            )?;
+        }
+        let names = manifest
+            .schedules
+            .iter()
+            .map(|s| s.name.clone())
+            .collect::<Vec<_>>();
+        Self::prune_schedules_on(&tx, &dep.app_id, &names)?;
+        for s in &manifest.schedules {
+            Self::write_schedule(
+                &tx,
+                &ScheduleRecord {
+                    id: crate::ids::new_schedule_id(),
+                    app_id: dep.app_id.clone(),
+                    name: s.name.clone(),
+                    kind: s.kind.clone(),
+                    spec: s.spec.clone(),
+                    enabled: true,
+                    last_run_at: None,
+                    next_run_at: Some(now.clone()),
+                    last_status: None,
+                    last_error: None,
+                },
+            )?;
+        }
+        let updated = tx.execute(
+            "UPDATE apps SET active_deployment=?1, requirements_json=?2, updated_at=?3 WHERE id=?4",
+            params![
+                dep.id,
+                serde_json::to_string(&manifest.providers)?,
+                now,
+                dep.app_id
+            ],
+        )?;
+        if updated != 1 {
+            return Err(DbError::NotFound(dep.app_id.clone()));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn prune_app_schedules(&self, app_id: &str, keep_names: &[String]) -> DbResult<()> {
-        let conn = self.lock();
+        Self::prune_schedules_on(&self.lock(), app_id, keep_names)
+    }
+
+    fn prune_schedules_on(conn: &Connection, app_id: &str, keep_names: &[String]) -> DbResult<()> {
         if keep_names.is_empty() {
             conn.execute("DELETE FROM schedules WHERE app_id = ?1", params![app_id])?;
             return Ok(());
@@ -448,14 +519,14 @@ impl Database {
         let existing: Vec<String> = {
             let mut stmt = conn.prepare("SELECT name FROM schedules WHERE app_id = ?1")?;
             let rows = stmt.query_map(params![app_id], |r| r.get::<_, String>(0))?;
-            rows.filter_map(Result::ok).collect()
+            rows.collect::<Result<_, _>>()?
         };
         for name in existing {
             if !keep_names.iter().any(|k| k == &name) {
-                let _ = conn.execute(
+                conn.execute(
                     "DELETE FROM schedules WHERE app_id = ?1 AND name = ?2",
                     params![app_id, name],
-                );
+                )?;
             }
         }
         Ok(())
@@ -464,11 +535,14 @@ impl Database {
     // --- Providers & Accounts ---
 
     pub fn upsert_provider(&self, p: &ProviderRecord) -> DbResult<()> {
-        let conn = self.lock();
+        Self::register_provider(&self.lock(), p)
+    }
+
+    fn register_provider(conn: &Connection, p: &ProviderRecord) -> DbResult<()> {
         conn.execute(
             "INSERT INTO providers (id, name, methods_json, hosts_json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET name = excluded.name, methods_json = excluded.methods_json, hosts_json = excluded.hosts_json",
+             ON CONFLICT(id) DO NOTHING",
             params![p.id, p.name, p.methods_json, p.hosts_json, p.created_at],
         )?;
         Ok(())
@@ -708,10 +782,10 @@ impl Database {
                 rec.app_id,
                 rec.app_slug,
                 rec.tool,
-                "{}",
+                rec.input_json,
                 rec.outcome,
                 rec.duration_ms,
-                Option::<String>::None,
+                rec.error_message,
                 rec.created_at,
             ],
         )?;
@@ -752,11 +826,15 @@ impl Database {
     // --- Schedules ---
 
     pub fn upsert_schedule(&self, s: &ScheduleRecord) -> DbResult<()> {
-        let conn = self.lock();
+        Self::write_schedule(&self.lock(), s)
+    }
+
+    fn write_schedule(conn: &Connection, s: &ScheduleRecord) -> DbResult<()> {
         conn.execute(
             "INSERT INTO schedules (id, app_id, name, kind, spec, enabled, last_run_at, next_run_at, last_status, last_error)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-             ON CONFLICT(app_id, name) DO UPDATE SET kind = excluded.kind, spec = excluded.spec, next_run_at = COALESCE(schedules.next_run_at, excluded.next_run_at)",
+             ON CONFLICT(app_id, name) DO UPDATE SET kind = excluded.kind, spec = excluded.spec, next_run_at = CASE WHEN schedules.kind != excluded.kind OR schedules.spec != excluded.spec
+                 THEN excluded.next_run_at ELSE COALESCE(schedules.next_run_at, excluded.next_run_at) END",
             params![
                 s.id,
                 s.app_id,

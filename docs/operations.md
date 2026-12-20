@@ -63,6 +63,6 @@ Discover `coreTools.connections.authStatus`, `coreTools.connections.refreshToken
 
 ## Privacy and scope
 
-The gateway has no product analytics or account sign-up. `LINK_ACTIVITY=off` disables local call history. When enabled, local history keeps bounded metadata. The gateway still stores the configuration, keys, app data and renewal records needed for operation. Downstream programs have their own privacy and network behavior.
+The gateway has no product analytics or account sign-up. `LINK_ACTIVITY=off` disables local call history. When enabled, local history retains up to 5,000 calls. Each entry includes timing, outcome, up to 24 argument names and types, and a standardized failure summary. Argument values, raw exception messages and result bodies are omitted. The gateway still stores the configuration, keys, app data and renewal records needed for operation. Downstream programs have their own privacy and network behavior.
 
 Use only trusted local apps and connectors. The saved-connection vault and controls apply to saved profiles. Native app-import paths have separate limitations tracked in [the issue list](https://github.com/novnski/link/issues). Keep sensitive configuration out of app source, CLI arguments, logs and screenshots.

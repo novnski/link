@@ -118,7 +118,7 @@ Link exposes 6 core MCP tools over Streamable HTTP (`/mcp`) and stdio (`link mcp
 - `skills` — list/read built-in (`link`, `code-mode`, `app-authoring`) and app-shipped skills
 - `search` — ranked search across tool paths, descriptions, inputs, and account labels with namespace filter & pagination
 - `describe` — full descriptions, TypeScript signatures, and fuzzy suggestions for missing paths
-- `call` — direct single or batch tool calls with schema validation, defaults, and approval/elicitation pauses
+- `call` — direct calls with schema validation and defaults. Batches run up to four independent calls concurrently and return results in input order. Resume each paused item separately with its own `requestId`.
 - `execute` — sandboxed QuickJS code mode (`tools.<slug>.<tool>`, `tools.search`, `tools.search.describe`, `console.log`, native MCP media/resource block extraction, mid-program pause/resume)
 - `resume` — continue paused `apr_...` / `elc_...` executions with `accept`, `decline`, or `cancel`
 

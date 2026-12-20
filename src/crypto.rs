@@ -132,6 +132,7 @@ pub struct SecretHandleEntry {
     pub real_value: String,
     pub provider_name: String,
     pub allowed_hosts: Vec<String>,
+    provider_hosts: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -150,6 +151,16 @@ impl SecretHandleRegistry {
         provider_name: String,
         allowed_hosts: Vec<String>,
     ) -> String {
+        self.register_scoped(real_value, provider_name, allowed_hosts, Vec::new())
+    }
+
+    pub(crate) fn register_scoped(
+        &mut self,
+        real_value: String,
+        provider_name: String,
+        allowed_hosts: Vec<String>,
+        provider_hosts: Vec<String>,
+    ) -> String {
         let mut buf = [0u8; 16];
         rand::rng().fill_bytes(&mut buf);
         let handle = format!("__link_secret_{}__", hex::encode(buf));
@@ -160,6 +171,7 @@ impl SecretHandleRegistry {
                 real_value,
                 provider_name,
                 allowed_hosts,
+                provider_hosts,
             },
         );
         handle
@@ -191,12 +203,13 @@ impl SecretHandleRegistry {
                         entry.provider_name
                     ));
                 }
-                if !entry.allowed_hosts.is_empty()
-                    && !host_matches_any(target_host, &entry.allowed_hosts)
+                if !host_matches_any(target_host, &entry.allowed_hosts)
+                    || (!entry.provider_hosts.is_empty()
+                        && !host_matches_any(target_host, &entry.provider_hosts))
                 {
                     return Err(format!(
-                        "NetworkRefused: host '{}' is not in allowed hosts {:?} for provider '{}'",
-                        target_host, entry.allowed_hosts, entry.provider_name
+                        "NetworkRefused: host '{}' is not in allowed hosts for both the account and provider '{}'",
+                        target_host, entry.provider_name
                     ));
                 }
                 out = out.replace(handle.as_str(), &entry.real_value);
