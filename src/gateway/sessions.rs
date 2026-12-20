@@ -1,0 +1,420 @@
+//! Reuse handshakes, never responses. A connection owns one serialized wire.
+//! Cancellation drops an in-flight wire rather than replaying a dispatched call.
+use super::*;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use std::{
+    collections::HashMap,
+    process::Stdio,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    sync::Mutex as AsyncMutex,
+};
+
+const LIMIT: usize = 16 * 1024 * 1024;
+const PROTOCOL: &str = "2025-11-25";
+#[derive(Default)]
+pub struct Pool {
+    slots: Mutex<HashMap<String, Arc<AsyncMutex<Slot>>>>,
+}
+#[derive(Default)]
+struct Slot {
+    idle: Option<Wire>,
+    stamp: Option<Instant>,
+    generation: i64,
+}
+enum Channel {
+    Stdio {
+        child: Box<Child>,
+        input: ChildStdin,
+        lines: Lines<BufReader<ChildStdout>>,
+    },
+    Http {
+        url: String,
+        headers: HeaderMap,
+    },
+}
+struct Wire {
+    channel: Channel,
+    id: u64,
+}
+fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
+    v[key].as_str().ok_or_else(|| "invalid_connection".into())
+}
+pub(crate) fn child_env(cmd: &mut Command) {
+    cmd.env_clear();
+    for k in [
+        "PATH",
+        "HOME",
+        "USER",
+        "LANG",
+        "LOGNAME",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "SystemRoot",
+        "SYSTEMROOT",
+        "SHELL",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "SSL_CERT_FILE",
+        "NODE_EXTRA_CA_CERTS",
+    ] {
+        if let Some(v) = std::env::var_os(k) {
+            cmd.env(k, v);
+        }
+    }
+    cmd.env("DO_NOT_TRACK", "1")
+        .env("DISABLE_TELEMETRY", "1")
+        .env("BUN_TELEMETRY_DISABLE", "1")
+        .env("OTEL_SDK_DISABLED", "true")
+        .kill_on_drop(true);
+}
+fn string_map(v: &Value) -> Result<BTreeMap<String, String>> {
+    if v.is_null() {
+        return Ok(BTreeMap::new());
+    }
+    serde_json::from_value(v.clone()).map_err(|_| "invalid_configuration".into())
+}
+fn safe_header(h: &mut HeaderMap, k: &str, v: &str) -> Result<()> {
+    let key = HeaderName::from_bytes(k.as_bytes()).map_err(|_| "invalid_header")?;
+    if matches!(
+        key.as_str(),
+        "host" | "content-length" | "transfer-encoding" | "connection" | "proxy-authorization"
+    ) {
+        return Err("reserved_header".into());
+    }
+    let mut value = HeaderValue::from_str(v).map_err(|_| "invalid_header")?;
+    value.set_sensitive(true);
+    h.insert(key, value);
+    Ok(())
+}
+fn channel(c: &Connection, secret: &PrivateConnection) -> Result<Channel> {
+    let cfg = &secret.config;
+    let method = cfg["authenticationTemplate"]
+        .as_array()
+        .and_then(|a| a.iter().find(|m| m["slug"] == c.template))
+        .ok_or("unknown_authentication_method")?;
+    let secret_value = |k: &str| {
+        secret
+            .values
+            .get(k)
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| "credential_missing".to_string())
+    };
+    match c.transport.as_str() {
+        "stdio" => {
+            let exe = field(cfg, "command")?;
+            let args = cfg["args"]
+                .as_array()
+                .ok_or("invalid_arguments")?
+                .iter()
+                .map(|x| x.as_str().ok_or("invalid_argument"))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let mut cmd = Command::new(exe);
+            child_env(&mut cmd);
+            cmd.args(args).envs(string_map(&cfg["env"])?);
+            if let Some(cwd) = cfg["cwd"].as_str() {
+                cmd.current_dir(cwd);
+            }
+            match field(method, "kind")? {
+                "none" => {}
+                "stdio_env" => {
+                    for name in method["vars"].as_array().ok_or("invalid_variables")? {
+                        let key = name.as_str().ok_or("invalid_variable")?;
+                        cmd.env(key, secret_value(key)?);
+                    }
+                }
+                _ => return Err("unsupported_authentication".into()),
+            }
+            let mut child = cmd
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|_| "connection_rejected")?;
+            let input = child.stdin.take().ok_or("missing_stdin")?;
+            let lines = BufReader::new(child.stdout.take().ok_or("missing_stdout")?).lines();
+            Ok(Channel::Stdio {
+                child: Box::new(child),
+                input,
+                lines,
+            })
+        }
+        "remote" | "http" => {
+            let mut url =
+                url::Url::parse(field(cfg, "endpoint")?).map_err(|_| "invalid_endpoint")?;
+            if !crate::gateway::access::safe_endpoint(&url) {
+                return Err("invalid_endpoint".into());
+            }
+            let mut headers = HeaderMap::new();
+            for (k, v) in string_map(&cfg["headers"])? {
+                safe_header(&mut headers, &k, &v)?;
+            }
+            for (k, v) in string_map(&cfg["queryParams"])? {
+                url.query_pairs_mut().append_pair(&k, &v);
+            }
+            match field(method, "kind")? {
+                "none" => {}
+                "oauth2" => safe_header(
+                    &mut headers,
+                    "authorization",
+                    &format!("Bearer {}", secret_value("token")?),
+                )?,
+                "apikey" => {
+                    for p in method["placements"]
+                        .as_array()
+                        .ok_or("invalid_placements")?
+                    {
+                        let value = format!(
+                            "{}{}",
+                            p["prefix"].as_str().unwrap_or_default(),
+                            secret_value(p["variable"].as_str().unwrap_or("token"))?
+                        );
+                        let key = field(p, "name")?;
+                        match field(p, "carrier")? {
+                            "header" => safe_header(&mut headers, key, &value)?,
+                            "query" => {
+                                url.query_pairs_mut().append_pair(key, &value);
+                            }
+                            _ => return Err("invalid_placement".into()),
+                        }
+                    }
+                }
+                _ => return Err("unsupported_authentication".into()),
+            }
+            Ok(Channel::Http {
+                url: url.into(),
+                headers,
+            })
+        }
+        _ => Err("unsupported_transport".into()),
+    }
+}
+
+async fn response(mut resp: reqwest::Response, id: u64) -> Result<Value> {
+    if resp.status().as_u16() == 401 {
+        return Err("oauth_reauth_required".into());
+    }
+    if !resp.status().is_success() {
+        return Err(format!("upstream_http_{}", resp.status().as_u16()));
+    }
+    let mut bytes = Vec::new();
+    let mut scanned = 0;
+    let mut frame = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| "response_interrupted")? {
+        if bytes.len() + chunk.len() > LIMIT {
+            return Err("response_too_large".into());
+        }
+        bytes.extend_from_slice(&chunk);
+        if bytes.iter().copied().find(|x| !x.is_ascii_whitespace()) == Some(b'{') {
+            continue;
+        }
+        while let Some(end) = bytes[scanned..].iter().position(|b| *b == b'\n') {
+            let line = &bytes[scanned..scanned + end];
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            scanned += end + 1;
+            if let Some(data) = line.strip_prefix(b"data:") {
+                frame.extend_from_slice(data);
+                frame.push(b'\n');
+            } else if line.is_empty() && !frame.is_empty() {
+                if let Ok(packet) = serde_json::from_slice::<Value>(&frame)
+                    && packet["id"] == id
+                {
+                    return Ok(packet);
+                }
+                frame.clear();
+            }
+        }
+    }
+    let packet: Value = serde_json::from_slice(if frame.is_empty() { &bytes } else { &frame })
+        .map_err(|_| "invalid_upstream_response")?;
+    if packet["id"] != id {
+        return Err("unexpected_response_id".into());
+    }
+    Ok(packet)
+}
+
+impl Wire {
+    async fn open(engine: &LinkEngine, c: &Connection, secret: &PrivateConnection) -> Result<Self> {
+        let mut wire = Self {
+            channel: channel(c, secret)?,
+            id: 0,
+        };
+        let init=wire.rpc(engine,"initialize",json!({"protocolVersion":PROTOCOL,"capabilities":{},"clientInfo":{"name":"link","version":env!("CARGO_PKG_VERSION")}})).await?;
+        if let Channel::Http { headers, .. } = &mut wire.channel {
+            safe_header(
+                headers,
+                "mcp-protocol-version",
+                init["protocolVersion"].as_str().unwrap_or(PROTOCOL),
+            )?;
+        }
+        wire.rpc(engine, "notifications/initialized", json!({}))
+            .await?;
+        Ok(wire)
+    }
+    async fn rpc(&mut self, engine: &LinkEngine, method: &str, params: Value) -> Result<Value> {
+        let notify = method.starts_with("notifications/");
+        let mut packet = json!({"jsonrpc":"2.0","method":method,"params":params});
+        if !notify {
+            self.id += 1;
+            packet["id"] = json!(self.id);
+        }
+        let id = self.id;
+        let reply = match &mut self.channel {
+            Channel::Http { url, headers } => {
+                let resp = engine
+                    .http()
+                    .post(url.as_str())
+                    .headers(headers.clone())
+                    .header("Accept", "application/json, text/event-stream")
+                    .json(&packet)
+                    .send()
+                    .await
+                    .map_err(|_| "upstream_unreachable")?;
+                if let Some(s) = resp.headers().get("mcp-session-id") {
+                    headers.insert("mcp-session-id", s.clone());
+                }
+                if notify {
+                    return if resp.status().is_success() {
+                        Ok(Value::Null)
+                    } else {
+                        Err("initialization_refused".into())
+                    };
+                }
+                response(resp, id).await?
+            }
+            Channel::Stdio {
+                child,
+                input,
+                lines,
+            } => {
+                if child.try_wait().map_err(|_| "process_failed")?.is_some() {
+                    return Err("upstream_closed".into());
+                }
+                let mut bytes = serde_json::to_vec(&packet).map_err(err)?;
+                bytes.push(b'\n');
+                input
+                    .write_all(&bytes)
+                    .await
+                    .map_err(|_| "process_closed")?;
+                input.flush().await.map_err(|_| "process_closed")?;
+                if notify {
+                    return Ok(Value::Null);
+                }
+                loop {
+                    let line = lines
+                        .next_line()
+                        .await
+                        .map_err(|_| "invalid_upstream_response")?
+                        .ok_or("upstream_closed")?;
+                    if line.len() > LIMIT {
+                        return Err("response_too_large".into());
+                    }
+                    if let Ok(msg) = serde_json::from_str::<Value>(&line)
+                        && msg["id"] == id
+                    {
+                        break msg;
+                    }
+                }
+            }
+        };
+        if !reply["error"].is_null() {
+            return Err("upstream_rpc_error".into());
+        }
+        reply
+            .get("result")
+            .cloned()
+            .ok_or_else(|| "invalid_upstream_response".into())
+    }
+}
+impl Pool {
+    pub fn invalidate(&self, address: &str) {
+        self.slots.lock().unwrap().remove(address);
+    }
+    pub async fn request(
+        &self,
+        engine: &LinkEngine,
+        c: &Connection,
+        secret: Arc<PrivateConnection>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
+        let entry = self
+            .slots
+            .lock()
+            .unwrap()
+            .entry(c.address.clone())
+            .or_default()
+            .clone();
+        let mut slot = entry.lock().await;
+        let mut channel = slot.idle.take().filter(|_| slot.generation == c.generation);
+        if let Some(Wire {
+            channel: Channel::Stdio { child, .. },
+            ..
+        }) = &mut channel
+            && child.try_wait().ok().flatten().is_some()
+        {
+            channel = None;
+        }
+        let mut wire = match channel {
+            Some(w) => w,
+            None => tokio::time::timeout(Duration::from_secs(25), Wire::open(engine, c, &secret))
+                .await
+                .map_err(|_| "initialize_timeout")??,
+        };
+        let result = tokio::time::timeout(
+            Duration::from_millis(engine.config.timeout_ms),
+            wire.rpc(engine, method, params),
+        )
+        .await
+        .map_err(|_| "upstream_timeout_check_delivery")??;
+        if secret.config["spawnPerCall"] != true {
+            let stamp = Instant::now();
+            let ttl = if c.transport == "stdio" { 10 } else { 20 };
+            slot.generation = c.generation;
+            slot.stamp = Some(stamp);
+            slot.idle = Some(wire);
+            let weak = Arc::downgrade(&entry);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(ttl)).await;
+                if let Some(current) = weak.upgrade() {
+                    let mut s = current.lock().await;
+                    if s.stamp == Some(stamp) {
+                        s.idle.take();
+                    }
+                }
+            });
+            let slots = self.slots.lock().unwrap();
+            let local = c.transport == "stdio";
+            let mut idle = slots
+                .values()
+                .filter_map(|v| {
+                    let g = v.try_lock().ok()?;
+                    if let Some(w) = &g.idle
+                        && matches!(w.channel, Channel::Stdio { .. }) == local
+                    {
+                        Some((g.stamp, v))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+            idle.sort_by_key(|x| x.0);
+            for (_, v) in idle.iter().rev().skip(if local { 0 } else { 2 }) {
+                if let Ok(mut g) = v.try_lock() {
+                    g.idle.take();
+                }
+            }
+        }
+        Ok(result)
+    }
+}

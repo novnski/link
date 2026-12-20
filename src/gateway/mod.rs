@@ -1,0 +1,283 @@
+//! The gateway owns saved MCP sessions. Clients see public metadata only.
+pub mod access;
+pub mod auth;
+pub mod migrate;
+pub mod routes;
+pub mod sessions;
+pub(crate) mod store;
+
+use crate::{
+    engine::LinkEngine,
+    runtime::{DiscoveredTool, ToolExecOutcome},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, sync::Arc};
+
+#[derive(Default)]
+pub struct Gateway {
+    pub access: Option<String>,
+    pub sessions: sessions::Pool,
+    pub auth: auth::Auth,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Helper {
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub verified_only: bool,
+    #[serde(default)]
+    pub terminal: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Grant {
+    pub issuer: String,
+    pub authorize: String,
+    pub token: String,
+    pub client: String,
+    pub redirect: String,
+    pub resource: Option<String>,
+    pub scope: Option<String>,
+    pub refresh: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PrivateConnection {
+    pub config: Value,
+    pub values: BTreeMap<String, String>,
+    pub grant: Option<Grant>,
+    pub helper: Option<Helper>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Connection {
+    pub address: String,
+    pub integration: String,
+    pub name: String,
+    pub owner: String,
+    pub label: String,
+    pub transport: String,
+    pub template: String,
+    pub provider: String,
+    pub method: Option<String>,
+    pub expires_at: Option<i64>,
+    pub renewable: bool,
+    pub reauth: bool,
+    pub receipt: Value,
+    pub generation: i64,
+}
+pub type Result<T> = std::result::Result<T, String>;
+pub(crate) fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+pub fn failure(code: &str) -> Value {
+    json!({"ok":false,"error":{"code":code,"message":code.replace('_'," ")}})
+}
+
+pub fn builtins() -> Vec<DiscoveredTool> {
+    let mut out = Vec::new();
+    for (name, desc, write) in [
+        (
+            "coreTools.connections.list",
+            "List saved MCP connections, addresses and authentication status.",
+            false,
+        ),
+        (
+            "coreTools.connections.authStatus",
+            "Check token renewal support, expiry, last refresh and pending sign-in for a connection.",
+            false,
+        ),
+        (
+            "coreTools.connections.refreshToken",
+            "Refresh a saved MCP token. auto tries silent renewal before browser sign-in. silent never opens a browser. browser explicitly reauthorizes. Only start browser sign-in when requested.",
+            true,
+        ),
+        (
+            "coreTools.connections.cancelRefresh",
+            "Cancel a pending sign-in without changing the saved token.",
+            true,
+        ),
+        (
+            "coreTools.connections.refresh",
+            "Refresh a saved connection's tool catalog from its upstream MCP server.",
+            true,
+        ),
+        (
+            "coreTools.policies.list",
+            "List saved tool approval policies.",
+            false,
+        ),
+        (
+            "coreTools.integrations.list",
+            "List saved MCP integrations.",
+            false,
+        ),
+        (
+            "coreTools.providers.list",
+            "List credential providers in use.",
+            false,
+        ),
+        (
+            "mcp.getServer",
+            "Inspect a saved MCP server without disclosing credentials or command arguments.",
+            false,
+        ),
+    ] {
+        let mut properties = json!({"address":{"type":"string","description":"Exact tools.integration.owner.connection address or unique integration slug"},"integration":{"type":"string"},"owner":{"type":"string"},"name":{"type":"string"}});
+        if name.ends_with("refreshToken") {
+            properties["mode"] = json!({"enum":["auto","browser","silent"]});
+        }
+        if name.ends_with("list") {
+            properties["verbose"] = json!({"type":"boolean"});
+        }
+        if name == "mcp.getServer" {
+            properties = json!({"slug":{"type":"string"}});
+        }
+        out.push(DiscoveredTool{name:name.into(),kind:if write{"mutation"}else{"query"}.into(),
+            description:desc.into(),input_schema:json!({"type":"object","properties":properties,"additionalProperties":false}),
+            output_schema:None,has_approval:false,approval_static:None,annotations:json!({"readOnlyHint":!write})});
+    }
+    out
+}
+
+impl LinkEngine {
+    pub fn connection_list(&self, filter: &Value) -> Result<Vec<Connection>> {
+        let mut rows = self.connections()?;
+        rows.retain(|c| {
+            let eq = |key: &str, actual: &str| {
+                filter[key].is_null() || filter[key].as_str() == Some(actual)
+            };
+            eq("integration", &c.integration)
+                && eq("slug", &c.integration)
+                && eq("owner", &c.owner)
+                && eq("name", &c.name)
+                && (eq("address", &c.address)
+                    || eq("address", c.address.trim_start_matches("tools."))
+                    || eq("address", &c.integration))
+        });
+        Ok(rows)
+    }
+    pub fn selected(&self, args: &Value) -> Result<Connection> {
+        let mut rows = self.connection_list(args)?;
+        if (!args["address"].is_string()
+            && !args["integration"].is_string()
+            && !args["slug"].is_string())
+            || rows.len() != 1
+        {
+            return Err("select_one_saved_connection".into());
+        }
+        Ok(rows.remove(0))
+    }
+    pub fn saved_catalog(&self, filter: &Value, details: bool) -> Result<Vec<Value>> {
+        let mut result = Vec::new();
+        for c in self.connection_list(filter)? {
+            let auth = self.refresh_status(&c);
+            let mut item = json!({"address":c.address,"label":c.label,"integration":c.integration,"owner":c.owner,"name":c.name,
+                "template":c.template,"provider":c.provider,"transport":c.transport,"expiresAt":c.expires_at,
+                "toolCount":self.connection_count(&c.address)?,"reauth":c.reauth,"auth":auth,
+                "lastHealth":if c.reauth{json!({"status":"expired"})}else{Value::Null}});
+            if details {
+                item["tools"] = Value::Array(self.connection_tools(&c.address)?);
+            }
+            result.push(item);
+        }
+        Ok(result)
+    }
+    pub async fn gateway_call(&self, name: &str, args: Value) -> Result<Value> {
+        let data = match name {
+            "coreTools.connections.list" => json!({"connections":self.saved_catalog(&args,false)?}),
+            "coreTools.connections.authStatus" => {
+                json!({"connections":self.connection_list(&args)?.iter().map(|c|self.refresh_status(c)).collect::<Vec<_>>()})
+            }
+            "coreTools.connections.refreshToken" => self.auth_action("refresh", &args).await?,
+            "coreTools.connections.cancelRefresh" => self.auth_action("cancel", &args).await?,
+            "coreTools.connections.refresh" => self.refresh_catalog(&self.selected(&args)?).await?,
+            "coreTools.policies.list" => json!({"policies":self.policies()?}),
+            "coreTools.providers.list" => {
+                json!({"providers":self.connections()?.into_iter().map(|c|c.provider).collect::<std::collections::BTreeSet<_>>()})
+            }
+            "coreTools.integrations.list" => {
+                json!({"integrations":self.connections()?.iter().map(|c|json!({"slug":c.integration,"name":c.label,"kind":"mcp","canRefresh":true})).collect::<Vec<_>>()})
+            }
+            "mcp.getServer" => {
+                let c = self.selected(&args)?;
+                json!({"integration":{"slug":c.integration,"name":c.label,"config":{"transport":c.transport},"auth":self.refresh_status(&c)}})
+            }
+            _ => return Err("unknown_gateway_tool".into()),
+        };
+        Ok(json!({"ok":true,"data":data}))
+    }
+    pub async fn invoke_saved(
+        &self,
+        slug: &str,
+        tool: &str,
+        input: Value,
+        approved: bool,
+    ) -> Result<ToolExecOutcome> {
+        let path = format!("tools.{slug}.{tool}");
+        let (connection, upstream, policy) = self.binding(&path)?;
+        if policy == "block" {
+            return Ok(ToolExecOutcome::Completed(failure("policy_denied")));
+        }
+        if policy != "approve" && !approved {
+            return Ok(ToolExecOutcome::ApprovalRequired {
+                message: format!("Run {path}?"),
+            });
+        }
+        if !input.is_object() {
+            return Err("InvalidToolInput: expected an object".into());
+        }
+        let reply = self
+            .saved_rpc(
+                &connection,
+                "tools/call",
+                json!({"name":upstream,"arguments":input}),
+            )
+            .await;
+        Ok(ToolExecOutcome::Completed(match reply {
+            Ok(data) if data["isError"] == true => {
+                json!({"ok":false,"error":{"code":"mcp_tool_error","message":"The upstream tool reported an error.","details":data}})
+            }
+            Ok(data) => json!({"ok":true,"data":data}),
+            Err(message) => failure(&message),
+        }))
+    }
+    async fn saved_rpc(&self, c: &Connection, method: &str, params: Value) -> Result<Value> {
+        let live = self.ensure_token(c).await?;
+        let private = self.secret_for(&live)?;
+        self.gateway
+            .sessions
+            .request(self, &live, Arc::new(private), method, params)
+            .await
+    }
+    async fn refresh_catalog(&self, c: &Connection) -> Result<Value> {
+        let mut tools = Vec::new();
+        let mut params = json!({});
+        for _ in 0..64 {
+            let result = self.saved_rpc(c, "tools/list", params).await?;
+            let page = result["tools"].as_array().ok_or("invalid_discovery")?;
+            tools.extend(page.iter().cloned());
+            if tools.len() > 10_000 {
+                return Err("catalog_too_large".into());
+            }
+            if let Some(cursor) = result["nextCursor"].as_str().filter(|s| !s.is_empty()) {
+                params = json!({"cursor":cursor});
+            } else {
+                self.replace_tools(c, &tools)?;
+                self.gateway.auth.changed();
+                return Ok(
+                    json!({"tools":self.connection_tools(&c.address)?,"lastHealth":{"status":"healthy"}}),
+                );
+            }
+        }
+        Err("too_many_pages".into())
+    }
+}

@@ -1,5 +1,5 @@
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
@@ -29,6 +29,7 @@ pub struct AppRecord {
     pub kind: String, // "script" | "mcp" | "openapi" | "graphql" | "builtin"
     pub active_deployment: Option<String>,
     pub head_commit: Option<String>,
+    #[serde(skip_serializing, default)]
     pub config_json: String, // Connector config for mcp/openapi/graphql, or "{}"
     pub requirements_json: String,
     pub created_at: String,
@@ -153,7 +154,7 @@ impl Database {
         })
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().expect("sqlite mutex poisoned")
     }
 
@@ -428,9 +429,8 @@ impl Database {
 
     pub fn list_apps_linked_to_account(&self, account_id: &str) -> DbResult<Vec<String>> {
         let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT DISTINCT app_id FROM app_account_links WHERE account_id = ?1",
-        )?;
+        let mut stmt =
+            conn.prepare("SELECT DISTINCT app_id FROM app_account_links WHERE account_id = ?1")?;
         let rows = stmt.query_map(params![account_id], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
         for r in rows {
@@ -696,6 +696,9 @@ impl Database {
     // --- Tool Call Log ---
 
     pub fn record_tool_call(&self, rec: &ToolCallRecord) -> DbResult<()> {
+        if std::env::var("LINK_ACTIVITY").as_deref() == Ok("off") {
+            return Ok(());
+        }
         let conn = self.lock();
         conn.execute(
             "INSERT INTO tool_calls (id, app_id, app_slug, tool, input_json, outcome, duration_ms, error_message, created_at)
@@ -705,10 +708,10 @@ impl Database {
                 rec.app_id,
                 rec.app_slug,
                 rec.tool,
-                rec.input_json,
+                "{}",
                 rec.outcome,
                 rec.duration_ms,
-                rec.error_message,
+                Option::<String>::None,
                 rec.created_at,
             ],
         )?;
@@ -846,6 +849,7 @@ pub fn configure_low_memory_pragmas(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(crate::gateway::store::SCHEMA)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS apps (
             id TEXT PRIMARY KEY,
@@ -1042,12 +1046,10 @@ pub fn execute_app_sql(
                     rusqlite::types::ValueRef::Text(t) => {
                         Value::String(String::from_utf8_lossy(t).into_owned())
                     }
-                    rusqlite::types::ValueRef::Blob(b) => {
-                        Value::String(base64::Engine::encode(
-                            &base64::engine::general_purpose::STANDARD,
-                            b,
-                        ))
-                    }
+                    rusqlite::types::ValueRef::Blob(b) => Value::String(base64::Engine::encode(
+                        &base64::engine::general_purpose::STANDARD,
+                        b,
+                    )),
                 };
                 obj.insert(name.clone(), v);
             }

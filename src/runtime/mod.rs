@@ -1,10 +1,10 @@
 use crate::crypto::SecretHandleRegistry;
-use crate::db::{execute_app_sql, Database, SourceFile};
+use crate::db::{Database, SourceFile, execute_app_sql};
 use crate::ids::provider_id_from_normalized;
 use crate::ts_strip::bundle_app_source;
 use rquickjs::{Context, Function, Runtime, Value as JsValue};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -838,9 +838,7 @@ pub fn execute_code_mode(
             if pf.load(std::sync::atomic::Ordering::Relaxed) {
                 return false;
             }
-            dl.lock()
-                .map(|d| Instant::now() >= *d)
-                .unwrap_or(false)
+            dl.lock().map(|d| Instant::now() >= *d).unwrap_or(false)
         })));
     }
 
@@ -1056,7 +1054,11 @@ const __link_sandbox = (function() {
     const raw = _search(JSON.stringify(opts || {}));
     const res = JSON.parse(raw);
     if (!res.ok) throw new Error(res.error || "Search failed");
-    return res.value;
+    const page=res.value;
+    page.hasMore=!!page.next;
+    page.nextOffset=page.next?.offset??null;
+    page.total=(opts.offset||0)+page.items.length+page.remaining;
+    return page;
   };
   __searchFn.describe = async function(opts = {}) {
     const raw = _describe(JSON.stringify(opts || {}));
@@ -1069,7 +1071,11 @@ const __link_sandbox = (function() {
     get(_target, prop) {
       if (prop === "search") return __searchFn;
       if (typeof prop !== "string") return undefined;
-      return __makeToolProxy(`tools.${prop}`);
+      if (prop==="describe") return {tool:async ({path})=>{
+         const page=await __searchFn.describe({paths:[path]});
+         return page.items[0]||{error:{code:"tool_not_found",suggestions:page.missing[0]?.matches||[]}};
+      }};
+      return __makeToolProxy(prop.startsWith("tools.")?prop:`tools.${prop}`);
     }
   });
 
@@ -1211,7 +1217,10 @@ pub fn reclaim_allocator_memory() {
     #[cfg(target_os = "macos")]
     {
         unsafe extern "C" {
-            fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: libc::size_t) -> libc::size_t;
+            fn malloc_zone_pressure_relief(
+                zone: *mut libc::c_void,
+                goal: libc::size_t,
+            ) -> libc::size_t;
         }
         unsafe {
             malloc_zone_pressure_relief(std::ptr::null_mut(), 0);

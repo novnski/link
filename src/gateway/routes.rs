@@ -1,0 +1,88 @@
+use super::*;
+use axum::{
+    Json, Router,
+    extract::{Query, State},
+    http::HeaderMap,
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use std::time::Duration;
+pub fn routes() -> Router<LinkEngine> {
+    Router::new()
+ .route("/api/service",get(service))
+ .route("/mcp/whoami",get(||async{Json(json!({"organization":null,"access":{"kind":"all"},"mode":"model","toolMode":"legacy"}))}))
+ .route("/api/gateway/catalog",get(catalog))
+ .route("/api/gateway/auth/status",get(status))
+ .route("/api/gateway/auth/refresh",post(refresh))
+ .route("/api/gateway/auth/cancel",post(cancel))
+ .route("/api/oauth/callback",get(callback))
+ .route("/api/oauth/connected",get(||async{"Connected. You can close this tab and return to Link."}))
+ .route("/api/oauth/failed",get(||async{"Sign-in did not complete. Return to Link to try again."}))
+}
+pub async fn service() -> Json<Value> {
+    Json(
+        json!({"name":"link","profile":"local-mcp","version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),"status":"ready"}),
+    )
+}
+async fn catalog(State(e): State<LinkEngine>) -> Response {
+    match e.saved_catalog(&Value::Null,true){
+    Ok(servers)=>Json(json!({"version":env!("CARGO_PKG_VERSION"),"revision":e.gateway.auth.revision.borrow().clone(),"servers":servers})).into_response(),
+    Err(_)=>(axum::http::StatusCode::INTERNAL_SERVER_ERROR,Json(failure("catalog_unavailable"))).into_response()
+ }
+}
+async fn status(
+    State(e): State<LinkEngine>,
+    Query(params): Query<BTreeMap<String, String>>,
+) -> Json<Value> {
+    let mut rx = e.gateway.auth.revision.subscribe();
+    if params
+        .get("after")
+        .is_some_and(|r| r == &*rx.borrow_and_update())
+    {
+        let _ = tokio::time::timeout(Duration::from_secs(20), rx.changed()).await;
+    }
+    let rows = e
+        .connections()
+        .unwrap_or_default()
+        .iter()
+        .map(|c| e.refresh_status(c))
+        .collect::<Vec<_>>();
+    Json(json!({"revision":rx.borrow().clone(),"connections":rows}))
+}
+async fn action(e: LinkEngine, op: &'static str, payload: Value) -> Json<Value> {
+    let res = tokio::spawn(async move { e.auth_action(op, &payload).await }).await;
+    Json(match res {
+        Ok(Ok(data)) => json!({"ok":true,"data":data}),
+        Ok(Err(code)) => failure(&code),
+        Err(_) => failure("refresh_unavailable"),
+    })
+}
+async fn refresh(State(e): State<LinkEngine>, Json(args): Json<Value>) -> Json<Value> {
+    action(e, "refresh", args).await
+}
+async fn cancel(State(e): State<LinkEngine>, Json(args): Json<Value>) -> Json<Value> {
+    action(e, "cancel", args).await
+}
+async fn callback(
+    State(e): State<LinkEngine>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> Redirect {
+    let host = headers
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let args: Vec<(String, String)> =
+        url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+            .into_owned()
+            .collect();
+    let ok = tokio::spawn(async move { e.oauth_callback(&host, &args).await.is_ok() })
+        .await
+        .unwrap_or(false);
+    Redirect::to(if ok {
+        "/api/oauth/connected"
+    } else {
+        "/api/oauth/failed"
+    })
+}

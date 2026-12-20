@@ -1,0 +1,165 @@
+use super::*;
+use crate::gateway::access;
+use serde_json::json;
+use std::time::Duration;
+
+#[derive(Subcommand, Debug)]
+pub enum AuthAction {
+    /// Show supported renewal methods, last success, and expiry.
+    Status {
+        connection: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Renew credentials or launch the provider on the gateway machine.
+    Refresh {
+        connection: String,
+        #[arg(long, conflicts_with = "silent")]
+        browser: bool,
+        #[arg(long)]
+        silent: bool,
+        #[arg(long)]
+        wait: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Cancel pending browser sign-in.
+    Cancel {
+        connection: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+fn matches(v: &Value, selector: &str) -> bool {
+    let address = v["address"].as_str().unwrap_or("");
+    address == selector
+        || address.trim_start_matches("tools.") == selector
+        || address.split('.').nth(1) == Some(selector)
+}
+pub async fn get(http: &reqwest::Client, uri: String) -> Result<Value, String> {
+    http.get(uri)
+        .send()
+        .await
+        .map_err(|_| "Cannot reach Link")?
+        .error_for_status()
+        .map_err(|_| "Link rejected the request")?
+        .json()
+        .await
+        .map_err(|_| "Invalid response from Link".into())
+}
+pub async fn auth(config: &Config, base: &str, action: AuthAction) -> Result<(), String> {
+    let client = access::client(config, base)?;
+    let (op, selector, mode, wait, machine) = match action {
+        AuthAction::Status { connection, json } => ("status", connection, "auto", false, json),
+        AuthAction::Refresh {
+            connection,
+            browser,
+            silent,
+            wait,
+            json,
+        } => (
+            "refresh",
+            Some(connection),
+            if silent {
+                "silent"
+            } else if browser {
+                "browser"
+            } else {
+                "auto"
+            },
+            wait,
+            json,
+        ),
+        AuthAction::Cancel { connection, json } => {
+            ("cancel", Some(connection), "auto", false, json)
+        }
+    };
+    let path = format!("{}/api/gateway/auth", base.trim_end_matches('/'));
+    let mut data = get(&client, format!("{path}/status")).await?;
+    let select = |v: &Value| -> Vec<Value> {
+        v["connections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| selector.as_ref().is_none_or(|name| matches(c, name)))
+            .cloned()
+            .collect()
+    };
+    let mut rows = select(&data);
+    if selector.is_some() && rows.len() != 1 {
+        return Err("Choose an exact address from link connections".into());
+    }
+    if op != "status" {
+        let result: Value = client
+            .post(format!("{path}/{op}"))
+            .json(&json!({"address":rows[0]["address"],"mode":mode}))
+            .send()
+            .await
+            .map_err(|_| "Cannot reach Link")?
+            .error_for_status()
+            .map_err(|_| "Link rejected the request")?
+            .json()
+            .await
+            .map_err(|_| "Invalid response")?;
+        if result["ok"] != true {
+            return Err(result["error"]["code"]
+                .as_str()
+                .unwrap_or("refresh_failed")
+                .into());
+        }
+        rows = vec![result["data"].clone()];
+        while wait && rows[0]["pendingUntil"].is_string() {
+            let after = data["revision"].as_str().unwrap_or_default();
+            data = tokio::time::timeout(
+                Duration::from_secs(25),
+                get(&client, format!("{path}/status?after={after}")),
+            )
+            .await
+            .map_err(|_| "Status timed out")??;
+            rows = select(&data);
+            if rows.len() != 1 {
+                return Err("Connection changed during sign-in".into());
+            }
+        }
+    }
+    if machine {
+        print_json(&json!({"connections":rows}));
+    } else {
+        for row in &rows {
+            println!(
+                "{}  {}",
+                row["address"].as_str().unwrap_or_default(),
+                row["state"].as_str().unwrap_or_default().replace('_', " ")
+            );
+            if row["canRefresh"] != true {
+                continue;
+            }
+            if let Some(ts) = row["lastVerifiedAt"]
+                .as_str()
+                .filter(|_| row["lastRefreshedAt"].is_null())
+            {
+                println!("  Last verified    {ts}");
+            } else {
+                println!(
+                    "  Last refreshed   {}",
+                    row["lastRefreshedAt"].as_str().unwrap_or("Not recorded")
+                );
+            }
+            if let Some(exp) = row["expiresAt"].as_str() {
+                println!("  Token expires    {exp}");
+            }
+            if row["pendingUntil"].is_string() {
+                println!(
+                    "  Complete sign-in on the machine running Link. Check link auth status for the result."
+                );
+            }
+            if let Some(e) = row["lastFailure"].as_str() {
+                println!("  Last attempt     {}", e.replace('_', " "));
+            }
+        }
+    }
+    if op == "refresh" && rows[0]["lastFailure"].is_string() {
+        return Err("Renewal failed".into());
+    }
+    Ok(())
+}

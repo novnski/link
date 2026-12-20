@@ -24,7 +24,10 @@ pub async fn run_stdio_server(engine: LinkEngine) -> Result<(), String> {
                     "error": { "code": -32700, "message": format!("Parse error: {e}") }
                 });
                 let out = format!("{err}\n");
-                stdout.write_all(out.as_bytes()).await.map_err(|e| e.to_string())?;
+                stdout
+                    .write_all(out.as_bytes())
+                    .await
+                    .map_err(|e| e.to_string())?;
                 stdout.flush().await.map_err(|e| e.to_string())?;
                 continue;
             }
@@ -32,7 +35,10 @@ pub async fn run_stdio_server(engine: LinkEngine) -> Result<(), String> {
 
         if let Some(resp) = handle_mcp_payload(&engine, parsed).await {
             let out = format!("{resp}\n");
-            stdout.write_all(out.as_bytes()).await.map_err(|e| e.to_string())?;
+            stdout
+                .write_all(out.as_bytes())
+                .await
+                .map_err(|e| e.to_string())?;
             stdout.flush().await.map_err(|e| e.to_string())?;
         }
     }
@@ -41,13 +47,12 @@ pub async fn run_stdio_server(engine: LinkEngine) -> Result<(), String> {
 }
 
 /// Bridge stdio JSON-RPC 2.0 to a running remote/local Link HTTP `/mcp` server.
-pub async fn run_stdio_proxy(server_url: &str) -> Result<(), String> {
+pub async fn run_stdio_proxy(
+    server_url: &str,
+    config: &crate::config::Config,
+) -> Result<(), String> {
     let mcp_url = format!("{}/mcp", server_url.trim_end_matches('/'));
-    let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(320))
-        .build()
-        .map_err(|e| e.to_string())?;
-
+    let http = crate::gateway::access::client(config, server_url)?;
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
     let mut lines = BufReader::new(stdin).lines();

@@ -1,11 +1,11 @@
-use crate::builtin::skills::builtin_skills;
 use crate::builtin::builtin_tools;
+use crate::builtin::skills::builtin_skills;
 use crate::config::{ApprovalMode, Config};
 use crate::connectors::{
+    GraphQlConnectorConfig, McpConnectorConfig, OpenApiConnectorConfig,
     graphql::{call_graphql_tool, discover_graphql_tools},
     mcp_proxy::{call_mcp_tool, discover_mcp_tools},
     openapi::{call_openapi_tool, extract_openapi_operations, parse_openapi_spec},
-    GraphQlConnectorConfig, McpConnectorConfig, OpenApiConnectorConfig,
 };
 use crate::crypto::{SecretHandleRegistry, Vault};
 use crate::db::{
@@ -17,20 +17,20 @@ use crate::ids::{
     new_elicitation_id, new_schedule_id, sha256_hex, slugify, validate_slug,
 };
 use crate::runtime::{
-    evaluate_app_source, execute_app_tool, execute_code_mode, AppManifest, AppToolContext,
-    CodeModeBridge, DiscoveredProvider, DiscoveredRouter, DiscoveredTool,
-    RecordedToolCall, ToolExecOutcome,
+    AppManifest, AppToolContext, CodeModeBridge, DiscoveredProvider, DiscoveredRouter,
+    DiscoveredTool, RecordedToolCall, ToolExecOutcome, evaluate_app_source, execute_app_tool,
+    execute_code_mode,
 };
 use crate::schema::{
     first_line_summary, render_search_input, render_tool_signature, validate_and_apply_defaults,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, oneshot, RwLock};
+use tokio::sync::{RwLock, mpsc, oneshot};
 
 const APPROVAL_TTL_SECS: i64 = 15 * 60;
 const SEARCH_PAGE_BYTE_BUDGET: usize = 25_000;
@@ -95,6 +95,7 @@ struct CachedAppCatalog {
 #[derive(Clone)]
 pub struct LinkEngine {
     pub config: Config,
+    pub gateway: Arc<crate::gateway::Gateway>,
     pub db: Database,
     pub vault: Vault,
     http_client: Arc<OnceLock<reqwest::Client>>,
@@ -109,6 +110,7 @@ impl LinkEngine {
     pub fn http(&self) -> &reqwest::Client {
         self.http_client.get_or_init(|| {
             reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(60))
                 .pool_max_idle_per_host(0)
                 .user_agent(format!("link/{}", env!("CARGO_PKG_VERSION")))
@@ -129,6 +131,10 @@ impl LinkEngine {
         .map_err(|e| e.to_string())?;
 
         let engine = Self {
+            gateway: Arc::new(crate::gateway::Gateway {
+                access: crate::gateway::access::read_token(&config)?,
+                ..Default::default()
+            }),
             config,
             db,
             vault,
@@ -155,6 +161,10 @@ impl LinkEngine {
         .map_err(|e| e.to_string())?;
 
         let engine = Self {
+            gateway: Arc::new(crate::gateway::Gateway {
+                access: crate::gateway::access::read_token(&config)?,
+                ..Default::default()
+            }),
             config,
             db,
             vault,
@@ -170,7 +180,12 @@ impl LinkEngine {
     }
 
     fn ensure_builtin_app(&self) -> Result<(), String> {
-        if self.db.get_app("link").map_err(|e| e.to_string())?.is_some() {
+        if self
+            .db
+            .get_app("link")
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
             return Ok(());
         }
         let now = Utc::now().to_rfc3339();
@@ -206,10 +221,12 @@ impl LinkEngine {
         if name.trim().is_empty() {
             return Err("App name cannot be empty".to_string());
         }
-        if !files
-            .iter()
-            .any(|f| matches!(f.path.trim_start_matches("./"), "index.ts" | "index.js" | "src/index.ts" | "src/index.js"))
-        {
+        if !files.iter().any(|f| {
+            matches!(
+                f.path.trim_start_matches("./"),
+                "index.ts" | "index.js" | "src/index.ts" | "src/index.js"
+            )
+        }) {
             return Err("App source must include a root index.ts or index.js".to_string());
         }
 
@@ -248,10 +265,15 @@ impl LinkEngine {
         self.db.insert_commit(&commit).map_err(|e| e.to_string())?;
 
         if deploy_now {
-            match self.deploy_app(&app_id, Some(&commit_hash), None, None).await {
+            match self
+                .deploy_app(&app_id, Some(&commit_hash), None, None)
+                .await
+            {
                 Ok(dep) => return Ok(dep),
                 Err(e) => {
-                    return Err(format!("App {app_id} created (commit {commit_hash}), but initial deploy failed: {e}"));
+                    return Err(format!(
+                        "App {app_id} created (commit {commit_hash}), but initial deploy failed: {e}"
+                    ));
                 }
             }
         }
@@ -279,15 +301,19 @@ impl LinkEngine {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("App '{id_or_slug}' not found"))?;
         if app.kind != "script" {
-            return Err(format!("App '{}' is of kind '{}' and does not support source commits", app.slug, app.kind));
+            return Err(format!(
+                "App '{}' is of kind '{}' and does not support source commits",
+                app.slug, app.kind
+            ));
         }
         if let Some(exp) = expected_head
-            && app.head_commit.as_deref() != Some(exp) {
-                return Err(format!(
-                    "Conflict: expected head commit '{exp}', but current head is '{:?}'",
-                    app.head_commit
-                ));
-            }
+            && app.head_commit.as_deref() != Some(exp)
+        {
+            return Err(format!(
+                "Conflict: expected head commit '{exp}', but current head is '{:?}'",
+                app.head_commit
+            ));
+        }
         let prev_files = self.db.get_active_source_files(&app).unwrap_or_default();
         let new_paths: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
         let removed: Vec<String> = prev_files
@@ -337,7 +363,10 @@ impl LinkEngine {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("App '{id_or_slug}' not found"))?;
         if app.kind != "script" {
-            return Err(format!("App '{}' is of kind '{}' and does not require script deploy", app.slug, app.kind));
+            return Err(format!(
+                "App '{}' is of kind '{}' and does not require script deploy",
+                app.slug, app.kind
+            ));
         }
 
         let target_commit = if let Some(files) = files_opt {
@@ -363,11 +392,10 @@ impl LinkEngine {
 
         let mem_limit = self.config.js_memory_limit_bytes;
         let files_clone = files.clone();
-        let eval_res = tokio::task::spawn_blocking(move || {
-            evaluate_app_source(&files_clone, mem_limit)
-        })
-        .await
-        .map_err(|e| format!("Build task panicked: {e}"))?;
+        let eval_res =
+            tokio::task::spawn_blocking(move || evaluate_app_source(&files_clone, mem_limit))
+                .await
+                .map_err(|e| format!("Build task panicked: {e}"))?;
 
         let dep_id = new_deployment_id();
         let now = Utc::now().to_rfc3339();
@@ -383,7 +411,9 @@ impl LinkEngine {
                     error: Some(err_msg.clone()),
                     created_at: now,
                 });
-                return Err(format!("Deploy build failed (active version unchanged): {err_msg}"));
+                return Err(format!(
+                    "Deploy build failed (active version unchanged): {err_msg}"
+                ));
             }
         };
 
@@ -415,7 +445,8 @@ impl LinkEngine {
             });
         }
 
-        let req_json = serde_json::to_string(&manifest.providers).unwrap_or_else(|_| "[]".to_string());
+        let req_json =
+            serde_json::to_string(&manifest.providers).unwrap_or_else(|_| "[]".to_string());
         self.db
             .insert_deployment(&DeploymentRecord {
                 id: dep_id.clone(),
@@ -463,7 +494,10 @@ impl LinkEngine {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Deployment '{dep_id}' not found"))?;
         if dep.app_id != app.id {
-            return Err(format!("Deployment '{dep_id}' does not belong to app '{}'", app.id));
+            return Err(format!(
+                "Deployment '{dep_id}' does not belong to app '{}'",
+                app.id
+            ));
         }
         if dep.status == "failed" {
             return Err("Cannot activate a failed deployment".to_string());
@@ -801,7 +835,10 @@ impl LinkEngine {
         Ok(json!({ "deleted": account_id }))
     }
 
-    pub fn list_accounts_redacted(&self, provider_filter: Option<&str>) -> Result<Vec<Value>, String> {
+    pub fn list_accounts_redacted(
+        &self,
+        provider_filter: Option<&str>,
+    ) -> Result<Vec<Value>, String> {
         let accs = self
             .db
             .list_accounts(provider_filter)
@@ -809,8 +846,7 @@ impl LinkEngine {
         Ok(accs
             .into_iter()
             .map(|a| {
-                let hosts: Vec<String> =
-                    serde_json::from_str(&a.hosts_json).unwrap_or_default();
+                let hosts: Vec<String> = serde_json::from_str(&a.hosts_json).unwrap_or_default();
                 json!({
                     "id": a.id,
                     "provider": a.provider_id,
@@ -834,20 +870,33 @@ impl LinkEngine {
         app: &AppRecord,
         offload_blocking: bool,
     ) -> Result<AppManifest, String> {
+        if app.kind == "saved-mcp" {
+            return Ok(AppManifest {
+                tools: self.saved_tools(&app.id, true)?,
+                ..Default::default()
+            });
+        }
         if app.kind == "builtin" {
             return Ok(AppManifest {
-                tools: builtin_tools(),
+                tools: builtin_tools()
+                    .into_iter()
+                    .chain(crate::gateway::builtins())
+                    .collect(),
                 routers: vec![
                     DiscoveredRouter {
                         path: "apps".into(),
                         title: Some("Apps".into()),
-                        description: Some("Create, deploy, inspect, rollback, and import apps.".into()),
+                        description: Some(
+                            "Create, deploy, inspect, rollback, and import apps.".into(),
+                        ),
                         instructions: None,
                     },
                     DiscoveredRouter {
                         path: "accounts".into(),
                         title: Some("Accounts".into()),
-                        description: Some("Inspect and link saved downstream service accounts.".into()),
+                        description: Some(
+                            "Inspect and link saved downstream service accounts.".into(),
+                        ),
                         instructions: None,
                     },
                 ],
@@ -858,9 +907,10 @@ impl LinkEngine {
         }
 
         if let Some(cached) = self.catalog_cache.read().await.get(&app.id)
-            && cached.loaded_at.elapsed() < Duration::from_secs(300) {
-                return Ok(cached.manifest.clone());
-            }
+            && cached.loaded_at.elapsed() < Duration::from_secs(300)
+        {
+            return Ok(cached.manifest.clone());
+        }
 
         let manifest = match app.kind.as_str() {
             "script" => {
@@ -927,6 +977,13 @@ impl LinkEngine {
     // ==================== MCP TOOL 1: SKILLS ====================
 
     pub async fn mcp_skills(&self, args: Value) -> Result<Value, String> {
+        let args = if args.get("name").and_then(Value::as_str) == Some("execute")
+            && args.get("app").is_none()
+        {
+            json!({"app":"link","name":"code-mode"})
+        } else {
+            args
+        };
         let app_filter = args.get("app").and_then(|v| v.as_str());
         let name_filter = args.get("name").and_then(|v| v.as_str());
         let file_filter = args.get("file").and_then(|v| v.as_str());
@@ -935,8 +992,13 @@ impl LinkEngine {
 
         // Read single skill or file
         if let Some(skill_name) = name_filter {
-            let app_slug = app_filter.ok_or_else(|| "skills: 'app' is required when 'name' is specified".to_string())?;
-            let normalized_slug = if app_slug == "executor" { "link" } else { app_slug };
+            let app_slug = app_filter
+                .ok_or_else(|| "skills: 'app' is required when 'name' is specified".to_string())?;
+            let normalized_slug = if app_slug == "executor" {
+                "link"
+            } else {
+                app_slug
+            };
             let app = apps
                 .iter()
                 .find(|a| a.slug == normalized_slug)
@@ -1003,7 +1065,9 @@ impl LinkEngine {
                 }
             }
 
-            return Err(format!("Skill '{skill_name}' not found in app '{app_slug}'"));
+            return Err(format!(
+                "Skill '{skill_name}' not found in app '{app_slug}'"
+            ));
         }
 
         // List skills (all apps or one app)
@@ -1084,10 +1148,7 @@ impl LinkEngine {
             .and_then(|v| v.as_u64())
             .map(|n| (n as usize).clamp(1, 100))
             .unwrap_or(10);
-        let offset = args
-            .get("offset")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as usize;
+        let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
 
         let apps = self.db.list_apps().map_err(|e| e.to_string())?;
         let mut unavailable_apps = Vec::new();
@@ -1118,11 +1179,21 @@ impl LinkEngine {
 
         for app in &apps {
             if let Some(ref ns) = ns_norm
-                && app.slug != *ns && !ns.starts_with(&format!("{}.", app.slug)) {
-                    continue;
-                }
+                && app.slug != *ns
+                && !ns.starts_with(&format!("{}.", app.slug))
+            {
+                continue;
+            }
 
-            let manifest = match self.load_app_manifest(app).await {
+            let loaded = if app.kind == "saved-mcp" {
+                self.saved_tools(&app.id, false).map(|tools| AppManifest {
+                    tools,
+                    ..Default::default()
+                })
+            } else {
+                self.load_app_manifest(app).await
+            };
+            let manifest = match loaded {
                 Ok(m) => m,
                 Err(reason) => {
                     unavailable_apps.push(json!({
@@ -1148,11 +1219,19 @@ impl LinkEngine {
                 let full_path = format!("tools.{}.{}", app.slug, tool.name);
                 if let Some(ref ns) = ns_norm
                     && let Some(sub) = ns.strip_prefix(&format!("{}.", app.slug))
-                        && tool.name != sub && !tool.name.starts_with(&format!("{sub}.")) {
-                            continue;
-                        }
+                    && tool.name != sub
+                    && !tool.name.starts_with(&format!("{sub}."))
+                {
+                    continue;
+                }
 
-                let score = if query_terms.is_empty() {
+                let score = if query_str.is_some_and(|q| {
+                    q.eq_ignore_ascii_case(&full_path)
+                        || q.eq_ignore_ascii_case(full_path.trim_start_matches("tools."))
+                        || q.eq_ignore_ascii_case(tool.name.rsplit('.').next().unwrap_or_default())
+                }) {
+                    100000.0
+                } else if query_terms.is_empty() {
                     1.0
                 } else {
                     score_tool(&app.slug, &app.name, tool, &linked_labels, &query_terms)
@@ -1187,7 +1266,13 @@ impl LinkEngine {
             if items.len() >= limit {
                 break;
             }
-            let (input_ts, truncated) = render_search_input(&tool.input_schema, 240);
+            let input_schema = tool
+                .input_schema
+                .is_null()
+                .then(|| self.saved_input(path))
+                .flatten();
+            let (input_ts, truncated) =
+                render_search_input(input_schema.as_ref().unwrap_or(&tool.input_schema), 1000);
             let desc = first_line_summary(&tool.description, 200);
             let mut item = json!({
                 "path": path,
@@ -1256,6 +1341,13 @@ impl LinkEngine {
         let mut tool_index: HashMap<String, (AppRecord, DiscoveredTool)> = HashMap::new();
 
         for app in &apps {
+            let prefix = format!("tools.{}.", app.slug);
+            if !paths
+                .iter()
+                .any(|path| canonicalize_tool_path(path).starts_with(&prefix))
+            {
+                continue;
+            }
             if let Ok(manifest) = self.load_app_manifest(app).await {
                 for t in manifest.tools {
                     let full = format!("tools.{}.{}", app.slug, t.name);
@@ -1282,6 +1374,8 @@ impl LinkEngine {
                     "path": canonical,
                     "description": tool.description,
                     "signature": sig,
+                    "inputTypeScript": crate::schema::render_ts_type(&tool.input_schema),
+                    "outputTypeScript": tool.output_schema.as_ref().map(crate::schema::render_ts_type).unwrap_or_else(||"unknown".into()),
                     "kind": tool.kind,
                     "inputSchema": tool.input_schema,
                     "hasApproval": tool.has_approval,
@@ -1320,17 +1414,19 @@ impl LinkEngine {
             .get("calls")
             .ok_or_else(|| "InvalidToolInput: missing 'calls' argument".to_string())?;
 
-        let (is_single, call_list): (bool, Vec<Value>) = match calls_val {
-            Value::Object(_) => (true, vec![calls_val.clone()]),
-            Value::Array(arr) if !arr.is_empty() => (false, arr.clone()),
-            _ => {
-                return Err(
+        let (is_single, call_list): (bool, Vec<Value>) =
+            match calls_val {
+                Value::Object(_) => (true, vec![calls_val.clone()]),
+                Value::Array(arr) if !arr.is_empty() => (false, arr.clone()),
+                _ => return Err(
                     "InvalidToolInput: 'calls' must be a { path, input } object or non-empty array"
                         .to_string(),
-                )
-            }
-        };
+                ),
+            };
 
+        if call_list.len() > self.config.max_tool_calls {
+            return Err("Tool call limit exceeded".into());
+        }
         let mut results = Vec::with_capacity(call_list.len());
         let mut recorded_calls = Vec::new();
 
@@ -1476,6 +1572,9 @@ impl LinkEngine {
     // ==================== MCP TOOL 5: EXECUTE (CODE MODE) ====================
 
     pub async fn mcp_execute(&self, code: String) -> Result<Value, String> {
+        if code.len() > 65536 {
+            return Err("Code exceeds the 64 KiB limit".into());
+        }
         let (step_tx, mut step_rx) = mpsc::channel::<CodeModeStep>(4);
         let engine = self.clone();
         let handle = tokio::runtime::Handle::current();
@@ -1490,6 +1589,7 @@ impl LinkEngine {
         });
 
         tokio::task::spawn_blocking(move || {
+            let code = crate::ts_strip::strip_typescript(&code);
             let res = execute_code_mode(&code, bridge, max_calls, mem_limit, timeout_ms);
             let payload = json!({
                 "status": "completed",
@@ -1834,9 +1934,9 @@ impl LinkEngine {
         let rest = canonical
             .strip_prefix("tools.")
             .ok_or_else(|| format!("UnknownTool: path must start with 'tools.': {raw_path}"))?;
-        let (slug, tool_name) = rest
-            .split_once('.')
-            .ok_or_else(|| format!("UnknownTool: path must be 'tools.<slug>.<tool>': {raw_path}"))?;
+        let (slug, tool_name) = rest.split_once('.').ok_or_else(|| {
+            format!("UnknownTool: path must be 'tools.<slug>.<tool>': {raw_path}")
+        })?;
         let app = self
             .db
             .get_app(slug)
@@ -1856,9 +1956,9 @@ impl LinkEngine {
         let rest = canonical
             .strip_prefix("tools.")
             .ok_or_else(|| format!("UnknownTool: path must start with 'tools.': {raw_path}"))?;
-        let (slug, tool_name) = rest
-            .split_once('.')
-            .ok_or_else(|| format!("UnknownTool: path must be 'tools.<slug>.<tool>': {raw_path}"))?;
+        let (slug, tool_name) = rest.split_once('.').ok_or_else(|| {
+            format!("UnknownTool: path must be 'tools.<slug>.<tool>': {raw_path}")
+        })?;
 
         let app = self
             .db
@@ -1873,6 +1973,10 @@ impl LinkEngine {
 
         let start = Instant::now();
         let outcome = match app.kind.as_str() {
+            "saved-mcp" => {
+                self.invoke_saved(&app.slug, tool_name, input.clone(), approval_approved)
+                    .await
+            }
             "builtin" => self
                 .invoke_builtin_tool(tool_name, input.clone())
                 .await
@@ -1927,7 +2031,7 @@ impl LinkEngine {
             app_id: app.id.clone(),
             app_slug: app.slug.clone(),
             tool: tool_name.to_string(),
-            input_json: input.to_string(),
+            input_json: String::new(),
             outcome: outcome_str.to_string(),
             duration_ms,
             error_message: err_msg,
@@ -1950,9 +2054,9 @@ impl LinkEngine {
         let rest = canonical
             .strip_prefix("tools.")
             .ok_or_else(|| format!("UnknownTool: path must start with 'tools.': {raw_path}"))?;
-        let (slug, tool_name) = rest
-            .split_once('.')
-            .ok_or_else(|| format!("UnknownTool: path must be 'tools.<slug>.<tool>': {raw_path}"))?;
+        let (slug, tool_name) = rest.split_once('.').ok_or_else(|| {
+            format!("UnknownTool: path must be 'tools.<slug>.<tool>': {raw_path}")
+        })?;
 
         let app = self
             .db
@@ -1994,7 +2098,7 @@ impl LinkEngine {
             app_id: app.id.clone(),
             app_slug: app.slug.clone(),
             tool: tool_name.to_string(),
-            input_json: input.to_string(),
+            input_json: String::new(),
             outcome: outcome_str.to_string(),
             duration_ms,
             error_message: err_msg,
@@ -2019,7 +2123,12 @@ impl LinkEngine {
             .tools
             .iter()
             .find(|t| t.name == tool_name)
-            .ok_or_else(|| format!("UnknownTool: tool '{tool_name}' not found in app '{}'", app.slug))?;
+            .ok_or_else(|| {
+                format!(
+                    "UnknownTool: tool '{tool_name}' not found in app '{}'",
+                    app.slug
+                )
+            })?;
 
         let validated_input = validate_and_apply_defaults(&tool_def.input_schema, &input)
             .map_err(|e| format!("InvalidToolInput: {e}"))?;
@@ -2048,12 +2157,26 @@ impl LinkEngine {
 
         if offload_blocking {
             tokio::task::spawn_blocking(move || {
-                execute_app_tool(&files, &tool_name_owned, validated_input, false, app_ctx, mem)
+                execute_app_tool(
+                    &files,
+                    &tool_name_owned,
+                    validated_input,
+                    false,
+                    app_ctx,
+                    mem,
+                )
             })
             .await
             .map_err(|e| format!("Tool execution task panicked: {e}"))?
         } else {
-            execute_app_tool(&files, &tool_name_owned, validated_input, false, app_ctx, mem)
+            execute_app_tool(
+                &files,
+                &tool_name_owned,
+                validated_input,
+                false,
+                app_ctx,
+                mem,
+            )
         }
     }
 
@@ -2125,15 +2248,18 @@ impl LinkEngine {
 
             let mut built_accounts = Vec::new();
             for link in matching_links {
-                let Some(acc) = self.db.get_account(&link.account_id).map_err(|e| e.to_string())? else {
+                let Some(acc) = self
+                    .db
+                    .get_account(&link.account_id)
+                    .map_err(|e| e.to_string())?
+                else {
                     continue;
                 };
                 let pt = self
                     .vault
                     .decrypt(&acc.id, &acc.encrypted_credentials)
                     .map_err(|e| format!("Failed to decrypt account '{}': {e}", acc.id))?;
-                let raw_fields: Value =
-                    serde_json::from_slice(&pt).unwrap_or_else(|_| json!({}));
+                let raw_fields: Value = serde_json::from_slice(&pt).unwrap_or_else(|_| json!({}));
 
                 // Wrap secret fields in opaque handles when provider declares `hosts`
                 let effective_hosts: Vec<String> = if !prov.hosts.is_empty() {
@@ -2154,9 +2280,7 @@ impl LinkEngine {
                     let mut out_fields = Map::new();
                     if let Some(obj) = raw_fields.as_object() {
                         for (k, v) in obj {
-                            let exp_kind = exposure
-                                .and_then(|e| e.get(k))
-                                .and_then(|x| x.as_str());
+                            let exp_kind = exposure.and_then(|e| e.get(k)).and_then(|x| x.as_str());
                             if matches!(exp_kind, Some("plain") | Some("raw")) {
                                 out_fields.insert(k.clone(), v.clone());
                             } else if let Some(s) = v.as_str() {
@@ -2207,28 +2331,35 @@ impl LinkEngine {
         for link in links {
             if let Ok(Some(acc)) = self.db.get_account(&link.account_id)
                 && let Ok(pt) = self.vault.decrypt(&acc.id, &acc.encrypted_credentials)
-                    && let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&pt) {
-                        if let Some(tok) = map
-                            .get("token")
-                            .or_else(|| map.get("apiKey"))
-                            .or_else(|| map.get("access_token"))
-                            .and_then(|v| v.as_str())
-                        {
-                            out.insert("Authorization".to_string(), format!("Bearer {tok}"));
-                        }
-                        if let Some(h) = map.get("headers").and_then(|v| v.as_object()) {
-                            for (k, v) in h {
-                                if let Some(vs) = v.as_str() {
-                                    out.insert(k.clone(), vs.to_string());
-                                }
-                            }
+                && let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&pt)
+            {
+                if let Some(tok) = map
+                    .get("token")
+                    .or_else(|| map.get("apiKey"))
+                    .or_else(|| map.get("access_token"))
+                    .and_then(|v| v.as_str())
+                {
+                    out.insert("Authorization".to_string(), format!("Bearer {tok}"));
+                }
+                if let Some(h) = map.get("headers").and_then(|v| v.as_object()) {
+                    for (k, v) in h {
+                        if let Some(vs) = v.as_str() {
+                            out.insert(k.clone(), vs.to_string());
                         }
                     }
+                }
+            }
         }
         out
     }
 
     async fn invoke_builtin_tool(&self, tool_name: &str, input: Value) -> Result<Value, String> {
+        if tool_name.starts_with("coreTools.") || tool_name == "mcp.getServer" {
+            return Ok(self
+                .gateway_call(tool_name, input)
+                .await
+                .unwrap_or_else(|e| crate::gateway::failure(&e)));
+        }
         match tool_name {
             "apps.list" => {
                 let apps = self.db.list_apps().map_err(|e| e.to_string())?;
@@ -2262,7 +2393,10 @@ impl LinkEngine {
                 let slug = input.get("slug").and_then(|v| v.as_str());
                 let files: Vec<SourceFile> = serde_json::from_value(input["files"].clone())
                     .map_err(|e| format!("InvalidToolInput: invalid 'files': {e}"))?;
-                let deploy = input.get("deploy").and_then(|v| v.as_bool()).unwrap_or(true);
+                let deploy = input
+                    .get("deploy")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
                 self.create_app(name, slug, files, deploy).await
             }
             "apps.source" => {
@@ -2441,15 +2575,25 @@ impl LinkEngine {
             }
             "accounts.link" => {
                 let app = input["app"].as_str().ok_or("missing 'app'")?;
-                let scope = input.get("scope").and_then(|v| v.as_str()).unwrap_or("user");
-                let req = input["requirement"].as_str().ok_or("missing 'requirement'")?;
+                let scope = input
+                    .get("scope")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("user");
+                let req = input["requirement"]
+                    .as_str()
+                    .ok_or("missing 'requirement'")?;
                 let acc = input["account"].as_str().ok_or("missing 'account'")?;
                 self.link_account_to_app(app, scope, req, acc).await
             }
             "accounts.unlink" => {
                 let app = input["app"].as_str().ok_or("missing 'app'")?;
-                let scope = input.get("scope").and_then(|v| v.as_str()).unwrap_or("user");
-                let req = input["requirement"].as_str().ok_or("missing 'requirement'")?;
+                let scope = input
+                    .get("scope")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("user");
+                let req = input["requirement"]
+                    .as_str()
+                    .ok_or("missing 'requirement'")?;
                 let acc = input["account"].as_str().ok_or("missing 'account'")?;
                 self.unlink_account_from_app(app, scope, req, acc).await
             }
@@ -2464,7 +2608,9 @@ impl LinkEngine {
                 Ok(json!({ "schedules": schedules }))
             }
             "status.get" => Ok(self.status_snapshot().await),
-            other => Err(format!("UnknownTool: builtin tool 'link.{other}' not found")),
+            other => Err(format!(
+                "UnknownTool: builtin tool 'link.{other}' not found"
+            )),
         }
     }
 
@@ -2550,9 +2696,12 @@ impl CodeModeBridge for EngineCodeModeBridge {
     }
 
     fn call_tool(&self, path: &str, input: Value) -> Result<Value, String> {
-        let first = self
-            .handle
-            .block_on(self.engine.invoke_tool_path_inline(path, input.clone(), false, None))?;
+        let first = self.handle.block_on(self.engine.invoke_tool_path_inline(
+            path,
+            input.clone(),
+            false,
+            None,
+        ))?;
         match first {
             ToolExecOutcome::Completed(val) => Ok(val),
             ToolExecOutcome::ApprovalRequired { message } => {
@@ -2571,11 +2720,8 @@ impl CodeModeBridge for EngineCodeModeBridge {
                 let answer = self
                     .handle
                     .block_on(async move {
-                        tokio::time::timeout(
-                            Duration::from_secs(APPROVAL_TTL_SECS as u64),
-                            ans_rx,
-                        )
-                        .await
+                        tokio::time::timeout(Duration::from_secs(APPROVAL_TTL_SECS as u64), ans_rx)
+                            .await
                     })
                     .map_err(|_| "Approval request expired".to_string())?
                     .map_err(|_| "Approval request cancelled".to_string())?;
@@ -2609,11 +2755,8 @@ impl CodeModeBridge for EngineCodeModeBridge {
                 let answer = self
                     .handle
                     .block_on(async move {
-                        tokio::time::timeout(
-                            Duration::from_secs(APPROVAL_TTL_SECS as u64),
-                            ans_rx,
-                        )
-                        .await
+                        tokio::time::timeout(Duration::from_secs(APPROVAL_TTL_SECS as u64), ans_rx)
+                            .await
                     })
                     .map_err(|_| "Input request expired".to_string())?
                     .map_err(|_| "Input request cancelled".to_string())?;
@@ -2621,12 +2764,12 @@ impl CodeModeBridge for EngineCodeModeBridge {
                     "action": answer.action,
                     "content": answer.content.unwrap_or_else(|| json!({}))
                 });
-                match self
-                    .handle
-                    .block_on(
-                        self.engine
-                            .invoke_tool_path_inline(path, input, true, Some(elicit_val)),
-                    )? {
+                match self.handle.block_on(self.engine.invoke_tool_path_inline(
+                    path,
+                    input,
+                    true,
+                    Some(elicit_val),
+                ))? {
                     ToolExecOutcome::Completed(v) => Ok(v),
                     _ => Err("Unexpected nested elicitation".to_string()),
                 }

@@ -1,7 +1,13 @@
 /target
-Cargo.lock
 .DS_Store
 *.db
 *.db-wal
 *.db-shm
 .link/
+/desktop/target
+
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example

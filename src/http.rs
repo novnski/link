@@ -4,19 +4,18 @@ use crate::engine::{LinkEngine, ResumeResponse};
 use crate::mcp::protocol::handle_mcp_payload;
 use crate::scheduler::spawn_scheduler;
 use axum::{
+    Json, Router,
     body::Bytes,
     extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode},
     response::IntoResponse,
     routing::{delete, get, post},
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
-use tower_http::cors::CorsLayer;
 
 pub fn build_router(engine: LinkEngine) -> Router {
     Router::new()
@@ -27,7 +26,7 @@ pub fn build_router(engine: LinkEngine) -> Router {
                 .get(mcp_get_handler)
                 .delete(mcp_delete_handler),
         )
-        // Core REST API (zero-auth, clean MCP/CLI control plane)
+        // Same authenticated service as /mcp.
         .route("/v1/status", get(status_handler))
         .route("/v1/skills", get(skills_handler).post(skills_post_handler))
         .route("/v1/tools/search", post(tools_search_handler))
@@ -36,7 +35,10 @@ pub fn build_router(engine: LinkEngine) -> Router {
         .route("/v1/tools/execute", post(tools_execute_handler))
         .route("/v1/tools/resume", post(tools_resume_handler))
         .route("/v1/apps", get(apps_list_handler).post(apps_create_handler))
-        .route("/v1/apps/{app}", get(apps_get_handler).delete(apps_delete_handler))
+        .route(
+            "/v1/apps/{app}",
+            get(apps_get_handler).delete(apps_delete_handler),
+        )
         .route("/v1/apps/{app}/source", get(apps_source_handler))
         .route("/v1/apps/{app}/commits", post(apps_commit_handler))
         .route("/v1/apps/{app}/deploy", post(apps_deploy_handler))
@@ -46,7 +48,10 @@ pub fn build_router(engine: LinkEngine) -> Router {
         .route("/v1/apps/import/mcp", post(apps_import_mcp_handler))
         .route("/v1/apps/import/openapi", post(apps_import_openapi_handler))
         .route("/v1/apps/import/graphql", post(apps_import_graphql_handler))
-        .route("/v1/accounts", get(accounts_list_handler).post(accounts_add_handler))
+        .route(
+            "/v1/accounts",
+            get(accounts_list_handler).post(accounts_add_handler),
+        )
         .route("/v1/accounts/{account}", delete(accounts_delete_handler))
         .route("/v1/accounts/link", post(accounts_link_handler))
         .route("/v1/accounts/unlink", post(accounts_unlink_handler))
@@ -54,7 +59,11 @@ pub fn build_router(engine: LinkEngine) -> Router {
         .route("/v1/approvals/{request_id}", post(approvals_decide_handler))
         .route("/v1/activity", get(activity_list_handler))
         .route("/v1/schedules", get(schedules_list_handler))
-        .layer(CorsLayer::permissive())
+        .merge(crate::gateway::routes::routes())
+        .layer(axum::middleware::from_fn_with_state(
+            engine.clone(),
+            crate::gateway::access::guard,
+        ))
         .with_state(engine)
 }
 
@@ -67,6 +76,7 @@ pub async fn serve(engine: LinkEngine) -> Result<(), String> {
         .await
         .map_err(|e| format!("Failed to bind {addr}: {e}"))?;
 
+    crate::cli::daemon::publish(&engine.config)?;
     spawn_scheduler(engine.clone());
 
     let app = build_router(engine);
@@ -97,8 +107,8 @@ async fn shutdown_signal() {
     }
 }
 
-async fn health_handler(State(engine): State<LinkEngine>) -> impl IntoResponse {
-    Json(engine.status_snapshot().await)
+async fn health_handler() -> impl IntoResponse {
+    crate::gateway::routes::service().await
 }
 
 async fn status_handler(State(engine): State<LinkEngine>) -> impl IntoResponse {
@@ -348,7 +358,12 @@ async fn apps_deploy_handler(
 ) -> impl IntoResponse {
     to_api_response(
         engine
-            .deploy_app(&app_id, req.commit.as_deref(), req.files, req.message.as_deref())
+            .deploy_app(
+                &app_id,
+                req.commit.as_deref(),
+                req.files,
+                req.message.as_deref(),
+            )
             .await,
     )
 }
@@ -470,7 +485,10 @@ async fn apps_import_openapi_handler(
             Err(e) => return err_resp(StatusCode::BAD_GATEWAY, &e.to_string()),
         }
     } else {
-        return err_resp(StatusCode::BAD_REQUEST, "Provide either 'spec' or 'specUrl'");
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "Provide either 'spec' or 'specUrl'",
+        );
     };
     to_api_response(
         engine
@@ -540,7 +558,13 @@ async fn accounts_add_handler(
 ) -> impl IntoResponse {
     to_api_response(
         engine
-            .add_account(&req.provider, &req.method, &req.label, req.fields, req.hosts)
+            .add_account(
+                &req.provider,
+                &req.method,
+                &req.label,
+                req.fields,
+                req.hosts,
+            )
             .await,
     )
 }

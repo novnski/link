@@ -42,8 +42,8 @@ impl Config {
             .map(PathBuf::from)
             .unwrap_or_else(default_data_dir);
 
-        let host = env_first(&["LINK_HOST_BIND", "LINK_BIND"])
-            .unwrap_or_else(|| "127.0.0.1".to_string());
+        let host =
+            env_first(&["LINK_HOST_BIND", "LINK_BIND"]).unwrap_or_else(|| "127.0.0.1".to_string());
 
         let port = env_first(&["LINK_PORT", "EXECUTOR_PORT"])
             .and_then(|v| v.parse::<u16>().ok())
@@ -101,6 +101,15 @@ impl Config {
     }
 
     pub fn ensure_dirs(&self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&self.data_dir)?;
+        }
+        #[cfg(not(unix))]
         std::fs::create_dir_all(&self.data_dir)?;
         std::fs::create_dir_all(self.app_db_dir())?;
         Ok(())

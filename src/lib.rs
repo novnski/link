@@ -5,6 +5,7 @@ pub mod connectors;
 pub mod crypto;
 pub mod db;
 pub mod engine;
+pub mod gateway;
 pub mod http;
 pub mod ids;
 pub mod mcp;

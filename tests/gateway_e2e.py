@@ -1,0 +1,421 @@
+"""Executable E2E. Isolated HOME, loopback authorization server, no real customer login."""
+
+import argparse
+import http.client
+import http.server
+import json
+import os
+import secrets
+import socket
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+parser = argparse.ArgumentParser()
+parser.add_argument("binary", type=Path)
+parser.add_argument("--output", type=Path)
+args = parser.parse_args()
+binary = args.binary.resolve()
+os.umask(0o077)
+proof = {}
+
+
+def require(ok, name):
+    if not ok:
+        raise RuntimeError(name)
+    print("PASS", name, flush=True)
+    proof[name] = True
+
+
+class Provider(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        valid = body.get("client_id") == ["test-client"] and self.path == "/token"
+        kind = body.get("grant_type", [""])[0]
+        calls.append(kind)
+        if kind == "refresh_token":
+            time.sleep(0.16)
+            valid = (
+                valid
+                and body.get("refresh_token") == [issued["refresh_token"]]
+                and not rejection.is_set()
+            )
+        elif kind == "authorization_code":
+            valid = (
+                valid
+                and body.get("code") == ["example-code"]
+                and len(body.get("code_verifier", [""])[0]) >= 43
+                and body.get("redirect_uri") == [redirect]
+            )
+        else:
+            valid = False
+        if valid:
+            issued.update(
+                access_token=secrets.token_urlsafe(),
+                refresh_token=secrets.token_urlsafe(),
+            )
+            data = issued
+        else:
+            data = {"error": "invalid_grant"}
+        payload = json.dumps(data).encode()
+        self.send_response(200 if valid else 400)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+def free():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def endpoint(method, path, data=None, auth=True):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        headers = {"Content-Type": "application/json", "Host": "localhost:" + str(port)}
+        if auth:
+            headers["Authorization"] = "Bearer " + token
+        c.request(method, path, None if data is None else json.dumps(data), headers)
+        r = c.getresponse()
+        raw = r.read().decode()
+        for private in [
+            issued["access_token"],
+            issued["refresh_token"],
+            token,
+            "example-code",
+        ]:
+            if private in raw:
+                raise RuntimeError("sensitive response")
+        return (
+            r.status,
+            r.getheader("location"),
+            json.loads(raw) if raw.startswith("{") else {},
+        )
+    finally:
+        c.close()
+
+
+def post(action, **fields):
+    return endpoint(
+        "POST", "/api/gateway/auth/" + action, {"address": "test_mcp", **fields}
+    )[2]
+
+
+def status():
+    return endpoint("GET", "/api/gateway/auth/status")[2]["connections"][0]
+
+
+def browser():
+    for _ in range(100):
+        if (home / "browser").exists():
+            u = urlsplit((home / "browser").read_text())
+            (home / "browser").unlink()
+            return parse_qs(u.query)
+        time.sleep(0.02)
+    raise RuntimeError("No browser authorization")
+
+
+def respond(**values):
+    return endpoint("GET", "/api/oauth/callback?" + urlencode(values), auth=False)[1]
+
+
+def start():
+    global proc
+    proc = subprocess.Popen(
+        [binary, "serve"],
+        env=env,
+        cwd=home,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    for _ in range(100):
+        if proc.poll() is not None:
+            raise RuntimeError("Fixture server startup failed")
+        try:
+            if endpoint("GET", "/api/service")[0] == 200:
+                return
+        except OSError:
+            time.sleep(0.025)
+    raise RuntimeError("Fixture server timed out")
+
+
+def stop():
+    if proc.poll() is None:
+        proc.terminate()
+        proc.wait(timeout=9)
+    errors = proc.stderr.read().decode()
+    require(
+        all(
+            value not in errors
+            for value in [
+                issued["access_token"],
+                issued["refresh_token"],
+                token,
+                "example-code",
+            ]
+        ),
+        "no_secrets_in_logs",
+    )
+
+
+port = free()
+token = secrets.token_urlsafe(32)
+rejection = threading.Event()
+calls = []
+issued = {
+    "access_token": secrets.token_urlsafe(),
+    "refresh_token": secrets.token_urlsafe(),
+    "token_type": "Bearer",
+    "expires_in": 7200,
+    "scope": "read",
+}
+with tempfile.TemporaryDirectory(prefix="executor-private-fixture-") as tmp:
+    home = Path(tmp)
+    folder = home / ".executor"
+    (folder / "server-control").mkdir(parents=True)
+    (folder / "server-control/auth.json").write_text(json.dumps({"token": token}))
+    original = {
+        "access": issued["access_token"],
+        "renew": issued["refresh_token"],
+        "other": "untouched",
+    }
+    (folder / "auth.json").write_text(json.dumps(original))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    opener = home / "mock-browser"
+    opener.write_text('#!/bin/sh\nprintf "%s" "$1" > "$HOME/browser"\n')
+    opener.chmod(0o700)
+    dest = home / "profile"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    issuer = "http://127.0.0.1:" + str(server.server_port)
+    redirect = f"http://localhost:{port}/api/oauth/callback"
+    env = {
+        "HOME": tmp,
+        "PATH": os.environ["PATH"],
+        "LINK_PORT": str(port),
+        "LINK_DATA_DIR": str(dest),
+        "LINK_BROWSER": str(opener),
+        "LINK_ACTIVITY": "off",
+    }
+    db = sqlite3.connect(folder / "data.db")
+    db.executescript("""
+    create table integration (slug,plugin_id,name,description,config,tenant);
+    create table connection (integration,owner,name,tenant,subject,template,provider,item_ids,expires_at,last_health,provider_state,refresh_item_id,oauth_client,oauth_client_owner,oauth_scope,oauth_token_url,row_id,updated_at);
+    create table tool (integration,owner,connection,tenant,subject,name,description,input_schema,output_schema,annotations,plugin_id);
+    create table tool_policy (id,owner,pattern,position,action,tenant);
+    create table oauth_client(slug,owner,subject,tenant,origin_issuer,authorization_url,origin_redirect_uri,grant,token_endpoint_auth_method,origin_integration,client_id,client_secret_item_id,token_url,resource);
+    """)
+    db.execute(
+        "insert into integration values ('test_mcp','mcp','Test','Example',?, 't')",
+        (
+            json.dumps(
+                {
+                    "transport": "remote",
+                    "endpoint": issuer + "/mcp",
+                    "authenticationTemplate": [
+                        {"slug": "oauth", "kind": "oauth2", "scopes": ["read"]}
+                    ],
+                }
+            ),
+        ),
+    )
+    db.execute(
+        """insert into connection values('test_mcp','user','default','t','s','oauth','file','{"token":"access"}',?,null,null,'renew','oauth','user','read',null,'fixture-id',0)""",
+        (int(time.time() * 1000 + 999999),),
+    )
+    db.execute(
+        """insert into oauth_client values('oauth','user','s','t',?,?,?,'authorization_code',null,'test_mcp','test-client',null,?,?)""",
+        (issuer, issuer + "/authorize", redirect, issuer + "/token", issuer + "/mcp"),
+    )
+    db.commit()
+    db.close()
+
+    def cli(*args):
+        proc = subprocess.run(
+            [binary, *args],
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=True,
+        )
+        return json.loads(proc.stdout)
+
+    summary = cli("import-executor", "--from", str(folder), "--dry-run")
+    require(
+        summary["connections"] == 1 and not (dest / "gateway.token").exists(),
+        "dry_run_no_credentials",
+    )
+    cli("import-executor", "--from", str(folder))
+    start()
+    try:
+        require(
+            status()["lastRefreshedAt"] is None and status()["canRefreshSilently"],
+            "unknown_initial_time",
+        )
+        require(
+            endpoint("POST", "/api/gateway/auth/refresh", {}, False)[0] == 401,
+            "guarded_refresh",
+        )
+        require(
+            not post("refresh", url="https://untrusted.invalid")["ok"],
+            "reject_caller_endpoint",
+        )
+        initial_revision = endpoint("GET", "/api/gateway/auth/status")[2]["revision"]
+        with ThreadPoolExecutor(5) as pool:
+            watch = pool.submit(
+                endpoint, "GET", "/api/gateway/auth/status?after=" + initial_revision
+            )
+            time.sleep(0.05)
+            ok = list(pool.map(lambda n: post("refresh", mode="silent"), range(4)))
+            change = watch.result()[2]
+            require(
+                change["revision"] != initial_revision
+                and change["connections"][0]["state"] in ("refreshing", "connected"),
+                "live_display_notified",
+            )
+        require(
+            all(x.get("ok") for x in ok) and len(calls) == 1, "single_flight_refresh"
+        )
+        saved = json.loads((folder / "auth.json").read_text())
+        require(saved == original, "source_unchanged")
+        require(issued["refresh_token"] != original["renew"], "credential_rotation")
+        require(
+            cli("auth", "status", "test_mcp", "--json")["connections"][0] == status(),
+            "same_cli_status",
+        )
+        require(
+            cli("auth", "refresh", "test_mcp", "--silent", "--json")["connections"][0][
+                "state"
+            ]
+            == "connected",
+            "reuse_rotated_credential",
+        )
+        first = status()["lastRefreshedAt"]
+        require(first and status()["lastMethod"] == "refresh_token", "success_time")
+        rejection.set()
+        require(
+            post("refresh")["data"]["state"] == "waiting_for_browser",
+            "rejected_grant_falls_back",
+        )
+        q = browser()
+        require(
+            q["redirect_uri"] == [redirect]
+            and q["code_challenge_method"] == ["S256"]
+            and q["scope"] == ["read"],
+            "bound_browser_flow",
+        )
+        require(
+            post("refresh")["data"]["state"] == "waiting_for_browser"
+            and not (home / "browser").exists(),
+            "duplicate_browser_request",
+        )
+        state = q["state"][0]
+        require(
+            respond(state="wrong", code="example-code").endswith("failed")
+            and status()["pendingUntil"],
+            "reject_wrong_state",
+        )
+        require(
+            respond(state=state, error="access_denied").endswith("failed")
+            and status()["lastRefreshedAt"] == first
+            and json.loads((folder / "auth.json").read_text()) == saved,
+            "denial_preserves_previous_token_and_time",
+        )
+        post("refresh", mode="browser")
+        state = browser()["state"][0]
+        require(
+            post("cancel")["ok"]
+            and respond(state=state, code="example-code").endswith("failed"),
+            "cancel_and_reject_late_callback",
+        )
+        post("refresh", mode="browser")
+        state = browser()["state"][0]
+        require(
+            respond(
+                state=state, iss="https://other.invalid", code="example-code"
+            ).endswith("failed")
+            and status()["lastRefreshedAt"] == first,
+            "reject_wrong_issuer",
+        )
+        post("refresh", mode="browser")
+        state = browser()["state"][0]
+        waiting = endpoint("GET", "/api/gateway/auth/status")[2]
+        with ThreadPoolExecutor(1) as pool:
+            watch = pool.submit(
+                endpoint, "GET", "/api/gateway/auth/status?after=" + waiting["revision"]
+            )
+            time.sleep(0.04)
+            require(
+                respond(state=state, iss=issuer, code="example-code").endswith(
+                    "connected"
+                ),
+                "valid_browser_callback",
+            )
+            changed = watch.result()[2]
+        if changed["connections"][0]["state"] == "exchanging":
+            changed = endpoint(
+                "GET", "/api/gateway/auth/status?after=" + changed["revision"]
+            )[2]
+        renewed = status()["lastRefreshedAt"]
+        require(
+            changed["connections"][0]["lastRefreshedAt"] == renewed
+            and changed["connections"][0]["state"] == "connected",
+            "callback_published_timestamp",
+        )
+        view = endpoint("GET", "/api/gateway/catalog")[2]
+        require(view["servers"][0]["auth"] == status(), "display_snapshot_matches_cli")
+        require(
+            renewed != first
+            and status()["lastMethod"] == "browser"
+            and calls.count("authorization_code") == 1,
+            "one_successful_exchange",
+        )
+        require(
+            respond(state=state, code="example-code").endswith("failed"),
+            "reject_replay",
+        )
+        stop()
+        start()
+        require(
+            status()["lastRefreshedAt"] == renewed and not status()["pendingUntil"],
+            "timestamp_survives_restart",
+        )
+        disk = b"".join(f.read_bytes() for f in dest.glob("link.db*"))
+        require(
+            all(
+                v.encode() not in disk
+                for v in [
+                    token,
+                    state,
+                    "example-code",
+                    issued["access_token"],
+                    issued["refresh_token"],
+                    original["access"],
+                    original["renew"],
+                ]
+            ),
+            "vault_secrets_not_in_plaintext",
+        )
+        require(
+            all(
+                ((dest / file).stat().st_mode & 0o777) == 0o600
+                for file in ["gateway.token", "keys.json"]
+            ),
+            "private_key_files",
+        )
+    finally:
+        stop()
+        server.shutdown()
+        server.server_close()
+if args.output:
+    args.output.write_text(json.dumps(proof, indent=2) + "\n")

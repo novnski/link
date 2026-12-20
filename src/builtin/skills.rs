@@ -15,6 +15,10 @@ Read Link's built-in skills with `skills({ app: "link", name: "code-mode" })` or
 
 Write a JavaScript program for `execute` when one call's result feeds another, or when a large result should be filtered before returning. Inside `execute`, `tools.<slug>.<tool>(input)`, `tools.search(...)`, and `tools.search.describe({ paths })` are async functions. Return only the data you need. When `call` or `execute` pauses for approval or input, show the request to the user and call `resume`; never repeat the call or rerun the program.
 
+## Saved connections
+
+Read saved addresses with `await tools.link.coreTools.connections.list({})`. The alias `tools.executor` also works. Use `tools.search({query,limit})`, `tools.describe.tool({path})`, then `tools[path](input)`. For saved MCP calls check result.ok before using result.data and check upstream isError. Use `tools.link.coreTools.connections.authStatus({address})` and `refreshToken({address,mode:"silent"})` in that namespace. Only open browser sign-in with user permission. Never ask for private codes or replay a mutation on failure.
+
 ## Manage apps
 
 Use the built-in `link` app (`tools.link.*`) or the `link` CLI to create, deploy, rollback, or delete apps, or import any remote MCP server, OpenAPI spec, or GraphQL API."#;

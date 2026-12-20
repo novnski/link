@@ -1,6 +1,6 @@
 use crate::config::Config;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -24,15 +24,8 @@ pub async fn start_daemon(config: &Config) -> Result<Value, String> {
         }));
     }
 
-    let exe = std::env::current_exe().map_err(|e| format!("Cannot resolve current executable: {e}"))?;
-    let log_file = config.data_dir.join("daemon.log");
-    let out_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_file)
-        .map_err(|e| format!("Failed to open daemon log: {e}"))?;
-    let err_file = out_file.try_clone().map_err(|e| e.to_string())?;
-
+    let exe =
+        std::env::current_exe().map_err(|e| format!("Cannot resolve current executable: {e}"))?;
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg("serve")
         .arg("--bind")
@@ -47,8 +40,8 @@ pub async fn start_daemon(config: &Config) -> Result<Value, String> {
             crate::config::ApprovalMode::Model => "model",
         })
         .stdin(Stdio::null())
-        .stdout(Stdio::from(out_file))
-        .stderr(Stdio::from(err_file));
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
 
     #[cfg(unix)]
     {
@@ -66,21 +59,10 @@ pub async fn start_daemon(config: &Config) -> Result<Value, String> {
         .map_err(|e| format!("Failed to spawn background daemon: {e}"))?;
     let pid = child.id();
 
-    let rec = ServiceRecord {
-        pid,
-        url: config.base_url(),
-        host: config.host.clone(),
-        port: config.port,
-        version: env!("CARGO_PKG_VERSION").to_string(),
-    };
-    let _ = std::fs::write(
-        config.service_file_path(),
-        serde_json::to_string_pretty(&rec).unwrap_or_default(),
-    );
-    let _ = std::fs::write(config.pid_file_path(), pid.to_string());
-
     // Wait up to 5 seconds for /health to respond
     let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_millis(500))
         .build()
         .map_err(|e| e.to_string())?;
@@ -90,6 +72,9 @@ pub async fn start_daemon(config: &Config) -> Result<Value, String> {
             && resp.status().is_success()
         {
             let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+            if body["pid"] != pid {
+                return Err("The endpoint belongs to another process".into());
+            }
             return Ok(json!({
                 "status": "started",
                 "pid": pid,
@@ -102,9 +87,24 @@ pub async fn start_daemon(config: &Config) -> Result<Value, String> {
     }
 
     Err(format!(
-        "Daemon spawned (pid {pid}) but did not become healthy at {health_url}. Check {}",
-        log_file.display()
+        "Service {pid} did not become ready at {health_url}"
     ))
+}
+
+pub fn publish(config: &Config) -> Result<(), String> {
+    let pid = std::process::id();
+    let rec = ServiceRecord {
+        pid,
+        url: config.base_url(),
+        host: config.host.clone(),
+        port: config.port,
+        version: env!("CARGO_PKG_VERSION").into(),
+    };
+    let temp = config.data_dir.join(format!(".service-{pid}"));
+    std::fs::write(&temp, serde_json::to_vec(&rec).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    std::fs::rename(temp, config.service_file_path()).map_err(|e| e.to_string())?;
+    std::fs::write(config.pid_file_path(), pid.to_string()).map_err(|e| e.to_string())
 }
 
 pub async fn stop_daemon(config: &Config) -> Result<Value, String> {
@@ -119,6 +119,15 @@ pub async fn stop_daemon(config: &Config) -> Result<Value, String> {
         return Ok(json!({ "status": "stopped", "pid": pid, "wasRunning": false }));
     }
 
+    if pid <= 1
+        || probe_running_daemon(config)
+            .await
+            .as_ref()
+            .and_then(|h| h["pid"].as_u64())
+            != Some(pid as u64)
+    {
+        return Err("Refusing to stop an unverified process".into());
+    }
     #[cfg(unix)]
     unsafe {
         libc::kill(pid as i32, libc::SIGTERM);
@@ -169,10 +178,16 @@ pub async fn probe_running_daemon(config: &Config) -> Option<Value> {
         return None;
     }
     let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_millis(400))
         .build()
         .ok()?;
-    let resp = client.get(format!("{}/health", rec.url)).send().await.ok()?;
+    let resp = client
+        .get(format!("{}/health", rec.url))
+        .send()
+        .await
+        .ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -207,6 +222,9 @@ fn read_pid(config: &Config) -> Option<u32> {
 }
 
 fn process_alive(pid: u32) -> bool {
+    if pid <= 1 || pid > i32::MAX as u32 {
+        return false;
+    }
     #[cfg(unix)]
     unsafe {
         libc::kill(pid as i32, 0) == 0

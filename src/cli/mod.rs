@@ -1,4 +1,5 @@
 pub mod daemon;
+mod gateway;
 
 use crate::config::{ApprovalMode, Config};
 use crate::connectors::McpConnectorConfig;
@@ -8,7 +9,7 @@ use crate::http;
 use crate::mcp::stdio;
 use crate::tui;
 use clap::{Parser, Subcommand};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
@@ -39,6 +40,25 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
+    /// Import an existing single-user Executor profile into Link's encrypted store.
+    ImportExecutor {
+        #[arg(long)]
+        from: PathBuf,
+        #[arg(long)]
+        helpers: Option<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// List saved MCP connections on the live gateway.
+    Connections,
+    /// Inspect or renew downstream credentials on the running gateway.
+    Auth {
+        #[command(subcommand)]
+        action: gateway::AuthAction,
+    },
+    /// Name and access level of the active gateway.
+    Whoami,
+
     /// Open the interactive keyboard TUI dashboard
     #[command(alias = "ui")]
     Tui,
@@ -411,6 +431,50 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         }
     };
 
+    if let Commands::ImportExecutor {
+        from,
+        helpers,
+        dry_run,
+    } = &command
+    {
+        if cli.server.is_some() || daemon::probe_running_daemon(&config).await.is_some() {
+            return Err("Use an offline local profile for migration".into());
+        }
+        let engine = LinkEngine::open(config)?;
+        let result = crate::gateway::migrate::import(&engine, from, helpers.as_deref(), *dry_run)?;
+        print_json(&result);
+        return Ok(());
+    }
+    if matches!(
+        command,
+        Commands::Auth { .. } | Commands::Connections | Commands::Whoami
+    ) {
+        let url = cli
+            .server
+            .clone()
+            .or_else(|| daemon::read_service_url(&config))
+            .ok_or("Start Link first with link service start")?;
+        if let Commands::Auth { action } = command {
+            return gateway::auth(&config, &url, action).await;
+        }
+        let http = crate::gateway::access::client(&config, &url)?;
+        let data = if matches!(command, Commands::Whoami) {
+            let mut access = gateway::get(&http, format!("{url}/mcp/whoami")).await?;
+            access["mcp"] = json!(format!("{url}/mcp"));
+            access["host"] = json!(url);
+            access
+        } else {
+            let response = gateway::get(&http, format!("{url}/api/gateway/catalog")).await?;
+            let mut rows = response["servers"].as_array().cloned().unwrap_or_default();
+            for row in &mut rows {
+                row["tools"] = row["toolCount"].clone();
+                row["lastRefreshedAt"] = row["auth"]["lastRefreshedAt"].clone();
+            }
+            json!({"version":env!("CARGO_PKG_VERSION"),"connections":rows,"status":"completed","execution":{"ok":true,"value":rows}})
+        };
+        print_json(&data);
+        return Ok(());
+    }
     // Handle commands that manage the server/daemon/TUI directly
     match command {
         Commands::Serve {
@@ -421,6 +485,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             config.host = bind;
             config.port = port;
             config.approval_mode = approvals;
+            crate::gateway::access::protect(&config)?;
             let engine = LinkEngine::open(config.clone())?;
             eprintln!(
                 "link v{} listening on http://{}:{} (MCP: http://{}:{}/mcp, approvals: {:?})",
@@ -464,13 +529,13 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         }
         Commands::Mcp => {
             if let Some(ref srv) = cli.server {
-                return stdio::run_stdio_proxy(srv).await;
+                return stdio::run_stdio_proxy(srv, &config).await;
             }
             if !cli.standalone
                 && let Some(url) = daemon::read_service_url(&config)
                 && daemon::probe_running_daemon(&config).await.is_some()
             {
-                return stdio::run_stdio_proxy(&url).await;
+                return stdio::run_stdio_proxy(&url, &config).await;
             }
             let engine = LinkEngine::open(config)?;
             stdio::run_stdio_server(engine).await
@@ -495,7 +560,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             };
 
             let out = if let Some(url) = remote_url {
-                dispatch_remote(&url, other).await?
+                dispatch_remote(&config, &url, other).await?
             } else {
                 let engine = LinkEngine::open(config)?;
                 dispatch_local(&engine, other).await?
@@ -662,7 +727,9 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
                     .deploy_app(&app, commit.as_deref(), src, Some(&message))
                     .await
             }
-            AppsAction::Rollback { app, deployment } => engine.rollback_app(&app, &deployment).await,
+            AppsAction::Rollback { app, deployment } => {
+                engine.rollback_app(&app, &deployment).await
+            }
             AppsAction::History { app } => {
                 let rec = engine
                     .db
@@ -759,8 +826,7 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
                 fields_file,
                 hosts,
             } => {
-                let fields_val =
-                    read_json_input(fields.as_deref(), fields_file.as_deref())?;
+                let fields_val = read_json_input(fields.as_deref(), fields_file.as_deref())?;
                 let hosts_opt = if hosts.is_empty() { None } else { Some(hosts) };
                 engine
                     .add_account(&provider, &method, &label, fields_val, hosts_opt)
@@ -822,12 +888,9 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
     }
 }
 
-async fn dispatch_remote(base_url: &str, cmd: Commands) -> Result<Value, String> {
+async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Result<Value, String> {
     let base = base_url.trim_end_matches('/');
-    let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(320))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let http = crate::gateway::access::client(config, base)?;
 
     let resp = match cmd {
         Commands::Status => http.get(format!("{base}/v1/status")).send().await,
@@ -1138,9 +1201,7 @@ async fn dispatch_remote(base_url: &str, cmd: Commands) -> Result<Value, String>
         .await
         .map_err(|e| format!("Invalid JSON response from {base}: {e}"))?;
     if !status.is_success() {
-        let msg = val["error"]["message"]
-            .as_str()
-            .unwrap_or("Request failed");
+        let msg = val["error"]["message"].as_str().unwrap_or("Request failed");
         return Err(format!("HTTP {}: {msg}", status.as_u16()));
     }
     Ok(val)
