@@ -35,6 +35,7 @@ pub struct Config {
     pub max_tool_calls: usize,
     pub max_result_bytes: usize,
     pub tool_mode: Option<String>,
+    pub native_prompts: bool,
     pub mcp_profile: Option<String>,
     pub direct_max_tools: usize,
     pub timeout_ms: u64,
@@ -89,6 +90,7 @@ impl Config {
             approval_mode,
             max_tool_calls,
             mcp_profile: None,
+            native_prompts: false,
             tool_mode: env_first(&["LINK_TOOL_MODE"]),
             direct_max_tools: env_first(&["LINK_DIRECT_MAX_TOOLS"])
                 .and_then(|s| s.parse::<usize>().ok())

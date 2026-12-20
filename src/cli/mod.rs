@@ -156,6 +156,8 @@ pub enum Commands {
 
     /// Serve MCP over stdio (for Claude Code, Codex, Cursor, etc.)
     Mcp {
+        #[arg(long,value_parser=["native","model"],default_value="model")]
+        elicitation_mode: String,
         #[arg(long)]
         profile: Option<String>,
         #[arg(long,value_parser=["codemode","per-app","direct"])]
@@ -830,7 +832,12 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             print_json(&out);
             Ok(())
         }
-        Commands::Mcp { tool_mode, profile } => {
+        Commands::Mcp {
+            tool_mode,
+            profile,
+            elicitation_mode,
+        } => {
+            config.native_prompts = elicitation_mode == "native";
             if profile
                 .as_deref()
                 .is_some_and(|s| !crate::ids::validate_slug(s))

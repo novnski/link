@@ -1140,6 +1140,7 @@ dependencies = [
  "clap",
  "cron",
  "crossterm",
+ "futures-util",
  "hex",
  "keyring",
  "libc",

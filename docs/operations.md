@@ -169,3 +169,9 @@ The authenticated `/v1/diagnostics` endpoint reports discovery times and recent 
 ## Local browser review
 
 Use `tools.link.accounts.createConnectLink` with the app slug, requirement, scope and method. Give the resulting local link to the account owner. Only the browser submits credentials. For interactive decisions use `/mcp?elicitation_mode=browser`. Open the returned approval URL, review the redacted input and choose an action. A subsequent MCP resume with just the request ID collects the result once. Links expire after ten minutes and are valid only on the loopback gateway.
+
+## Native prompts and remembered approvals
+
+Use `link approvals decide ID accept --scope session` for a timed grant or choose `once` or `always`. Review expiry with `link approvals grants`, clear timed grants with `link approvals grants clear` or revoke all remembered choices with `clear-all`. Session length defaults to one hour and can be set with `LINK_APPROVAL_SESSION_SECONDS`. TUI shortcuts on Approvals are a, s, w and c. MCP resume never creates a remembered grant.
+
+For interactive clients, use `link mcp --elicitation-mode native` or `/mcp?elicitation_mode=native`. Advertise elicitation at initialization. HTTP clients must send the returned session ID, accept event streams and POST responses to server form requests on that session. The original call completes on the open stream.

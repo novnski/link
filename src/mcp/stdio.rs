@@ -6,6 +6,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 /// Serve MCP over stdio (newline-delimited JSON-RPC 2.0) directly in-process.
 /// Used by `link mcp --standalone` or when no background server is targeted.
 pub async fn run_stdio_server(engine: LinkEngine) -> Result<(), String> {
+    let mut prompts = super::interactive::Bridge::default();
+    prompts.enabled = engine.config.native_prompts;
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
     let mut lines = BufReader::new(stdin).lines();
@@ -33,7 +35,8 @@ pub async fn run_stdio_server(engine: LinkEngine) -> Result<(), String> {
             }
         };
 
-        if let Some(resp) = handle_mcp_payload(&engine, parsed).await {
+        if let Some(resp) = handle_mcp_payload(&engine, prompts.input(parsed)).await {
+            let resp = prompts.output(resp);
             let out = format!("{resp}\n");
             stdout
                 .write_all(out.as_bytes())
@@ -51,6 +54,8 @@ pub async fn run_stdio_proxy(
     server_url: &str,
     config: &crate::config::Config,
 ) -> Result<(), String> {
+    let mut prompts = super::interactive::Bridge::default();
+    prompts.enabled = config.native_prompts;
     let mut mcp_url = format!("{}/mcp", server_url.trim_end_matches('/'));
     if let Some(profile) = &config.mcp_profile {
         mcp_url.push_str(&format!("/{profile}"));
@@ -86,6 +91,7 @@ pub async fn run_stdio_proxy(
             }
         };
 
+        let parsed = prompts.input(parsed);
         let init = parsed["method"] == "initialize";
         if init {
             headers.clear();
@@ -143,6 +149,7 @@ pub async fn run_stdio_proxy(
                 "jsonrpc": "2.0", "id":id, "error":{"code":-32000,"message": message}
             })
         });
+        let packet = prompts.output(packet);
         stdout
             .write_all(format!("{packet}\n").as_bytes())
             .await

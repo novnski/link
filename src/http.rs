@@ -191,6 +191,12 @@ async fn mcp_post_handler(
                 .into_response();
         }
     };
+    if options
+        .get("elicitation_mode")
+        .is_some_and(|s| s == "native")
+    {
+        return crate::mcp::interactive::native_http(engine, payload, &headers).await;
+    }
     let mut resp = match handle_mcp_payload(&engine, payload).await {
         Some(mut r) => {
             if options

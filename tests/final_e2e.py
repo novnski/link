@@ -216,6 +216,112 @@ export default defineApp({user:{accounts:{sample:svc}}},{tools:router({test:quer
     check("49 MCP cannot remember", not cli("approvals", "grants")["grants"])
 
 
+def forwarding():
+    setup = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {"elicitation": {"form": {}}},
+        },
+    }
+
+    def invocation(op="write"):
+        return {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "call",
+                "arguments": {
+                    "calls": {
+                        "path": "tools.demo." + op,
+                        "input": {"target": "go"} if op == "write" else {},
+                    }
+                },
+            },
+        }
+
+    with subprocess.Popen(
+        [binary, "mcp", "--elicitation-mode", "native"],
+        env=env,
+        cwd=root,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as child:
+
+        def send(v):
+            child.stdin.write(json.dumps(v) + "\n")
+            child.stdin.flush()
+            return json.loads(child.stdout.readline())
+
+        send(setup)
+        check(
+            "49 native resume hidden",
+            all(
+                t["name"] != "resume"
+                for t in send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})[
+                    "result"
+                ]["tools"]
+            ),
+        )
+        for action, op in [
+            ("accept", "write"),
+            ("decline", "write"),
+            ("cancel", "prompt"),
+            ("accept", "prompt"),
+        ]:
+            q = send(invocation(op))
+            check("49 stdio prompt " + action, q["method"] == "elicitation/create")
+            done = send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": q["id"],
+                    "result": {"action": action, "content": {"name": "fixture"}},
+                }
+            )
+            check(
+                "49 inline " + op + " " + action,
+                done["id"] == 5
+                and done["result"]["structuredContent"]["status"] == "completed",
+            )
+        child.stdin.close()
+        child.wait(4)
+    endpoint = base + "/mcp?elicitation_mode=native"
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + key,
+        "Accept": "application/json, text/event-stream",
+    }
+
+    def post(body):
+        return urlopen(Request(endpoint, json.dumps(body).encode(), headers), timeout=6)
+
+    with post(setup) as response:
+        headers["Mcp-Session-Id"] = response.headers["Mcp-Session-Id"]
+    with post(invocation()) as events:
+
+        def frame():
+            while True:
+                line = events.readline()
+                if line.startswith(b"data:"):
+                    return json.loads(line[5:])
+                if not line:
+                    raise RuntimeError("SSE closed")
+
+        elicit = frame()
+        with post(
+            {"jsonrpc": "2.0", "id": elicit["id"], "result": {"action": "accept"}}
+        ) as r:
+            check("49 SSE answer", r.status == 202)
+        check(
+            "49 SSE original call resumed",
+            frame()["result"]["structuredContent"]["execution"]["ok"],
+        )
+
+
 def profiles():
     global owner, reader
     owner = cli("profiles", "create", "one", "--allow", "demo")["token"]
@@ -570,6 +676,7 @@ with tempfile.TemporaryDirectory(prefix="link-final-") as tmp:
         deploy("other", APP)
         profiles()
         links_and_grants()
+        forwarding()
         clients()
         upstream_checks()
         workspace()

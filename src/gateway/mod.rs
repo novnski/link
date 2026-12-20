@@ -19,6 +19,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default)]
 pub struct Gateway {
+    pub(crate) interactive: crate::mcp::interactive::Interactive,
     pub(crate) pages: crate::web::Pages,
     pub access: Option<String>,
     pub sessions: sessions::Pool,
