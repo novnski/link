@@ -51,6 +51,8 @@ pub async fn start_daemon(config: &Config) -> Result<Value, String> {
         std::env::current_exe().map_err(|e| format!("Cannot resolve current executable: {e}"))?;
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg("serve")
+        .arg("--key-storage")
+        .arg(&config.key_storage)
         .arg("--bind")
         .arg(&config.host)
         .arg("--port")

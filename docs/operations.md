@@ -151,3 +151,11 @@ Placement-bound handles expire after 60 seconds within the invocation. Link refu
 ## Search index
 
 Discovery indexes public tool metadata in SQLite FTS5 using weighted BM25 ranking. The last query term supports prefix search. Exact paths and tool names receive priority. The index stores top-level input names and descriptions, excluding full schemas, call inputs and query history. Deployment, rollback, import, refresh and removal update the corresponding entries.
+
+## Client access and profile keys
+
+Use `link profiles create coding --allow github,linear --read-only` to create a restricted `/mcp/coding` endpoint. Store its bearer immediately. Link retains a hash. Use `profiles edit`, `list`, `rotate-token` and `delete` to manage access. A member may be an app slug, a full saved connection address or `*`. Named profiles omit administrative builtins. Use `link mcp --profile coding` for local stdio.
+
+Inspect `link clients`, then preview `link connect --client cursor,codex --profile coding --dry-run`. Omit the dry-run flag to back up each file and verify initialization. Use `link disconnect cursor codex` to remove the Link entries. The default transport is stdio. Codex HTTP setup uses `LINK_SERVER_TOKEN` from the client environment.
+
+New interactive profiles use native key storage on macOS and Windows. Linux uses the Secret Service via secret-tool when available. Headless and CI profiles can choose `LINK_KEY_STORAGE=file`. Existing key files continue to work. Stop Link and back up your entire private profile before migrating. Check `link keys status`, then run `link keys migrate-to-keychain` or `link keys export-to-file`. The keychain entry is specific to the canonical profile path. Export before moving it. An explicit `LINK_ENCRYPTION_KEY` takes precedence.

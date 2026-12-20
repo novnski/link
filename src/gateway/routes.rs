@@ -10,6 +10,7 @@ use std::time::Duration;
 pub fn routes() -> Router<LinkEngine> {
     Router::new()
  .route("/api/service",get(service))
+ .route("/api/gateway/profiles",post(profiles))
  .route("/mcp/whoami",get(||async{Json(json!({"organization":null,"access":{"kind":"all"},"mode":"model","toolMode":"legacy"}))}))
  .route("/v1/tui",get(tui))
  .route("/api/gateway/catalog",get(catalog))
@@ -124,4 +125,8 @@ async fn callback(
 
 async fn manage(State(e): State<LinkEngine>, Json(args): Json<Value>) -> Json<Value> {
     respond(e.manage_connection(&args).await)
+}
+
+async fn profiles(State(e): State<LinkEngine>, Json(v): Json<Value>) -> Json<Value> {
+    respond(e.profile_control(&v))
 }

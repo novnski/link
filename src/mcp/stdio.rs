@@ -52,6 +52,9 @@ pub async fn run_stdio_proxy(
     config: &crate::config::Config,
 ) -> Result<(), String> {
     let mut mcp_url = format!("{}/mcp", server_url.trim_end_matches('/'));
+    if let Some(profile) = &config.mcp_profile {
+        mcp_url.push_str(&format!("/{profile}"));
+    }
     if let Some(mode) = &config.tool_mode {
         mcp_url.push_str(&format!("?tool_mode={mode}"));
     }

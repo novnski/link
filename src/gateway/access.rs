@@ -142,7 +142,13 @@ pub async fn guard(State(engine): State<LinkEngine>, req: Request, next: Next) -
             .get("authorization")
             .and_then(|v| v.as_bytes().strip_prefix(b"Bearer "))
             .unwrap_or_default();
-        if !bool::from(raw.ct_eq(key.as_bytes())) {
+        if !bool::from(raw.ct_eq(key.as_bytes()))
+            && !req
+                .uri()
+                .path()
+                .strip_prefix("/mcp/")
+                .is_some_and(|slug| engine.profile(slug, Some(raw)).is_ok())
+        {
             return StatusCode::UNAUTHORIZED.into_response();
         }
     }

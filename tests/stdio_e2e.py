@@ -130,6 +130,7 @@ with tempfile.TemporaryDirectory(prefix="link-scope-") as folder:
         port = s.getsockname()[1]
     env = {
         "HOME": str(root),
+        "LINK_KEY_STORAGE": "file",
         "LINK_DATA_DIR": str(profile),
         "LINK_PORT": str(port),
         "PATH": os.environ["PATH"],

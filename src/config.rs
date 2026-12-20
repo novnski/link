@@ -27,6 +27,7 @@ impl std::str::FromStr for ApprovalMode {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub data_dir: PathBuf,
+    pub key_storage: String,
     pub private_hosts: Vec<String>,
     pub host: String,
     pub port: u16,
@@ -34,6 +35,7 @@ pub struct Config {
     pub max_tool_calls: usize,
     pub max_result_bytes: usize,
     pub tool_mode: Option<String>,
+    pub mcp_profile: Option<String>,
     pub direct_max_tools: usize,
     pub timeout_ms: u64,
     pub js_memory_limit_bytes: usize,
@@ -74,6 +76,7 @@ impl Config {
 
         Self {
             data_dir,
+            key_storage: env_first(&["LINK_KEY_STORAGE"]).unwrap_or_else(|| "auto".into()),
             private_hosts: env_first(&["LINK_ALLOW_PRIVATE_HOSTS"])
                 .unwrap_or_default()
                 .split(',')
@@ -85,6 +88,7 @@ impl Config {
             port,
             approval_mode,
             max_tool_calls,
+            mcp_profile: None,
             tool_mode: env_first(&["LINK_TOOL_MODE"]),
             direct_max_tools: env_first(&["LINK_DIRECT_MAX_TOOLS"])
                 .and_then(|s| s.parse::<usize>().ok())

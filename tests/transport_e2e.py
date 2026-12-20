@@ -201,6 +201,7 @@ with tempfile.TemporaryDirectory(prefix="link-transport-") as tmp:
     env = {
         "HOME": tmp,
         "PATH": os.environ["PATH"],
+        "LINK_KEY_STORAGE": "file",
         "LINK_DATA_DIR": tmp,
         "LINK_PORT": str(listen_port),
         "LINK_HOST_BIND": "invalid-address",

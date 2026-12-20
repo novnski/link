@@ -56,11 +56,17 @@ pub(super) async fn catalog(engine: &LinkEngine) -> Result<Catalog, String> {
     apps.sort_by_key(|a| (a.kind == "builtin", a.slug.clone()));
     let mut truncated = false;
     'apps: for app in apps {
+        if !engine.includes(&app, None) {
+            continue;
+        }
         let Ok(mut manifest) = engine.load_app_manifest(&app).await else {
             continue;
         };
         manifest.tools.sort_by(|a, b| a.name.cmp(&b.name));
         for t in manifest.tools {
+            if !engine.includes(&app, Some(&t.name)) {
+                continue;
+            }
             let full = format!("{}.{}", app.slug, t.name);
             let path = format!("tools.{full}");
             let (prefix, leaf) = if app.kind == "saved-mcp" {

@@ -40,6 +40,7 @@ def call(*args, cwd=None, fail=False):
 
 with tempfile.TemporaryDirectory(prefix="link-service-e2e-") as base:
     env = {k: os.environ[k] for k in ("HOME", "PATH")}
+    env["LINK_KEY_STORAGE"] = "file"
     profile = Path(base, "gateway").resolve()
     sibling = Path(base, "other").resolve()
     with socket.socket() as s:

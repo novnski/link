@@ -887,6 +887,7 @@ with tempfile.TemporaryDirectory(prefix="link-acceptance-") as tmp:
         "PATH": os.environ["PATH"],
         "HOME": tmp,
         "LINK_ALLOW_PRIVATE_HOSTS": "127.0.0.1",
+        "LINK_KEY_STORAGE": "file",
         "LINK_DATA_DIR": str(profile),
         "LINK_PORT": str(port),
         "PRIVATE_PARENT": "fixture",

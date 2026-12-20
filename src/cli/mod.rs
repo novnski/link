@@ -1,3 +1,4 @@
+pub(crate) mod clients;
 pub mod daemon;
 pub(crate) mod gateway;
 #[cfg(target_os = "macos")]
@@ -24,6 +25,8 @@ use std::path::{Path, PathBuf};
     long_about = "Link runs TypeScript/JavaScript apps, remote MCP proxies, OpenAPI specs, and GraphQL APIs behind one MCP endpoint (/mcp or stdio) with encrypted downstream credentials and sub-10MB RAM."
 )]
 pub struct Cli {
+    #[arg(long,global=true,value_parser=["file","os","auto"])]
+    pub key_storage: Option<String>,
     /// Connect to a running Link server URL instead of operating locally
     #[arg(long, global = true, env = "LINK_SERVER")]
     pub server: Option<String>,
@@ -42,9 +45,37 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
+    Keys {
+        #[arg(value_parser=["status","migrate-to-keychain","export-to-file"])]
+        action: String,
+        #[arg(long)]
+        keep_file: bool,
+    },
+    Clients,
+    Connect {
+        #[arg(long = "client", value_delimiter = ',')]
+        clients: Vec<String>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        profile: Option<String>,
+        #[arg(long,default_value="stdio",value_parser=["stdio","http"])]
+        transport: String,
+    },
+    Disconnect {
+        clients: Vec<String>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
     #[cfg(unix)]
     #[command(hide = true)]
-    TerminalJob { socket: PathBuf },
+    TerminalJob {
+        socket: PathBuf,
+    },
     /// Import an existing single-user Executor profile into Link's encrypted store.
     ImportExecutor {
         #[arg(long)]
@@ -64,6 +95,20 @@ pub enum Commands {
         #[arg(long)]
         confirm: Option<String>,
     },
+    /// Manage isolated MCP profiles and rotate scoped access tokens.
+    Profiles {
+        #[arg(value_parser=["list","create","edit","delete","rotate-token"])]
+        action: String,
+        slug: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        allow: Option<Vec<String>>,
+        #[arg(long,num_args=0..=1,default_missing_value="true")]
+        read_only: Option<bool>,
+        #[arg(long)]
+        tool_mode: Option<String>,
+        #[arg(long)]
+        max_result_bytes: Option<usize>,
+    },
     /// List saved MCP connections on the live gateway.
     Connections,
     /// Change a full tool path or connection address. Omit the action to inspect.
@@ -73,7 +118,9 @@ pub enum Commands {
         action: Option<String>,
     },
     /// Fetch the current tool list for one connection, retaining its access rules.
-    Refresh { connection: String },
+    Refresh {
+        connection: String,
+    },
     /// Open the installed GPUI desktop client.
     Desktop,
     /// Inspect or renew downstream credentials on the running gateway.
@@ -109,6 +156,8 @@ pub enum Commands {
 
     /// Serve MCP over stdio (for Claude Code, Codex, Cursor, etc.)
     Mcp {
+        #[arg(long)]
+        profile: Option<String>,
         #[arg(long,value_parser=["codemode","per-app","direct"])]
         tool_mode: Option<String>,
     },
@@ -470,6 +519,9 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         config.data_dir = dir;
     }
 
+    if let Some(mode) = cli.key_storage {
+        config.key_storage = mode;
+    }
     config.load_profile_options()?;
     // Default command when invoked as bare `link`
     let command = match cli.command {
@@ -483,6 +535,57 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         }
     };
 
+    match &command {
+        Commands::Keys { action, keep_file } => {
+            print_json(&crate::keys::manage(&config, action, *keep_file)?);
+            return Ok(());
+        }
+        Commands::Clients => {
+            print_json(&clients::run(&config, "clients", &[], false, true, None, "stdio").await?);
+            return Ok(());
+        }
+        Commands::Connect {
+            clients,
+            all,
+            dry_run,
+            profile,
+            transport,
+        } => {
+            print_json(
+                &clients::run(
+                    &config,
+                    "connect",
+                    clients,
+                    *all,
+                    *dry_run,
+                    profile.clone(),
+                    transport,
+                )
+                .await?,
+            );
+            return Ok(());
+        }
+        Commands::Disconnect {
+            clients,
+            all,
+            dry_run,
+        } => {
+            print_json(
+                &clients::run(
+                    &config,
+                    "disconnect",
+                    clients,
+                    *all,
+                    *dry_run,
+                    None,
+                    "stdio",
+                )
+                .await?,
+            );
+            return Ok(());
+        }
+        _ => {}
+    }
     #[cfg(unix)]
     if let Commands::TerminalJob { socket } = command {
         return crate::gateway::terminal::run(socket)
@@ -516,6 +619,29 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         if cli.server.is_none() {
             return Err("The service changed. Retry when Link is running.".into());
         }
+    }
+    if let Commands::Profiles {
+        action,
+        slug,
+        allow,
+        read_only,
+        tool_mode,
+        max_result_bytes,
+    } = &command
+    {
+        let payload = json!({"action":action,"slug":slug,"allow":allow,"readOnly":read_only,"toolMode":tool_mode,"maxResultBytes":max_result_bytes});
+        let result = if let Some(url) = cli
+            .server
+            .clone()
+            .or_else(|| daemon::read_service_url(&config))
+        {
+            let client = crate::gateway::access::client(&config, &url).await?;
+            gateway::post(&client, &url, "profiles", payload).await?
+        } else {
+            LinkEngine::open(config)?.profile_control(&payload)?
+        };
+        print_json(&result);
+        return Ok(());
     }
     if let Commands::ImportExecutor {
         from,
@@ -698,7 +824,14 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             print_json(&out);
             Ok(())
         }
-        Commands::Mcp { tool_mode } => {
+        Commands::Mcp { tool_mode, profile } => {
+            if profile
+                .as_deref()
+                .is_some_and(|s| !crate::ids::validate_slug(s))
+            {
+                return Err("Invalid profile".into());
+            }
+            config.mcp_profile = profile.clone().filter(|p| p != "default");
             if tool_mode.is_some() {
                 config.tool_mode = tool_mode;
             }
@@ -712,6 +845,11 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                 return stdio::run_stdio_proxy(&url, &config).await;
             }
             let engine = LinkEngine::open(config)?;
+            let engine = if let Some(slug) = engine.config.mcp_profile.as_ref() {
+                engine.scoped(engine.profile(slug, None)?)
+            } else {
+                engine
+            };
             stdio::run_stdio_server(engine).await
         }
         Commands::Tui => {

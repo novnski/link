@@ -30,7 +30,7 @@ struct KeyFile {
 
 #[derive(Clone)]
 pub struct Vault {
-    key: [u8; 32],
+    pub(crate) key: [u8; 32],
 }
 
 impl Vault {

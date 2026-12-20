@@ -76,6 +76,8 @@ enum PendingKind {
 
 #[derive(Serialize, Deserialize)]
 struct PendingRequest {
+    #[serde(default)]
+    profile: String,
     summary: PendingSummary,
     kind: PendingKind,
     busy: bool,
@@ -226,6 +228,7 @@ struct CachedAppCatalog {
 
 #[derive(Clone)]
 pub struct LinkEngine {
+    pub(crate) scope: Option<crate::profiles::Scope>,
     pub config: Config,
     pub gateway: Arc<crate::gateway::Gateway>,
     pub db: Database,
@@ -269,13 +272,10 @@ impl LinkEngine {
             .ensure_dirs()
             .map_err(|e| format!("Failed to create data directory: {e}"))?;
         let db = Database::open(&config.db_path()).map_err(|e| e.to_string())?;
-        let vault = Vault::load_or_create(
-            &config.key_file_path(),
-            config.encryption_key_hex.as_deref(),
-        )
-        .map_err(|e| e.to_string())?;
+        let (vault, _) = crate::keys::load(&config)?;
 
         let engine = Self {
+            scope: None,
             gateway: Arc::new(crate::gateway::Gateway {
                 access: crate::gateway::access::read_token(&config)?,
                 ..Default::default()
@@ -290,6 +290,7 @@ impl LinkEngine {
             finished_requests: Default::default(),
         };
         engine.migrate_connectors()?;
+        engine.init_profiles()?;
         engine.restore_decisions()?;
         engine.ensure_builtin_app()?;
         engine.init_search()?;
@@ -303,13 +304,10 @@ impl LinkEngine {
             .ensure_dirs()
             .map_err(|e| format!("Failed to create data directory: {e}"))?;
         let db = Database::open_in_memory().map_err(|e| e.to_string())?;
-        let vault = Vault::load_or_create(
-            &config.key_file_path(),
-            config.encryption_key_hex.as_deref(),
-        )
-        .map_err(|e| e.to_string())?;
+        let (vault, _) = crate::keys::load(&config)?;
 
         let engine = Self {
+            scope: None,
             gateway: Arc::new(crate::gateway::Gateway {
                 access: crate::gateway::access::read_token(&config)?,
                 ..Default::default()
@@ -324,6 +322,7 @@ impl LinkEngine {
             finished_requests: Default::default(),
         };
         engine.migrate_connectors()?;
+        engine.init_profiles()?;
         engine.restore_decisions()?;
         engine.ensure_builtin_app()?;
         engine.init_search()?;
@@ -1357,7 +1356,13 @@ impl LinkEngine {
         let name_filter = args.get("name").and_then(|v| v.as_str());
         let file_filter = args.get("file").and_then(|v| v.as_str());
 
-        let apps = self.db.list_apps().map_err(|e| e.to_string())?;
+        let apps = self
+            .db
+            .list_apps()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|a| self.includes(a, None))
+            .collect::<Vec<_>>();
 
         // Read single skill or file
         if let Some(skill_name) = name_filter {
@@ -1519,7 +1524,13 @@ impl LinkEngine {
             .unwrap_or(10);
         let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
 
-        let apps = self.db.list_apps().map_err(|e| e.to_string())?;
+        let apps = self
+            .db
+            .list_apps()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|a| self.includes(a, None))
+            .collect::<Vec<_>>();
         let mut unavailable_apps = Vec::new();
         let mut candidates: Vec<(f64, String, String, DiscoveredTool)> = Vec::new();
         let mut app_ns_map: HashMap<String, Value> = HashMap::new();
@@ -1572,6 +1583,9 @@ impl LinkEngine {
             app_ns_map.insert(app.slug.clone(), ns_entry);
 
             for tool in search_rows.iter() {
+                if !self.includes(app, Some(&tool.name)) {
+                    continue;
+                }
                 let full_path = format!("tools.{}.{}", app.slug, tool.name);
                 if let Some(ref ns) = ns_norm
                     && let Some(sub) = ns.strip_prefix(&format!("{}.", app.slug))
@@ -1687,7 +1701,13 @@ impl LinkEngine {
             return Err("describe accepts at most 20 paths at once".to_string());
         }
 
-        let apps = self.db.list_apps().map_err(|e| e.to_string())?;
+        let apps = self
+            .db
+            .list_apps()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|a| self.includes(a, None))
+            .collect::<Vec<_>>();
         let mut all_paths: Vec<String> = Vec::new();
         let mut tool_index: HashMap<String, (AppRecord, DiscoveredTool)> = HashMap::new();
 
@@ -1711,6 +1731,9 @@ impl LinkEngine {
             }
             if let Ok(manifest) = self.load_app_manifest(app).await {
                 for t in manifest.tools {
+                    if !self.includes(app, Some(&t.name)) {
+                        continue;
+                    }
                     let full = format!("tools.{}.{}", app.slug, t.name);
                     all_paths.push(full.clone());
                     tool_index.insert(full, (app.clone(), t));
@@ -1932,6 +1955,7 @@ impl LinkEngine {
         self.remember(
             req_id,
             PendingRequest {
+                profile: self.scope_id().to_string(),
                 summary,
                 kind: PendingKind::DirectCall {
                     app_id,
@@ -2014,6 +2038,7 @@ impl LinkEngine {
                 self.remember(
                     request_id.clone(),
                     PendingRequest {
+                        profile: self.scope_id().to_string(),
                         summary,
                         kind: PendingKind::CodeMode {
                             answer_tx,
@@ -2074,6 +2099,9 @@ impl LinkEngine {
         let extracted = {
             let mut map = self.pending.lock().unwrap();
             if let Some(existing) = map.get_mut(request_id) {
+                if existing.profile != self.scope_id() {
+                    return Err("Forbidden: request belongs to a different profile".into());
+                }
                 if !self.claim_decision(request_id)? {
                     map.remove(request_id);
                     return Ok(
@@ -2238,6 +2266,7 @@ impl LinkEngine {
                         self.remember(
                             next_id.clone(),
                             PendingRequest {
+                                profile: self.scope_id().to_string(),
                                 summary,
                                 kind: PendingKind::CodeMode {
                                     answer_tx: next_tx,
@@ -2290,6 +2319,7 @@ impl LinkEngine {
             .lock()
             .unwrap()
             .values()
+            .filter(|p| self.scope.is_none() || p.profile == self.scope_id())
             .map(|p| p.summary.clone())
             .collect()
     }
@@ -2354,6 +2384,7 @@ impl LinkEngine {
             .ok_or_else(|| format!("UnknownTool: app '{slug}' not found"))?;
 
         // Check `$accounts` forbidden in Executor spec
+        self.check_profile(&app, tool_name, true).await?;
         if input.get("$accounts").is_some() {
             return Err("AccountChoiceUnsupported: calls cannot pass $accounts; link accounts to the app instead".to_string());
         }
@@ -2509,6 +2540,7 @@ impl LinkEngine {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("UnknownTool: app '{slug}' not found"))?;
 
+        self.check_profile(&app, tool_name, false).await?;
         if input.get("$accounts").is_some() {
             return Err("AccountChoiceUnsupported: calls cannot pass $accounts; link accounts to the app instead".to_string());
         }

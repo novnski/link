@@ -8,7 +8,7 @@ use axum::{
     body::Bytes,
     extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
 use serde::Deserialize;
@@ -20,6 +20,7 @@ use tokio::net::TcpListener;
 pub fn build_router(engine: LinkEngine) -> Router {
     Router::new()
         .route("/health", get(health_handler))
+        .route("/mcp/{profile}", post(profile_mcp))
         .route(
             "/mcp",
             post(mcp_post_handler)
@@ -131,6 +132,21 @@ async fn mcp_get_handler() -> impl IntoResponse {
 
 async fn mcp_delete_handler() -> impl IntoResponse {
     StatusCode::OK
+}
+
+async fn profile_mcp(
+    State(e): State<LinkEngine>,
+    Path(slug): Path<String>,
+    q: Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Ok(scope) = e.profile(&slug, None) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    mcp_post_handler(State(e.scoped(scope)), q, headers, body)
+        .await
+        .into_response()
 }
 
 async fn mcp_post_handler(
