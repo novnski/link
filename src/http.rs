@@ -134,10 +134,17 @@ async fn mcp_delete_handler() -> impl IntoResponse {
 }
 
 async fn mcp_post_handler(
-    State(engine): State<LinkEngine>,
+    State(mut engine): State<LinkEngine>,
+    Query(options): Query<HashMap<String, String>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
+    if let Some(mode) = options.get("tool_mode") {
+        if !matches!(mode.as_str(), "codemode" | "direct" | "per-app") {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        engine.config.tool_mode = Some(mode.clone());
+    }
     let payload: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => {

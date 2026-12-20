@@ -712,9 +712,99 @@ check:query({input:object({})},async()=>[num!,other,more,text,marker.test("impor
     )
 
 
+def modes():
+    def rpc(mode, method, **params):
+        return api(
+            "/mcp" + ("?tool_mode=" + mode if mode else ""),
+            {"jsonrpc": "2.0", "id": 8, "method": method, "params": params},
+        )
+
+    def listing(mode):
+        return rpc(mode, "tools/list")["result"]
+
+    check("46 default six core tools", len(listing("")["tools"]) == 6)
+    direct = listing("direct")
+    names = {t["name"]: t for t in direct["tools"]}
+    check(
+        "46 direct schema and hints",
+        names["review__ping"]["annotations"]["readOnlyHint"]
+        and names["review__approve"]["inputSchema"]["properties"]["target"]["type"]
+        == "string",
+    )
+    check(
+        "46 per-app router",
+        len([t for t in listing("per-app")["tools"] if t["name"] == "review"]) == 1,
+    )
+    for mode, name, arguments in [
+        ("direct", "review__approve", {"target": "checked"}),
+        ("per-app", "review", {"tool": "approve", "input": {"target": "checked"}}),
+    ]:
+        pending = rpc(mode, "tools/call", name=name, arguments=arguments)["result"][
+            "structuredContent"
+        ]
+        check("46 approval via " + mode, pending["status"] == "approval-required")
+        done = rpc(
+            mode,
+            "tools/call",
+            name="resume",
+            arguments={
+                "requestId": pending["requestId"],
+                "response": {"action": "accept"},
+            },
+        )["result"]
+        check(
+            "46 resume " + mode,
+            done["structuredContent"]["execution"]["value"]["value"] == "checked",
+        )
+    packet = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    result = subprocess.run(
+        [binary, "mcp", "--tool-mode", "per-app"],
+        input=json.dumps(packet) + "\n",
+        env=env,
+        cwd=root,
+        text=True,
+        capture_output=True,
+        timeout=8,
+        check=True,
+    )
+    check(
+        "46 stdio proxy mode",
+        any(
+            t["name"] == "review" for t in json.loads(result.stdout)["result"]["tools"]
+        ),
+    )
+    api("/mcp?tool_mode=bogus", packet, status=400)
+
+
+def limited_mode():
+    msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    small = api("/mcp", msg)["result"]
+    check(
+        "46 profile mode enforces cap",
+        len(small["tools"]) == 2
+        and small["_meta"]["truncated"]
+        and "codemode" in small["_meta"]["hint"],
+    )
+    blocked = api(
+        "/mcp",
+        {
+            **msg,
+            "method": "tools/call",
+            "params": {"name": "review__approve", "arguments": {"target": "hidden"}},
+        },
+    )
+    check("46 hidden names blocked", blocked["error"]["code"] == -32602)
+    check(
+        "46 override scoped to request",
+        len(api("/mcp?tool_mode=codemode", msg)["result"]["tools"]) == 6
+        and len(api("/mcp", msg)["result"]["tools"]) == 2,
+    )
+
+
 def run():
     modules()
     approvals()
+    modes()
     runtime_checks()
     unicode_inputs()
     lifecycle()
@@ -746,4 +836,9 @@ with tempfile.TemporaryDirectory(prefix="link-acceptance-") as tmp:
         before = api("/v1/activity")["calls"]
         call("review.missing", probe="secret")
         check("10 disabled activity unchanged", api("/v1/activity")["calls"] == before)
+    (profile / "profile.json").write_text(
+        json.dumps({"tool_mode": "direct", "direct_max_tools": 2})
+    )
+    with service():
+        limited_mode()
     receipt.write_text(json.dumps(proof, indent=2) + "\n")

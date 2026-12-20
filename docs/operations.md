@@ -122,3 +122,9 @@ For a registered OAuth public client, add an `oauth` object with `issuer`, `auth
 Use `--allow-read /absolute/project`, `--allow-write /absolute/output` and `--no-network` with `apps import-mcp`. For saved connections use `processScope` with `allowedReadPaths`, `allowedWritePaths` and `allowNetwork`. Include required runtime directories for interpreters outside system paths. The profile cannot overlap a granted directory. Existing definitions without a scope remain unscoped. An explicit `--unscoped` or `{"mode":"off"}` disables isolation.
 
 macOS uses sandbox-exec. Linux requires Bubblewrap at `/usr/bin/bwrap`. A requested scope fails closed if the platform cannot apply it. The isolated provider test is `python3 tests/stdio_e2e.py target/release/link target/stdio.json`. It measures 300 calls across six clients, checks process reuse and waits for idle exit.
+
+## Select the MCP tool list
+
+The default `codemode` exposes six core tools. Use `link mcp --tool-mode per-app` for one router per app or saved connection. Pass `tool` and `input` to a router. Use `link mcp --tool-mode direct` for individual operations with their input schemas, plus `resume`. The HTTP equivalents use `/mcp?tool_mode=per-app` or `/mcp?tool_mode=direct`. Every mode uses the same approval and access checks.
+
+For a persistent default, place `{"tool_mode":"direct","direct_max_tools":150,"max_result_bytes":65536}` in the profile's `profile.json`. Restart the gateway. Environment overrides are `LINK_TOOL_MODE`, `LINK_DIRECT_MAX_TOOLS` and `LINK_MCP_MAX_RESULT_BYTES`. A capped list includes a truncation notice. Unlisted names are rejected.

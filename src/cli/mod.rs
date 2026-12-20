@@ -108,7 +108,10 @@ pub enum Commands {
     },
 
     /// Serve MCP over stdio (for Claude Code, Codex, Cursor, etc.)
-    Mcp,
+    Mcp {
+        #[arg(long,value_parser=["codemode","per-app","direct"])]
+        tool_mode: Option<String>,
+    },
 
     /// Search tools across all apps (prints JSON)
     Search {
@@ -467,6 +470,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         config.data_dir = dir;
     }
 
+    config.load_profile_options()?;
     // Default command when invoked as bare `link`
     let command = match cli.command {
         Some(c) => c,
@@ -694,7 +698,10 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             print_json(&out);
             Ok(())
         }
-        Commands::Mcp => {
+        Commands::Mcp { tool_mode } => {
+            if tool_mode.is_some() {
+                config.tool_mode = tool_mode;
+            }
             if let Some(ref srv) = cli.server {
                 return stdio::run_stdio_proxy(srv, &config).await;
             }

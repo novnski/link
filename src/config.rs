@@ -33,6 +33,8 @@ pub struct Config {
     pub approval_mode: ApprovalMode,
     pub max_tool_calls: usize,
     pub max_result_bytes: usize,
+    pub tool_mode: Option<String>,
+    pub direct_max_tools: usize,
     pub timeout_ms: u64,
     pub js_memory_limit_bytes: usize,
     pub encryption_key_hex: Option<String>,
@@ -83,6 +85,11 @@ impl Config {
             port,
             approval_mode,
             max_tool_calls,
+            tool_mode: env_first(&["LINK_TOOL_MODE"]),
+            direct_max_tools: env_first(&["LINK_DIRECT_MAX_TOOLS"])
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(150)
+                .clamp(1, 10000),
             max_result_bytes: env_first(&["LINK_MCP_MAX_RESULT_BYTES"])
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(65536),
@@ -90,6 +97,36 @@ impl Config {
             js_memory_limit_bytes,
             encryption_key_hex,
         }
+    }
+
+    pub fn load_profile_options(&mut self) -> Result<(), String> {
+        let path = self.data_dir.join("profile.json");
+        if path.exists() {
+            let settings: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(path).map_err(|_| "Cannot read profile.json")?,
+            )
+            .map_err(|_| "Invalid profile.json")?;
+            if self.tool_mode.is_none() {
+                self.tool_mode = settings["tool_mode"].as_str().map(str::to_owned);
+            }
+            if std::env::var_os("LINK_DIRECT_MAX_TOOLS").is_none()
+                && let Some(max) = settings["direct_max_tools"].as_u64()
+            {
+                self.direct_max_tools = max.clamp(1, 10000) as usize;
+            }
+            if std::env::var_os("LINK_MCP_MAX_RESULT_BYTES").is_none()
+                && let Some(max) = settings["max_result_bytes"].as_u64()
+            {
+                self.max_result_bytes = max as usize;
+            }
+        }
+        if !matches!(
+            self.tool_mode.as_deref(),
+            None | Some("codemode" | "direct" | "per-app")
+        ) {
+            return Err("Invalid tool_mode. Use codemode, per-app or direct.".into());
+        }
+        Ok(())
     }
 
     pub fn db_path(&self) -> PathBuf {

@@ -43,6 +43,7 @@ async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
     }
     let id = id.unwrap();
 
+    let mode = engine.config.tool_mode.as_deref().unwrap_or("codemode");
     match method {
         "initialize" => {
             let requested = params
@@ -66,11 +67,15 @@ async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
                         "name": "Link",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": MCP_INSTRUCTIONS
+                    "instructions": if mode=="codemode"{MCP_INSTRUCTIONS}else{"Use tools/list to discover enabled operations. Resume each pause with its requestId. Switch to codemode for the complete catalog."}
                 }),
             ))
         }
         "ping" => Some(rpc_ok(id, json!({}))),
+        "tools/list" if mode != "codemode" => Some(match super::exposure::catalog(engine).await {
+            Ok(c) => rpc_ok(id, c.listing),
+            Err(e) => rpc_error(id, -32603, &e),
+        }),
         "tools/list" => Some(rpc_ok(id, json!({ "tools": mcp_tool_definitions() }))),
         "tools/call" => {
             let tool_name = match params.get("name").and_then(|v| v.as_str()) {
@@ -81,6 +86,42 @@ async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            if mode != "codemode" {
+                let catalog = match super::exposure::catalog(engine).await {
+                    Ok(c) => c,
+                    Err(e) => return Some(rpc_error(id, -32603, &e)),
+                };
+                if !catalog.core.contains(tool_name) {
+                    let (leaf, input) = if mode == "direct" {
+                        ("", arguments)
+                    } else {
+                        (
+                            arguments["tool"].as_str().unwrap_or(""),
+                            arguments.get("input").cloned().unwrap_or_else(|| json!({})),
+                        )
+                    };
+                    let Some(path) = catalog.routes.get(tool_name).and_then(|r| r.get(leaf)) else {
+                        return Some(rpc_error(id, -32602, "Unknown or unlisted operation"));
+                    };
+                    if !input.is_object() {
+                        return Some(rpc_error(id, -32602, "Expected object input"));
+                    }
+                    let mut result = dispatch_mcp_tool(
+                        engine,
+                        "call",
+                        json!({"calls":{"path":path,"input":input}}),
+                    )
+                    .await;
+                    let entry = &result["structuredContent"]["execution"]["value"];
+                    if entry["ok"] == false
+                        || entry["value"]["isError"] == true
+                        || entry["value"]["error"]["code"] == "policy_denied"
+                    {
+                        result["isError"] = json!(true);
+                    }
+                    return Some(rpc_ok(id, result));
+                }
+            }
             let result = dispatch_mcp_tool(engine, tool_name, arguments).await;
             Some(rpc_ok(id, result))
         }

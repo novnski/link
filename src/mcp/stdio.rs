@@ -51,7 +51,10 @@ pub async fn run_stdio_proxy(
     server_url: &str,
     config: &crate::config::Config,
 ) -> Result<(), String> {
-    let mcp_url = format!("{}/mcp", server_url.trim_end_matches('/'));
+    let mut mcp_url = format!("{}/mcp", server_url.trim_end_matches('/'));
+    if let Some(mode) = &config.tool_mode {
+        mcp_url.push_str(&format!("?tool_mode={mode}"));
+    }
     let http = crate::gateway::access::client(config, server_url).await?;
     let mut headers = reqwest::header::HeaderMap::new();
     let stdin = tokio::io::stdin();
