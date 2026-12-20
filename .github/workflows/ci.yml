@@ -29,6 +29,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       LINK_KEY_STORAGE: file
       RUST_BACKTRACE: "1"
+      RUST_MIN_STACK: "8388608"
     steps:
       - uses: actions/checkout@v4
         with:

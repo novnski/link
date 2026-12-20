@@ -71,3 +71,15 @@ python3 tests/gateway_e2e.py target/release/link --catalog-size 1000 --benchmark
 ```
 
 The receipt separates process footprint before and immediately after discovery from startup with the populated profile and the footprint after the search run. The test restarts the service between discovery and search, checks all 1,000 results across four clients and removes the expanded catalog to check invalidation. Use the same platform and build profile when comparing memory.
+
+## Cross-platform CI and acceptance
+
+[Link CI](https://github.com/novnski/link/actions/workflows/ci.yml) builds the locked Rust gateway, CLI and TUI and runs all Rust test targets on macOS, Windows and Linux for pull requests and main pushes. It can also be started manually. The macOS job checks formatting and Clippy. The Unix jobs run two Python journeys and publish JSON receipts for seven days. CI uses file-backed, disposable profiles so it never needs a real user's credential store.
+
+```sh
+LINK_KEY_STORAGE=file cargo test --locked --all-targets
+python3 tests/final_e2e.py target/debug/link target/final-e2e.json
+python3 tests/gateway_e2e.py target/debug/link --output target/gateway-e2e.json
+```
+
+On macOS the optional `tests/keychain_e2e.py` creates and removes two temporary profile keys in the login keychain. It verifies file-to-Keychain migration and reverse export. The native desktop journey is described in the [desktop guide](../desktop/README.md).

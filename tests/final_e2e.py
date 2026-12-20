@@ -140,8 +140,8 @@ def service():
 
 
 def links_and_grants():
-    from urllib.parse import urlsplit, urlencode
     import re
+    from urllib.parse import urlencode, urlsplit
 
     def visit(link, fields):
         path = urlsplit(link).path
@@ -323,8 +323,8 @@ def forwarding():
 
 
 def extensions():
-    import threading
     import http.server
+    import threading
 
     meta = rpc("server/discover")["result"]
     check("56 discover", meta["protocolVersion"] == "2026-07-28" and meta["ttlMs"] > 0)
