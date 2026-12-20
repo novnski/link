@@ -10,6 +10,7 @@ pub mod http;
 pub mod ids;
 pub mod mcp;
 pub(crate) mod outbound;
+pub(crate) mod process_scope;
 pub mod runtime;
 pub mod scheduler;
 pub mod schema;

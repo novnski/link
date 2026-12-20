@@ -188,6 +188,11 @@ impl LinkEngine {
                 "template":c.template,"provider":c.provider,"transport":c.transport,"expiresAt":c.expires_at,
                 "override":self.access_override(&c.address)?,"toolCount":self.connection_count(&c.address)?,"reauth":c.reauth,"auth":auth,
                 "lastHealth":if c.reauth{json!({"status":"expired"})}else{Value::Null}});
+            if c.transport == "stdio" {
+                let scope = c.receipt["processScope"].as_str().unwrap_or("Unscoped");
+                item["scope"] = json!(scope);
+                item["label"] = json!(format!("{} · {scope}", c.label));
+            }
             item["capabilities"] =
                 json!({"access":true,"auth":c.renewable||c.reauth,"refresh":true,"deploy":false});
             if details {
@@ -216,6 +221,14 @@ impl LinkEngine {
                 .unwrap_or_default()
                 .unwrap_or_default();
             let mut row = json!({"address":address,"name":app.slug,"label":app.name,"owner":"local","transport":app.kind,"integration":app.slug,"toolCount":tools.len(),"auth":{"state":"local","canRefresh":false},"capabilities":{"access":false,"auth":false,"refresh":true,"deploy":app.kind=="script"}});
+            if app.kind == "mcp"
+                && let Ok(crate::connectors::McpConnectorConfig::Stdio { process_scope, .. }) =
+                    self.connector_config(&app)
+            {
+                let scope = crate::process_scope::badge(&process_scope);
+                row["scope"] = json!(scope);
+                row["label"] = json!(format!("{} · {scope}", app.name));
+            }
             if details {
                 row["tools"]=Value::Array(tools.iter().map(|t|{
                     let path=format!("{address}.{}",t.name);

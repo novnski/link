@@ -22,6 +22,8 @@ pub enum McpConnectorConfig {
         args: Vec<String>,
         #[serde(default)]
         env: HashMap<String, String>,
+        #[serde(default, rename = "processScope")]
+        process_scope: serde_json::Value,
     },
 }
 

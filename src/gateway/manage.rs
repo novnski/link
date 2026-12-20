@@ -147,6 +147,11 @@ impl LinkEngine {
                 if !exe.is_absolute() || !exe.is_file() || oauth {
                     return Err("invalid_stdio_command".into());
                 }
+                crate::process_scope::command(
+                    value(input, "command")?,
+                    &config["processScope"],
+                    &self.config.data_dir,
+                )?;
                 if config["args"].is_null() {
                     config["args"] = json!([])
                 }
@@ -181,7 +186,7 @@ impl LinkEngine {
             expires_at: None,
             renewable: false,
             reauth: oauth,
-            receipt: json!({}),
+            receipt: json!({"processScope":crate::process_scope::badge(&config["processScope"])}),
             generation,
         };
         let private = PrivateConnection {

@@ -116,3 +116,9 @@ link connection remove demo --confirm tools.demo.user.default
 Editing replaces the definition and clears the previous catalog and access overrides. Rediscover tools after an edit. The first remove command previews the affected address and tool count. The second confirms it. The authenticated control endpoint is `POST /api/gateway/manage` with `action`, `slug`, `config` or `confirm`.
 
 For a registered OAuth public client, add an `oauth` object with `issuer`, `authorize`, `token`, `client`, `resource`, `redirect` and optional `scope`. Set `resource` to the exact MCP endpoint and register the gateway's loopback `/api/oauth/callback` URL. Use `link auth refresh demo --browser` for initial authorization. No grant is stored until the callback and token exchange succeed. After authorization use `link auth refresh demo --silent` when a refresh token was issued.
+
+## Scoped stdio providers
+
+Use `--allow-read /absolute/project`, `--allow-write /absolute/output` and `--no-network` with `apps import-mcp`. For saved connections use `processScope` with `allowedReadPaths`, `allowedWritePaths` and `allowNetwork`. Include required runtime directories for interpreters outside system paths. The profile cannot overlap a granted directory. Existing definitions without a scope remain unscoped. An explicit `--unscoped` or `{"mode":"off"}` disables isolation.
+
+macOS uses sandbox-exec. Linux requires Bubblewrap at `/usr/bin/bwrap`. A requested scope fails closed if the platform cannot apply it. The isolated provider test is `python3 tests/stdio_e2e.py target/release/link target/stdio.json`. It measures 300 calls across six clients, checks process reuse and waits for idle exit.

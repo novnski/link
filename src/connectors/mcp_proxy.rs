@@ -3,12 +3,12 @@ use crate::runtime::DiscoveredTool;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 
 /// Discover tools from a remote HTTP or local stdio MCP server.
 pub async fn discover_mcp_tools(
     http: &reqwest::Client,
     cfg: &McpConnectorConfig,
+    profile: &std::path::Path,
     extra_headers: &HashMap<String, String>,
 ) -> Result<Vec<DiscoveredTool>, String> {
     let raw_tools = match cfg {
@@ -48,14 +48,25 @@ pub async fn discover_mcp_tools(
             }
             all_tools
         }
-        McpConnectorConfig::Stdio { command, args, env } => {
-            stdio_mcp_request(command, args, env, "tools/list", json!({}))
-                .await?
-                .get("tools")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default()
-        }
+        McpConnectorConfig::Stdio {
+            command,
+            args,
+            env,
+            process_scope,
+        } => stdio_mcp_request(
+            command,
+            args,
+            env,
+            process_scope,
+            profile,
+            "tools/list",
+            json!({}),
+        )
+        .await?
+        .get("tools")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default(),
     };
 
     let mut out = Vec::with_capacity(raw_tools.len());
@@ -91,6 +102,7 @@ pub async fn discover_mcp_tools(
 pub async fn call_mcp_tool(
     http: &reqwest::Client,
     cfg: &McpConnectorConfig,
+    profile: &std::path::Path,
     extra_headers: &HashMap<String, String>,
     tool_name: &str,
     input: Value,
@@ -116,8 +128,22 @@ pub async fn call_mcp_tool(
             )
             .await
         }
-        McpConnectorConfig::Stdio { command, args, env } => {
-            stdio_mcp_request(command, args, env, "tools/call", params).await
+        McpConnectorConfig::Stdio {
+            command,
+            args,
+            env,
+            process_scope,
+        } => {
+            stdio_mcp_request(
+                command,
+                args,
+                env,
+                process_scope,
+                profile,
+                "tools/call",
+                params,
+            )
+            .await
         }
     }
 }
@@ -271,10 +297,12 @@ async fn stdio_mcp_request(
     command: &str,
     args: &[String],
     env: &HashMap<String, String>,
+    process_scope: &Value,
+    profile: &std::path::Path,
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
-    let mut cmd = Command::new(command);
+    let mut cmd = crate::process_scope::command(command, process_scope, profile)?;
     crate::gateway::sessions::child_env(&mut cmd);
     cmd.args(args)
         .envs(env)

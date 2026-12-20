@@ -18,10 +18,12 @@ const LIMIT: usize = 16 * 1024 * 1024;
 const PROTOCOL: &str = "2025-11-25";
 #[derive(Default)]
 pub struct Pool {
-    slots: Mutex<HashMap<String, Arc<AsyncMutex<Slot>>>>,
+    slots: Arc<SlotMap>,
 }
+type SlotMap = Mutex<HashMap<String, Arc<AsyncMutex<Slot>>>>;
 #[derive(Default)]
 struct Slot {
+    reaping: bool,
     idle: Option<Wire>,
     stamp: Option<Instant>,
     generation: i64,
@@ -97,7 +99,11 @@ pub(crate) fn safe_header(h: &mut HeaderMap, k: &str, v: &str) -> Result<()> {
     h.insert(key, value);
     Ok(())
 }
-fn channel(c: &Connection, secret: &PrivateConnection) -> Result<Channel> {
+fn channel(
+    c: &Connection,
+    secret: &PrivateConnection,
+    profile: &std::path::Path,
+) -> Result<Channel> {
     let cfg = &secret.config;
     let method = cfg["authenticationTemplate"]
         .as_array()
@@ -119,7 +125,7 @@ fn channel(c: &Connection, secret: &PrivateConnection) -> Result<Channel> {
                 .iter()
                 .map(|x| x.as_str().ok_or("invalid_argument"))
                 .collect::<std::result::Result<Vec<_>, _>>()?;
-            let mut cmd = Command::new(exe);
+            let mut cmd = crate::process_scope::command(exe, &cfg["processScope"], profile)?;
             child_env(&mut cmd);
             cmd.args(args).envs(string_map(&cfg["env"])?);
             if let Some(cwd) = cfg["cwd"].as_str() {
@@ -246,7 +252,7 @@ pub(crate) async fn response(mut resp: reqwest::Response, id: &Value) -> Result<
 impl Wire {
     async fn open(engine: &LinkEngine, c: &Connection, secret: &PrivateConnection) -> Result<Self> {
         let mut wire = Self {
-            channel: channel(c, secret)?,
+            channel: channel(c, secret, &engine.config.data_dir)?,
             id: 0,
         };
         let init=wire.rpc(engine,"initialize",json!({"protocolVersion":PROTOCOL,"capabilities":{},"clientInfo":{"name":"link","version":env!("CARGO_PKG_VERSION")}})).await?;
@@ -357,6 +363,40 @@ impl Pool {
             .or_default()
             .clone();
         let mut slot = entry.lock().await;
+        // Install one expiry loop per slot, including failed initializations.
+        // A burst only moves the last-use timestamp. No per-request timers.
+        if !slot.reaping {
+            slot.reaping = true;
+            let slots = Arc::downgrade(&self.slots);
+            let weak = Arc::downgrade(&entry);
+            let key = c.address.clone();
+            let ttl = Duration::from_secs(if c.transport == "stdio" { 10 } else { 20 });
+            tokio::spawn(async move {
+                let mut wait = ttl;
+                loop {
+                    tokio::time::sleep(wait).await;
+                    let (Some(pool), Some(current)) = (slots.upgrade(), weak.upgrade()) else {
+                        return;
+                    };
+                    let mut state = current.lock().await;
+                    if let Some(remaining) = state.stamp.and_then(|t| ttl.checked_sub(t.elapsed()))
+                    {
+                        wait = remaining;
+                        continue;
+                    }
+                    state.idle.take();
+                    let mut map = pool.lock().unwrap();
+                    if !map.get(&key).is_some_and(|e| Arc::ptr_eq(e, &current)) {
+                        return;
+                    }
+                    if Arc::strong_count(&current) == 2 {
+                        map.remove(&key);
+                        return;
+                    }
+                    wait = ttl;
+                }
+            });
+        }
         let mut channel = slot.idle.take().filter(|_| slot.generation == c.generation);
         if let Some(Wire {
             channel: Channel::Stdio { child, .. },
@@ -380,20 +420,9 @@ impl Pool {
         .map_err(|_| "upstream_timeout_check_delivery")??;
         if secret.config["spawnPerCall"] != true {
             let stamp = Instant::now();
-            let ttl = if c.transport == "stdio" { 10 } else { 20 };
             slot.generation = c.generation;
             slot.stamp = Some(stamp);
             slot.idle = Some(wire);
-            let weak = Arc::downgrade(&entry);
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(ttl)).await;
-                if let Some(current) = weak.upgrade() {
-                    let mut s = current.lock().await;
-                    if s.stamp == Some(stamp) {
-                        s.idle.take();
-                    }
-                }
-            });
             let slots = self.slots.lock().unwrap();
             let local = c.transport == "stdio";
             let mut idle = slots

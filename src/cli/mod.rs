@@ -342,6 +342,14 @@ pub enum AppsAction {
         /// Arguments for stdio MCP command
         #[arg(long = "arg")]
         args: Vec<String>,
+        #[arg(long = "allow-read", conflicts_with = "unscoped")]
+        allow_read: Vec<PathBuf>,
+        #[arg(long = "allow-write", conflicts_with = "unscoped")]
+        allow_write: Vec<PathBuf>,
+        #[arg(long, conflicts_with = "unscoped")]
+        no_network: bool,
+        #[arg(long)]
+        unscoped: bool,
         /// Custom headers in 'Key: Value' format (repeatable)
         #[arg(long = "header")]
         headers: Vec<String>,
@@ -923,8 +931,19 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
                 url,
                 command,
                 args,
+                allow_read,
+                allow_write,
+                no_network,
+                unscoped,
                 headers,
             } => {
+                let scope = if unscoped
+                    || (allow_read.is_empty() && allow_write.is_empty() && !no_network)
+                {
+                    Value::Null
+                } else {
+                    json!({"allowedReadPaths":allow_read,"allowedWritePaths":allow_write,"allowNetwork":!no_network})
+                };
                 let hdrs = parse_headers(&headers)?;
                 let cfg = if let Some(u) = url {
                     McpConnectorConfig::Http {
@@ -936,6 +955,7 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
                     McpConnectorConfig::Stdio {
                         command: c,
                         args,
+                        process_scope: scope,
                         env: HashMap::new(),
                     }
                 } else {
@@ -1282,13 +1302,14 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
                 slug,
                 url,
                 command,
-                args,
+                args,allow_read,allow_write,no_network,unscoped,
                 headers,
             } => {
+                let scope=if unscoped || (allow_read.is_empty()&&allow_write.is_empty()&&!no_network){Value::Null}else{json!({"allowedReadPaths":allow_read,"allowedWritePaths":allow_write,"allowNetwork":!no_network})};
                 let hdrs = parse_headers(&headers)?;
                 http.post(format!("{base}/v1/apps/import/mcp"))
                     .json(&json!({
-                        "name": name, "slug": slug, "url": url, "command": command, "args": args, "headers": hdrs
+                        "name": name, "slug": slug, "url": url, "command": command, "args": args, "headers": hdrs,"processScope":scope
                     }))
                     .send()
                     .await

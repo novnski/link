@@ -338,7 +338,7 @@ impl LinkEngine {
         Ok(json!({"sealedV1":hex::encode(sealed)}).to_string())
     }
 
-    fn connector_config<T: serde::de::DeserializeOwned>(
+    pub(crate) fn connector_config<T: serde::de::DeserializeOwned>(
         &self,
         app: &AppRecord,
     ) -> Result<T, String> {
@@ -802,7 +802,13 @@ impl LinkEngine {
         let tools = match app.kind.as_str() {
             "mcp" => {
                 let cfg = self.connector_config(app)?;
-                discover_mcp_tools(&self.mcp_http(&cfg).await?, &cfg, &HashMap::new()).await?
+                discover_mcp_tools(
+                    &self.mcp_http(&cfg).await?,
+                    &cfg,
+                    &self.config.data_dir,
+                    &HashMap::new(),
+                )
+                .await?
             }
             "graphql" => {
                 let cfg: GraphQlConnectorConfig = self.connector_config(app)?;
@@ -831,8 +837,13 @@ impl LinkEngine {
         cfg: McpConnectorConfig,
     ) -> Result<Value, String> {
         // Verify connectivity & discover tools immediately
-        let discovered =
-            discover_mcp_tools(&self.mcp_http(&cfg).await?, &cfg, &HashMap::new()).await?;
+        let discovered = discover_mcp_tools(
+            &self.mcp_http(&cfg).await?,
+            &cfg,
+            &self.config.data_dir,
+            &HashMap::new(),
+        )
+        .await?;
         let slug = self.allocate_unique_slug(slug_opt.unwrap_or(name))?;
         let app_id = new_app_id();
         let dep_id = new_deployment_id();
@@ -1257,8 +1268,13 @@ impl LinkEngine {
             }
             "mcp" => {
                 let cfg: McpConnectorConfig = self.connector_config(app)?;
-                let tools =
-                    discover_mcp_tools(&self.mcp_http(&cfg).await?, &cfg, &HashMap::new()).await?;
+                let tools = discover_mcp_tools(
+                    &self.mcp_http(&cfg).await?,
+                    &cfg,
+                    &self.config.data_dir,
+                    &HashMap::new(),
+                )
+                .await?;
                 AppManifest {
                     tools,
                     ..Default::default()
@@ -2407,6 +2423,7 @@ impl LinkEngine {
                 call_mcp_tool(
                     &self.mcp_http(&cfg).await?,
                     &cfg,
+                    &self.config.data_dir,
                     &extra_headers,
                     tool_name,
                     input,

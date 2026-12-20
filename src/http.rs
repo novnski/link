@@ -427,6 +427,8 @@ async fn apps_copy_handler(
 
 #[derive(Deserialize)]
 struct ImportMcpReq {
+    #[serde(default, rename = "processScope")]
+    process_scope: Value,
     name: String,
     slug: Option<String>,
     url: Option<String>,
@@ -454,6 +456,7 @@ async fn apps_import_mcp_handler(
             command,
             args: req.args,
             env: req.env,
+            process_scope: req.process_scope,
         }
     } else {
         return err_resp(StatusCode::BAD_REQUEST, "Specify either 'url' or 'command'");
