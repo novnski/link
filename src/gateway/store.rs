@@ -322,3 +322,86 @@ impl LinkEngine {
         tx.commit().map_err(err)
     }
 }
+
+/// A bounded search projection. No arguments, results, private configuration
+/// or approval decisions are cached. Read schemas only for returned rows.
+pub(crate) struct Index {
+    version: i64,
+    revision: String,
+    by_app: BTreeMap<String, Arc<Vec<DiscoveredTool>>>,
+    bytes: usize,
+}
+impl LinkEngine {
+    pub(crate) fn search_saved(&self, app: &str) -> Result<Arc<Vec<DiscoveredTool>>> {
+        let db = self.db.lock();
+        let version = db
+            .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .map_err(err)?;
+        let revision = self.gateway.auth.revision.borrow().clone();
+        let mut cache = self
+            .gateway
+            .search
+            .lock()
+            .map_err(|_| "Search cache unavailable")?;
+        if cache
+            .as_ref()
+            .is_some_and(|i| i.revision != revision || i.version != version)
+        {
+            *cache = None;
+        }
+        let index = cache.get_or_insert_with(|| Index {
+            version,
+            revision,
+            by_app: BTreeMap::new(),
+            bytes: 0,
+        });
+        if let Some(rows) = index.by_app.get(app) {
+            return Ok(rows.clone());
+        }
+        let mut statement = db
+            .prepare_cached(
+                "SELECT t.path,t.kind,t.description,
+                (SELECT group_concat(key,' ') FROM json_each(t.input,'$.properties'))
+             FROM gateway_connections c JOIN gateway_tools t ON t.address=c.address
+             WHERE c.app_id=?1 ORDER BY t.path",
+            )
+            .map_err(err)?;
+        let mut size = app.len() + 128;
+        let tools = statement
+            .query_map([app], |row| {
+                let path: String = row.get(0)?;
+                let name = path.splitn(3, '.').nth(2).unwrap_or_default().to_owned();
+                let kind: String = row.get(1)?;
+                let description: String = row.get(2)?;
+                let props = row
+                    .get::<_, Option<String>>(3)?
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                size += std::mem::size_of::<DiscoveredTool>() * 2
+                    + name.len()
+                    + kind.len()
+                    + description.len()
+                    + props.len()
+                    + 64;
+                Ok(DiscoveredTool {
+                    name,
+                    kind,
+                    description,
+                    input_schema: Value::Null,
+                    output_schema: None,
+                    has_approval: false,
+                    approval_static: None,
+                    annotations: Value::String(props),
+                })
+            })
+            .map_err(err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(err)?;
+        let tools = Arc::new(tools);
+        if index.bytes + size <= 768 * 1024 {
+            index.bytes += size;
+            index.by_app.insert(app.to_owned(), tools.clone());
+        }
+        Ok(tools)
+    }
+}

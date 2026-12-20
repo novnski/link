@@ -540,6 +540,9 @@ impl LinkEngine {
             return Err("Cannot delete the built-in Link app".to_string());
         }
         self.db.delete_app(&app.id).map_err(|e| e.to_string())?;
+        if app.kind == "saved-mcp" {
+            self.gateway.auth.changed();
+        }
         self.invalidate_app_cache(&app.id).await;
         // Remove app-specific sqlite DB if any
         let app_db = self.config.app_db_dir().join(format!("{}.db", app.id));
@@ -1152,8 +1155,7 @@ impl LinkEngine {
 
         let apps = self.db.list_apps().map_err(|e| e.to_string())?;
         let mut unavailable_apps = Vec::new();
-        let mut candidates: Vec<(f64, String, String, DiscoveredTool, String, Option<String>)> =
-            Vec::new();
+        let mut candidates: Vec<(f64, String, String, DiscoveredTool)> = Vec::new();
         let mut app_ns_map: HashMap<String, Value> = HashMap::new();
 
         let ns_norm = namespace.map(|n| {
@@ -1186,14 +1188,11 @@ impl LinkEngine {
             }
 
             let loaded = if app.kind == "saved-mcp" {
-                self.saved_tools(&app.id, false).map(|tools| AppManifest {
-                    tools,
-                    ..Default::default()
-                })
+                self.search_saved(&app.id)
             } else {
-                self.load_app_manifest(app).await
+                self.load_app_manifest(app).await.map(|m| Arc::new(m.tools))
             };
-            let manifest = match loaded {
+            let search_rows = match loaded {
                 Ok(m) => m,
                 Err(reason) => {
                     unavailable_apps.push(json!({
@@ -1215,7 +1214,7 @@ impl LinkEngine {
             }
             app_ns_map.insert(app.slug.clone(), ns_entry);
 
-            for tool in &manifest.tools {
+            for tool in search_rows.iter() {
                 let full_path = format!("tools.{}.{}", app.slug, tool.name);
                 if let Some(ref ns) = ns_norm
                     && let Some(sub) = ns.strip_prefix(&format!("{}.", app.slug))
@@ -1238,14 +1237,7 @@ impl LinkEngine {
                 };
 
                 if score > 0.0 {
-                    candidates.push((
-                        score,
-                        full_path,
-                        app.slug.clone(),
-                        tool.clone(),
-                        app.name.clone(),
-                        None,
-                    ));
+                    candidates.push((score, full_path, app.slug.clone(), tool.clone()));
                 }
             }
         }
@@ -1262,7 +1254,7 @@ impl LinkEngine {
         let mut used_slugs = HashSet::new();
         let mut byte_count = 0usize;
 
-        for (_, path, slug, tool, _, _) in candidates.iter().skip(offset) {
+        for (_, path, slug, tool) in candidates.iter().skip(offset) {
             if items.len() >= limit {
                 break;
             }
@@ -2847,13 +2839,16 @@ fn score_tool(
     let desc_l = tool.description.to_ascii_lowercase();
     let app_l = app_name.to_ascii_lowercase();
     let acc_l = account_labels.join(" ").to_ascii_lowercase();
-    let props_l = tool
-        .input_schema
-        .get("properties")
-        .and_then(|p| p.as_object())
-        .map(|m| m.keys().cloned().collect::<Vec<_>>().join(" "))
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    let props_l = if tool.input_schema.is_null() {
+        tool.annotations.as_str().unwrap_or_default().to_owned()
+    } else {
+        tool.input_schema
+            .get("properties")
+            .and_then(|p| p.as_object())
+            .map(|m| m.keys().cloned().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    };
 
     let mut score = 0.0;
     for term in terms {

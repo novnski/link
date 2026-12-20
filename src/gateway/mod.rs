@@ -21,6 +21,7 @@ pub struct Gateway {
     pub access: Option<String>,
     pub sessions: sessions::Pool,
     pub auth: auth::Auth,
+    pub(crate) search: std::sync::Mutex<Option<store::Index>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

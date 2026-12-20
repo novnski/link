@@ -20,6 +20,12 @@ parser = argparse.ArgumentParser()
 parser.add_argument("binary", type=Path)
 parser.add_argument("--output", type=Path)
 parser.add_argument(
+    "--benchmark",
+    type=int,
+    default=0,
+    help="Number of mixed searches to measure using 300 synthetic tools",
+)
+parser.add_argument(
     "--terminal-helper",
     action="store_true",
     help="Test interactive sign-in via a local pseudo-terminal",
@@ -57,12 +63,32 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 "initialize": {"protocolVersion": "2025-11-25", "capabilities": {}},
                 "tools/list": {
                     "tools": [
-                        {"name": "ping", "annotations": {"readOnlyHint": True}},
+                        {
+                            "name": "ping",
+                            "annotations": {"readOnlyHint": True},
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {"fixture_field": {"type": "string"}},
+                            },
+                        },
                         {"name": "other", "annotations": {"readOnlyHint": True}},
                     ]
                 },
                 "tools/call": {"content": [{"type": "text", "text": "pong"}]},
             }.get(method, {})
+            if method == "tools/list" and expanded.is_set():
+                result["tools"].extend(
+                    {
+                        "name": f"fixture_tool_{index}",
+                        "description": "Read one synthetic row by ID.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {"recordId": {"type": "string"}},
+                        },
+                        "annotations": {"readOnlyHint": True},
+                    }
+                    for index in range(298)
+                )
             payload = json.dumps(
                 {"jsonrpc": "2.0", "id": message.get("id"), "result": result}
             ).encode()
@@ -206,6 +232,7 @@ def stop():
 port = free()
 token = secrets.token_urlsafe(32)
 rejection = threading.Event()
+expanded = threading.Event()
 calls = []
 seen = []
 issued = {
@@ -342,6 +369,10 @@ with tempfile.TemporaryDirectory(prefix="executor-private-fixture-") as tmp:
         path = address + ".ping"
         api = "/api/gateway/access"
         require(endpoint("POST", api, {}, False)[0] == 401, "guarded_policy")
+        require(
+            not cli("search", "ping", "--namespace", address)["items"],
+            "empty_before_discovery",
+        )
         require(cli("refresh", "test_mcp")["toolCount"] == 2, "discover_remote_tools")
 
         def policy():
@@ -353,6 +384,16 @@ with tempfile.TemporaryDirectory(prefix="executor-private-fixture-") as tmp:
             }
 
         require(policy() == {"ping": "approve", "other": "approve"}, "read_defaults")
+
+        def search(term):
+            return cli("search", term, "--namespace", address)["items"]
+
+        require(search("fixture_field")[0]["path"] == path, "find_saved_input_property")
+        require(search("ping")[0]["path"] == path, "warm_exact_match")
+        require(
+            cli("search", "--namespace", address, "--limit", "1")["remaining"] == 1,
+            "namespace_paging",
+        )
         require(
             not endpoint("POST", api, {"target": "tools.*", "action": "approve"})[2][
                 "ok"
@@ -383,6 +424,50 @@ with tempfile.TemporaryDirectory(prefix="executor-private-fixture-") as tmp:
             from tui_journey import journey
 
             journey(binary, dest, cli, policy, require, args.output)
+        if args.benchmark:
+            from statistics import median
+
+            expanded.set()
+            require(cli("refresh", address)["toolCount"] == 300, "expanded_discovery")
+
+            def sample(i):
+                term = f"fixture_tool_{i % 298}"
+                begin = time.perf_counter()
+                if i % 2:
+                    code = (
+                        "return (await tools.search({query:"
+                        + json.dumps(term)
+                        + ",limit:1})).items[0].path"
+                    )
+                    result = endpoint("POST", "/v1/tools/execute", {"code": code})[2][
+                        "execution"
+                    ]["value"]
+                else:
+                    result = endpoint(
+                        "POST", "/v1/tools/search", {"query": term, "limit": 1}
+                    )[2]["items"][0]["path"]
+                if result != address + "." + term:
+                    raise RuntimeError("Incorrect ranked search")
+                return 1000 * (time.perf_counter() - begin)
+
+            cold = sample(0)
+            with ThreadPoolExecutor(4) as pool:
+                ms = list(pool.map(sample, range(args.benchmark)))
+            proof["search_timings"] = {
+                "n": len(ms),
+                "clients": 4,
+                "tools": 300,
+                "cold_ms": round(cold, 2),
+                "median_ms": round(median(ms), 2),
+                "p95_ms": round(sorted(ms)[int(len(ms) * 0.95)], 2),
+            }
+            print("Measured", proof["search_timings"])
+            expanded.clear()
+            require(
+                cli("refresh", address)["toolCount"] == 2
+                and not search("fixture_tool_257"),
+                "removed_tool_not_cached",
+            )
         rejection.set()
         require(
             post("refresh")["data"]["state"] == "waiting_for_browser",
