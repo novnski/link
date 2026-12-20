@@ -30,6 +30,17 @@ pub fn spawn_scheduler(engine: LinkEngine) {
                 }
                 let next = compute_next_run(&sch.kind, &sch.spec, now);
                 let run_ts = now.to_rfc3339();
+                if next.is_none() {
+                    let _ = engine.db.set_schedule_enabled(&sch.id, false);
+                    let _ = engine.db.update_schedule_run(
+                        &sch.id,
+                        &run_ts,
+                        None,
+                        "error",
+                        Some(&format!("Invalid {} schedule spec '{}'", sch.kind, sch.spec)),
+                    );
+                    continue;
+                }
                 match engine.run_schedule(&sch).await {
                     Ok(_) => {
                         let _ = engine.db.update_schedule_run(

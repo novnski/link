@@ -176,7 +176,7 @@ pub async fn call_graphql_tool(
                 if k == "selection" {
                     continue;
                 }
-                arg_parts.push(format!("{k}: {}", serde_json::to_string(v).unwrap()));
+                arg_parts.push(format!("{k}: {}", json_to_graphql_literal(v)));
             }
         }
         let args_str = if arg_parts.is_empty() {
@@ -238,4 +238,25 @@ fn gql_type_to_json_schema(ty: &Value) -> (Value, bool) {
         _ => json!({}),
     };
     (schema, false)
+}
+
+/// Format a JSON value as a valid GraphQL input literal (unquoted object keys).
+pub fn json_to_graphql_literal(v: &Value) -> String {
+    match v {
+        Value::Null => "null".to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string()),
+        Value::Array(arr) => {
+            let items: Vec<String> = arr.iter().map(json_to_graphql_literal).collect();
+            format!("[{}]", items.join(", "))
+        }
+        Value::Object(map) => {
+            let fields: Vec<String> = map
+                .iter()
+                .map(|(k, val)| format!("{k}: {}", json_to_graphql_literal(val)))
+                .collect();
+            format!("{{ {} }}", fields.join(", "))
+        }
+    }
 }

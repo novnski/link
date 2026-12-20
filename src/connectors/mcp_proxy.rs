@@ -18,16 +18,35 @@ pub async fn discover_mcp_tools(
                 merged.insert(k.clone(), v.clone());
             }
             let session_id = http_mcp_initialize(http, url, &merged).await?;
-            let resp = http_mcp_rpc(
-                http,
-                url,
-                &merged,
-                session_id.as_deref(),
-                "tools/list",
-                json!({}),
-            )
-            .await?;
-            resp["tools"].as_array().cloned().unwrap_or_default()
+            let mut all_tools = Vec::new();
+            let mut cursor: Option<String> = None;
+            for _ in 0..20 {
+                let params = match &cursor {
+                    Some(c) => json!({ "cursor": c }),
+                    None => json!({}),
+                };
+                let resp = http_mcp_rpc(
+                    http,
+                    url,
+                    &merged,
+                    session_id.as_deref(),
+                    "tools/list",
+                    params,
+                )
+                .await?;
+                if let Some(arr) = resp.get("tools").and_then(|v| v.as_array()) {
+                    all_tools.extend(arr.iter().cloned());
+                }
+                match resp
+                    .get("nextCursor")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(next) => cursor = Some(next.to_string()),
+                    None => break,
+                }
+            }
+            all_tools
         }
         McpConnectorConfig::Stdio { command, args, env } => {
             stdio_mcp_request(command, args, env, "tools/list", json!({}))
@@ -243,7 +262,8 @@ fn parse_jsonrpc_or_sse(text: &str) -> Result<Value, String> {
             }
         }
     }
-    last_msg.ok_or_else(|| format!("Unexpected non-JSON MCP response: {}", &trimmed[..trimmed.len().min(200)]))
+    let preview: String = trimmed.chars().take(200).collect();
+    last_msg.ok_or_else(|| format!("Unexpected non-JSON MCP response: {preview}"))
 }
 
 async fn stdio_mcp_request(
@@ -256,6 +276,7 @@ async fn stdio_mcp_request(
     let mut cmd = Command::new(command);
     cmd.args(args)
         .envs(env)
+        .kill_on_drop(true)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
@@ -264,58 +285,64 @@ async fn stdio_mcp_request(
         .spawn()
         .map_err(|e| format!("Failed to spawn stdio MCP server '{command}': {e}"))?;
 
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| "Failed to capture stdio MCP stdin".to_string())?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "Failed to capture stdio MCP stdout".to_string())?;
-    let mut reader = BufReader::new(stdout).lines();
+    let result = async {
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "Failed to capture stdio MCP stdin".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Failed to capture stdio MCP stdout".to_string())?;
+        let mut reader = BufReader::new(stdout).lines();
 
-    // 1. initialize
-    let init_msg = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2025-11-25",
-            "capabilities": {},
-            "clientInfo": { "name": "link", "version": env!("CARGO_PKG_VERSION") }
-        }
-    });
-    stdin
-        .write_all(format!("{init_msg}\n").as_bytes())
-        .await
-        .map_err(|e| e.to_string())?;
-    stdin.flush().await.map_err(|e| e.to_string())?;
+        // 1. initialize
+        let init_msg = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "link", "version": env!("CARGO_PKG_VERSION") }
+            }
+        });
+        stdin
+            .write_all(format!("{init_msg}\n").as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        stdin.flush().await.map_err(|e| e.to_string())?;
 
-    let _init_resp = read_jsonrpc_by_id(&mut reader, 1).await?;
+        let _init_resp = read_jsonrpc_by_id(&mut reader, 1).await?;
 
-    // 2. notifications/initialized
-    let notif = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
-    stdin
-        .write_all(format!("{notif}\n").as_bytes())
-        .await
-        .map_err(|e| e.to_string())?;
+        // 2. notifications/initialized
+        let notif = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        stdin
+            .write_all(format!("{notif}\n").as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
 
-    // 3. actual request
-    let req_msg = json!({
-        "jsonrpc": "2.0",
-        "id": 2,
-        "method": method,
-        "params": params,
-    });
-    stdin
-        .write_all(format!("{req_msg}\n").as_bytes())
-        .await
-        .map_err(|e| e.to_string())?;
-    stdin.flush().await.map_err(|e| e.to_string())?;
+        // 3. actual request
+        let req_msg = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": method,
+            "params": params,
+        });
+        stdin
+            .write_all(format!("{req_msg}\n").as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        stdin.flush().await.map_err(|e| e.to_string())?;
 
-    let resp = read_jsonrpc_by_id(&mut reader, 2).await?;
+        read_jsonrpc_by_id(&mut reader, 2).await
+    }
+    .await;
+
     let _ = child.kill().await;
+    let _ = child.wait().await;
 
+    let resp = result?;
     if let Some(err) = resp.get("error") {
         return Err(format!("Stdio MCP error: {err}"));
     }

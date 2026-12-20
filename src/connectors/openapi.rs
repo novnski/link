@@ -48,6 +48,7 @@ pub fn extract_openapi_operations(spec_json: &str) -> Result<Vec<OpenApiOperatio
     };
 
     let mut ops = Vec::new();
+    let mut used_names: HashMap<String, usize> = HashMap::new();
     let methods = ["get", "post", "put", "patch", "delete", "head"];
 
     for (path_tpl, path_item) in paths {
@@ -65,12 +66,19 @@ pub fn extract_openapi_operations(spec_json: &str) -> Result<Vec<OpenApiOperatio
                 continue;
             };
 
-            let tool_name = op_obj
+            let base_name = op_obj
                 .get("operationId")
                 .and_then(|v| v.as_str())
                 .map(sanitize_op_name)
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| fallback_op_name(method, path_tpl));
+            let count = used_names.entry(base_name.clone()).or_insert(0);
+            *count += 1;
+            let tool_name = if *count == 1 {
+                base_name
+            } else {
+                format!("{base_name}_{count}")
+            };
 
             let summary = op_obj
                 .get("summary")
@@ -178,14 +186,18 @@ pub fn extract_openapi_operations(spec_json: &str) -> Result<Vec<OpenApiOperatio
 
             if let Some(req_body) = op_obj.get("requestBody") {
                 let rb = resolve_ref(&spec, req_body);
-                if let Some(schema) = rb
-                    .get("content")
-                    .and_then(|c| c.get("application/json"))
-                    .and_then(|j| j.get("schema"))
-                {
-                    root_props.insert("body".to_string(), inline_refs(&spec, schema, 0));
-                    if rb.get("required").and_then(|v| v.as_bool()).unwrap_or(false) {
-                        root_req.push(Value::String("body".to_string()));
+                if let Some(content) = rb.get("content").and_then(|c| c.as_object()) {
+                    let json_media = content.get("application/json").or_else(|| {
+                        content
+                            .iter()
+                            .find(|(k, _)| k.contains("+json"))
+                            .map(|(_, v)| v)
+                    });
+                    if let Some(schema) = json_media.and_then(|j| j.get("schema")) {
+                        root_props.insert("body".to_string(), inline_refs(&spec, schema, 0));
+                        if rb.get("required").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            root_req.push(Value::String("body".to_string()));
+                        }
                     }
                 }
             }
@@ -243,8 +255,14 @@ pub async fn call_openapi_tool(
     if let Some(path_obj) = input.get("path").and_then(|v| v.as_object()) {
         for (k, v) in path_obj {
             let val = value_to_param_str(v);
-            path_str = path_str.replace(&format!("{{{k}}}"), &val);
+            let encoded = encode_path_segment(&val);
+            path_str = path_str.replace(&format!("{{{k}}}"), &encoded);
         }
+    }
+    if path_str.contains('{') && path_str.contains('}') {
+        return Err(format!(
+            "InvalidToolInput: missing required path parameter(s) in '{path_str}'"
+        ));
     }
 
     let mut full_url = format!("{}{}", cfg.base_url.trim_end_matches('/'), path_str);
@@ -368,4 +386,17 @@ fn value_to_param_str(v: &Value) -> String {
         Value::Bool(b) => b.to_string(),
         other => other.to_string(),
     }
+}
+
+/// RFC 3986 path-segment percent encoding (prevents path traversal via `/` or `?` or `#`).
+fn encode_path_segment(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
 }
