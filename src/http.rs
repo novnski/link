@@ -480,7 +480,7 @@ async fn apps_import_openapi_handler(
         s
     } else if let Some(url) = req.spec_url {
         match crate::connectors::openapi::fetch_spec(
-            engine.http(),
+            &engine,
             &url,
             &req.headers,
             req.base_url.as_deref(),

@@ -9,6 +9,7 @@ pub mod gateway;
 pub mod http;
 pub mod ids;
 pub mod mcp;
+pub(crate) mod outbound;
 pub mod runtime;
 pub mod scheduler;
 pub mod schema;

@@ -159,6 +159,7 @@ Flags override environment variables:
 - `LINK_PORT` (default: `4312`)
 - `LINK_SERVER` (connect CLI to a remote Link server URL)
 - `LINK_SERVER_TOKEN` (bearer for an explicitly configured server)
+- `LINK_ALLOW_PRIVATE_HOSTS` (comma-separated exact hosts or IPs for deliberate private HTTP connections, empty by default)
 - `LINK_ACTIVITY=off` (disable local call history, set by the macOS login service)
 - `LINK_APPROVALS` (alias `LINK_APPROVAL_MODE`, `model` | `automatic`, default: `model`)
 - `LINK_ENCRYPTION_KEY` (64 hex chars; auto-generated in `keys.json` if omitted)

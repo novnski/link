@@ -63,9 +63,13 @@ In `model` mode, OpenAPI GET and HEAD operations and generated GraphQL queries r
 
 Imported rules apply in ascending position order, with the rule ID breaking ties. The last matching ask or approve wins. Any matching block or deny wins within the imported rules. The first time Link opens an older profile, it reads the position from each stored policy and recomputes inherited choices in a transaction. Explicit local overrides are preserved. To undo an upgrade, stop the service and restore the complete pre-upgrade profile as described in the recovery instructions above.
 
+## Outbound destinations
+
+Link checks the resolved addresses of app fetches and connector requests and pins the validated addresses. For intentional loopback or private services, set `LINK_ALLOW_PRIVATE_HOSTS=127.0.0.1,internal.example` in the gateway environment before launch. Use only hosts you trust. Account host rules still apply. The local CLI control channel is separate.
+
 ## Authenticated OpenAPI and GraphQL calls
 
-OpenAPI imports send the configured default headers with both the spec request and subsequent API calls. Spec downloads accept HTTPS and loopback HTTP, reject redirects and stop at 16 MiB. If an authenticated spec names a different API origin, choose the destination explicitly with `--base-url` or `baseUrl`. Keep credentials out of shell history. Native connector settings can contain plaintext default headers.
+OpenAPI imports send the configured default headers with both the spec request and subsequent API calls. Spec downloads accept HTTPS and loopback HTTP, reject redirects and stop at 16 MiB. If an authenticated spec names a different API origin, choose the destination explicitly with `--base-url` or `baseUrl`. Keep credentials out of shell history. Link seals native connector settings under each app identity. Before upgrading, stop Link and back up the whole profile. The first open migrates existing settings in one transaction. Restore the matching key and database together if decryption fails. Old backups may still contain plaintext.
 
 Linked tokens use `Authorization` with a `Bearer ` prefix by default. Choose a different name with `--auth-header X-API-Key` and optionally set `--auth-prefix 'Key '`. A custom header defaults to an empty prefix. The HTTP and built-in imports accept `authHeader` and `authPrefix`. Include the target host in the linked account's allowed hosts. A provider can narrow that list. Script apps receive opaque handles even for nested credentials and fields marked raw by an app.
 

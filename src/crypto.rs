@@ -229,46 +229,89 @@ impl SecretHandleRegistry {
             .map(|(s, _)| s)
     }
 
-    /// Redact any echoed secret values (raw or URL-encoded) in responses back to their opaque handles.
-    pub fn redact_response(&self, text: &str) -> String {
-        if self.entries.is_empty() || text.is_empty() {
-            return text.to_string();
+    fn redact(&self, text: &str, handles: bool) -> String {
+        use base64::{
+            Engine,
+            engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+        };
+        if self.entries.is_empty() {
+            return text.into();
         }
-        let mut out = text.to_string();
+        let mut patterns = Vec::new();
         for entry in self.entries.values() {
-            if !entry.real_value.is_empty() && entry.real_value.len() >= 4 {
-                if out.contains(&entry.real_value) {
-                    out = out.replace(&entry.real_value, &entry.handle);
+            let s = &entry.real_value;
+            if s.is_empty() {
+                continue;
+            }
+            let json = serde_json::to_string(s).unwrap_or_default();
+            let escaped = serde_json::to_string(&json[1..json.len() - 1]).unwrap_or_default();
+            let encoded = url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+            for value in [
+                s.clone(),
+                json[1..json.len() - 1].to_owned(),
+                escaped[1..escaped.len() - 1].to_owned(),
+                encoded.clone(),
+                encoded.replace('+', "%20"),
+                STANDARD.encode(s),
+                URL_SAFE_NO_PAD.encode(s),
+            ] {
+                if !value.is_empty() {
+                    patterns.push((
+                        value,
+                        if handles {
+                            entry.handle.as_str()
+                        } else {
+                            "[REDACTED]"
+                        },
+                    ));
                 }
-                let encoded = url::form_urlencoded::byte_serialize(entry.real_value.as_bytes())
-                    .collect::<String>();
-                if encoded != entry.real_value && out.contains(&encoded) {
-                    out = out.replace(&encoded, &entry.handle);
-                }
+            }
+        }
+        patterns.sort_by_key(|(s, _)| std::cmp::Reverse(s.len()));
+        let mut out = text.to_owned();
+        for (pattern, replacement) in patterns {
+            if out.contains(&pattern) {
+                out = out.replace(&pattern, replacement)
             }
         }
         out
     }
 
-    /// Strip any raw or URL-encoded secret values from error messages or tool outputs before returning to an agent.
+    pub fn redact_response(&self, text: &str) -> String {
+        self.redact(text, true)
+    }
     pub fn scrub_output(&self, text: &str) -> String {
-        if self.entries.is_empty() || text.is_empty() {
-            return text.to_string();
+        self.redact(text, false)
+    }
+    pub fn scrub_value(&self, value: &mut serde_json::Value) {
+        use serde_json::Value;
+        if self.entries.is_empty() {
+            return;
         }
-        let mut out = text.to_string();
-        for entry in self.entries.values() {
-            if !entry.real_value.is_empty() && entry.real_value.len() >= 4 {
-                if out.contains(&entry.real_value) {
-                    out = out.replace(&entry.real_value, "[REDACTED]");
+        match value {
+            Value::String(s) => *s = self.scrub_output(s),
+            Value::Object(map) => {
+                for (key, mut v) in std::mem::take(map) {
+                    self.scrub_value(&mut v);
+                    map.insert(self.scrub_output(&key), v);
                 }
-                let encoded = url::form_urlencoded::byte_serialize(entry.real_value.as_bytes())
-                    .collect::<String>();
-                if encoded != entry.real_value && out.contains(&encoded) {
-                    out = out.replace(&encoded, "[REDACTED]");
+            }
+            Value::Array(a) => a.iter_mut().for_each(|v| self.scrub_value(v)),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn protect_headers(&mut self, headers: &HashMap<String, String>) {
+        for secret in headers.values() {
+            for value in [
+                secret.as_str(),
+                secret.split_once(' ').map_or("", |(_, v)| v),
+            ] {
+                if !value.is_empty() {
+                    self.register(value.to_owned(), "connector".into(), Vec::new());
                 }
             }
         }
-        out
     }
 }
 

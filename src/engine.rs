@@ -231,6 +231,16 @@ pub struct LinkEngine {
 impl LinkEngine {
     /// Lazily construct the outbound HTTP/TLS client only when an outbound request is actually made.
     /// Avoids loading Mozilla WebPKI root certificates (~2-3 MB heap) at idle!
+    pub(crate) async fn checked_http(&self, url: &str) -> Result<reqwest::Client, String> {
+        crate::outbound::client(url, &self.config.private_hosts).await
+    }
+    async fn mcp_http(&self, cfg: &McpConnectorConfig) -> Result<reqwest::Client, String> {
+        match cfg {
+            McpConnectorConfig::Http { url, .. } => self.checked_http(url).await,
+            McpConnectorConfig::Stdio { .. } => Ok(self.http().clone()),
+        }
+    }
+
     pub fn http(&self) -> &reqwest::Client {
         self.http_client.get_or_init(Self::outbound_client)
     }
@@ -269,6 +279,7 @@ impl LinkEngine {
             pending: Arc::new(Mutex::new(HashMap::new())),
             finished_requests: Default::default(),
         };
+        engine.migrate_connectors()?;
         engine.ensure_builtin_app()?;
         engine.db.shrink_memory();
         crate::runtime::reclaim_allocator_memory();
@@ -299,12 +310,81 @@ impl LinkEngine {
             pending: Arc::new(Mutex::new(HashMap::new())),
             finished_requests: Default::default(),
         };
+        engine.migrate_connectors()?;
         engine.ensure_builtin_app()?;
         engine.db.shrink_memory();
         crate::runtime::reclaim_allocator_memory();
         Ok(engine)
     }
 
+    fn seal_config(&self, id: &str, raw: &str) -> Result<String, String> {
+        let sealed = self
+            .vault
+            .encrypt(&format!("connector:{id}"), raw.as_bytes())
+            .map_err(|_| "Cannot protect connector configuration")?;
+        Ok(json!({"sealedV1":hex::encode(sealed)}).to_string())
+    }
+
+    fn connector_config<T: serde::de::DeserializeOwned>(
+        &self,
+        app: &AppRecord,
+    ) -> Result<T, String> {
+        let fail = "Cannot unlock connector configuration. Restore the matching profile key.";
+        let envelope: Value = serde_json::from_str(&app.config_json).map_err(|_| fail)?;
+        let bytes = hex::decode(envelope["sealedV1"].as_str().ok_or(fail)?).map_err(|_| fail)?;
+        let plain = self
+            .vault
+            .decrypt(&format!("connector:{}", app.id), &bytes)
+            .map_err(|_| fail)?;
+        serde_json::from_slice(&plain).map_err(|_| fail.to_string())
+    }
+
+    fn migrate_connectors(&self) -> Result<(), String> {
+        let apps = self.db.list_apps().map_err(|e| e.to_string())?;
+        let mut changes = Vec::new();
+        for app in apps
+            .iter()
+            .filter(|a| matches!(a.kind.as_str(), "graphql" | "mcp" | "openapi"))
+        {
+            let config: Value = serde_json::from_str(&app.config_json)
+                .map_err(|_| "Invalid legacy connector, restore the profile backup")?;
+            if config.get("sealedV1").is_some() {
+                continue;
+            }
+            let valid = match app.kind.as_str() {
+                "mcp" => serde_json::from_value::<McpConnectorConfig>(config).is_ok(),
+                "graphql" => serde_json::from_value::<GraphQlConnectorConfig>(config).is_ok(),
+                _ => serde_json::from_value::<OpenApiConnectorConfig>(config).is_ok(),
+            };
+            if !valid {
+                return Err("Invalid legacy connector. Profile left unchanged.".into());
+            }
+            changes.push((app, self.seal_config(&app.id, &app.config_json)?));
+        }
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let mut db = self.db.lock();
+        db.execute_batch("PRAGMA secure_delete=ON")
+            .map_err(|e| e.to_string())?;
+        let tx = db.transaction().map_err(|e| e.to_string())?;
+        for (app, sealed) in changes {
+            if tx
+                .execute(
+                    "UPDATE apps SET config_json=? WHERE id=? AND config_json=?",
+                    rusqlite::params![sealed, app.id, app.config_json],
+                )
+                .map_err(|e| e.to_string())?
+                != 1
+            {
+                return Err("Connector changed during migration".into());
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
     fn ensure_builtin_app(&self) -> Result<(), String> {
         if self
             .db
@@ -675,12 +755,16 @@ impl LinkEngine {
         cfg: McpConnectorConfig,
     ) -> Result<Value, String> {
         // Verify connectivity & discover tools immediately
-        let discovered = discover_mcp_tools(self.http(), &cfg, &HashMap::new()).await?;
+        let discovered =
+            discover_mcp_tools(&self.mcp_http(&cfg).await?, &cfg, &HashMap::new()).await?;
         let slug = self.allocate_unique_slug(slug_opt.unwrap_or(name))?;
         let app_id = new_app_id();
         let dep_id = new_deployment_id();
         let now = Utc::now().to_rfc3339();
-        let config_json = serde_json::to_string(&cfg).map_err(|e| e.to_string())?;
+        let config_json = self.seal_config(
+            &app_id,
+            &serde_json::to_string(&cfg).map_err(|e| e.to_string())?,
+        )?;
 
         let app = AppRecord {
             id: app_id.clone(),
@@ -747,6 +831,7 @@ impl LinkEngine {
     ) -> Result<Value, String> {
         auth.validate()?;
         let (base_url, spec_json) = parse_openapi_spec(spec_raw, base_url_override)?;
+        self.checked_http(&base_url).await?;
         let ops = extract_openapi_operations(&spec_json)?;
         let tools: Vec<DiscoveredTool> = ops.into_iter().map(|o| o.tool).collect();
 
@@ -769,7 +854,10 @@ impl LinkEngine {
             kind: "openapi".to_string(),
             active_deployment: Some(dep_id),
             head_commit: None,
-            config_json: serde_json::to_string(&cfg).map_err(|e| e.to_string())?,
+            config_json: self.seal_config(
+                &app_id,
+                &serde_json::to_string(&cfg).map_err(|e| e.to_string())?,
+            )?,
             requirements_json: "[]".to_string(),
             created_at: now.clone(),
             updated_at: now,
@@ -792,7 +880,7 @@ impl LinkEngine {
             "slug": slug,
             "name": name.trim(),
             "kind": "openapi",
-            "baseUrl": base_url,
+            "baseUrl": url::Url::parse(&base_url).ok().map(|u|u.origin().ascii_serialization()),
             "toolsCount": tools.len(),
         }))
     }
@@ -804,7 +892,8 @@ impl LinkEngine {
         endpoint: &str,
         headers: HashMap<String, String>,
     ) -> Result<Value, String> {
-        let tools = discover_graphql_tools(self.http(), endpoint, &headers).await?;
+        let tools =
+            discover_graphql_tools(&self.checked_http(endpoint).await?, endpoint, &headers).await?;
         let slug = self.allocate_unique_slug(slug_opt.unwrap_or(name))?;
         let app_id = new_app_id();
         let dep_id = new_deployment_id();
@@ -822,7 +911,10 @@ impl LinkEngine {
             kind: "graphql".to_string(),
             active_deployment: Some(dep_id),
             head_commit: None,
-            config_json: serde_json::to_string(&cfg).map_err(|e| e.to_string())?,
+            config_json: self.seal_config(
+                &app_id,
+                &serde_json::to_string(&cfg).map_err(|e| e.to_string())?,
+            )?,
             requirements_json: "[]".to_string(),
             created_at: now.clone(),
             updated_at: now,
@@ -845,7 +937,7 @@ impl LinkEngine {
             "slug": slug,
             "name": name.trim(),
             "kind": "graphql",
-            "endpoint": endpoint,
+            "endpoint": url::Url::parse(endpoint).ok().map(|u|u.origin().ascii_serialization()),
             "toolsCount": tools.len(),
         }))
     }
@@ -1069,17 +1161,16 @@ impl LinkEngine {
                 }
             }
             "mcp" => {
-                let cfg: McpConnectorConfig =
-                    serde_json::from_str(&app.config_json).map_err(|e| e.to_string())?;
-                let tools = discover_mcp_tools(self.http(), &cfg, &HashMap::new()).await?;
+                let cfg: McpConnectorConfig = self.connector_config(app)?;
+                let tools =
+                    discover_mcp_tools(&self.mcp_http(&cfg).await?, &cfg, &HashMap::new()).await?;
                 AppManifest {
                     tools,
                     ..Default::default()
                 }
             }
             "openapi" => {
-                let cfg: OpenApiConnectorConfig =
-                    serde_json::from_str(&app.config_json).map_err(|e| e.to_string())?;
+                let cfg: OpenApiConnectorConfig = self.connector_config(app)?;
                 let ops = extract_openapi_operations(&cfg.spec_json)?;
                 AppManifest {
                     tools: ops.into_iter().map(|o| o.tool).collect(),
@@ -1087,12 +1178,16 @@ impl LinkEngine {
                 }
             }
             "graphql" => {
-                let cfg: GraphQlConnectorConfig =
-                    serde_json::from_str(&app.config_json).map_err(|e| e.to_string())?;
+                let cfg: GraphQlConnectorConfig = self.connector_config(app)?;
                 let tools = if cfg.has_argument_types() {
                     cfg.cached_tools
                 } else {
-                    discover_graphql_tools(self.http(), &cfg.endpoint, &cfg.headers).await?
+                    discover_graphql_tools(
+                        &self.checked_http(&cfg.endpoint).await?,
+                        &cfg.endpoint,
+                        &cfg.headers,
+                    )
+                    .await?
                 };
                 AppManifest {
                     tools,
@@ -2168,39 +2263,69 @@ impl LinkEngine {
             }
             _ => {}
         }
-        match app.kind.as_str() {
+        let mut secrets = SecretHandleRegistry::new();
+        let mut result = match app.kind.as_str() {
             "mcp" => {
-                let cfg: McpConnectorConfig =
-                    serde_json::from_str(&app.config_json).map_err(|e| e.to_string())?;
+                let cfg: McpConnectorConfig = self.connector_config(app)?;
                 let extra_headers = match &cfg {
-                    McpConnectorConfig::Http { url, .. } => {
-                        self.connector_auth_headers(&app.id, url)?
+                    McpConnectorConfig::Http { url, headers, .. } => {
+                        secrets.protect_headers(headers);
+                        self.connector_auth_headers(&app.id, url, &mut secrets)?
                     }
-                    McpConnectorConfig::Stdio { .. } => HashMap::new(),
+                    McpConnectorConfig::Stdio { env, .. } => {
+                        secrets.protect_headers(env);
+                        HashMap::new()
+                    }
                 };
-                call_mcp_tool(self.http(), &cfg, &extra_headers, tool_name, input)
-                    .await
-                    .map(ToolExecOutcome::Completed)
+                call_mcp_tool(
+                    &self.mcp_http(&cfg).await?,
+                    &cfg,
+                    &extra_headers,
+                    tool_name,
+                    input,
+                )
+                .await
+                .map(ToolExecOutcome::Completed)
             }
             "openapi" => {
-                let cfg: OpenApiConnectorConfig =
-                    serde_json::from_str(&app.config_json).map_err(|e| e.to_string())?;
-                let extra_headers = self.connector_auth_headers(&app.id, &cfg.base_url)?;
-                call_openapi_tool(self.http(), &cfg, &extra_headers, tool_name, input)
-                    .await
-                    .map(ToolExecOutcome::Completed)
+                let cfg: OpenApiConnectorConfig = self.connector_config(app)?;
+                secrets.protect_headers(&cfg.default_headers);
+                let extra_headers =
+                    self.connector_auth_headers(&app.id, &cfg.base_url, &mut secrets)?;
+                call_openapi_tool(
+                    &self.checked_http(&cfg.base_url).await?,
+                    &cfg,
+                    &extra_headers,
+                    tool_name,
+                    input,
+                )
+                .await
+                .map(ToolExecOutcome::Completed)
             }
             "graphql" => {
-                let mut cfg: GraphQlConnectorConfig =
-                    serde_json::from_str(&app.config_json).map_err(|e| e.to_string())?;
-                let extra_headers = self.connector_auth_headers(&app.id, &cfg.endpoint)?;
+                let mut cfg: GraphQlConnectorConfig = self.connector_config(app)?;
+                secrets.protect_headers(&cfg.headers);
+                let extra_headers =
+                    self.connector_auth_headers(&app.id, &cfg.endpoint, &mut secrets)?;
                 cfg.cached_tools = manifest.tools;
-                call_graphql_tool(self.http(), &cfg, &extra_headers, tool_name, input)
-                    .await
-                    .map(ToolExecOutcome::Completed)
+                call_graphql_tool(
+                    &self.checked_http(&cfg.endpoint).await?,
+                    &cfg,
+                    &extra_headers,
+                    tool_name,
+                    input,
+                )
+                .await
+                .map(ToolExecOutcome::Completed)
             }
             _ => Err("Unsupported connector".into()),
+        };
+        match &mut result {
+            Ok(ToolExecOutcome::Completed(v)) => secrets.scrub_value(v),
+            Err(message) => *message = secrets.scrub_output(message),
+            _ => {}
         }
+        result
     }
 
     /// Variant called from inside an already-blocking code-mode thread so we never spawn a 2nd OS thread.
@@ -2326,7 +2451,7 @@ impl LinkEngine {
             app_id: app.id.clone(),
             db: self.db.clone(),
             app_db_dir: self.config.app_db_dir(),
-            http: self.http_client.clone(),
+            private_hosts: self.config.private_hosts.clone(),
             tokio_handle: tokio::runtime::Handle::current(),
             secrets,
             app_accounts_json,
@@ -2380,7 +2505,7 @@ impl LinkEngine {
             app_id: app.id.clone(),
             db: self.db.clone(),
             app_db_dir: self.config.app_db_dir(),
-            http: self.http_client.clone(),
+            private_hosts: self.config.private_hosts.clone(),
             tokio_handle: tokio::runtime::Handle::current(),
             secrets,
             app_accounts_json,
@@ -2509,6 +2634,7 @@ impl LinkEngine {
         &self,
         app_id: &str,
         endpoint: &str,
+        registry: &mut SecretHandleRegistry,
     ) -> Result<HashMap<String, String>, String> {
         let mut out = HashMap::new();
         let links = self
@@ -2541,18 +2667,26 @@ impl LinkEngine {
                 .map_err(|_| "Cannot read linked account")?;
             let map: Map<String, Value> =
                 serde_json::from_slice(&pt).map_err(|_| "Invalid linked credentials")?;
+            let mut resolve = |value: &str| -> Result<String, String> {
+                let handle =
+                    registry.register(value.to_owned(), acc.provider_id.clone(), allowed.clone());
+                registry.resolve_for_host("POST", host, &handle)
+            };
             if let Some(tok) = map
                 .get("token")
                 .or_else(|| map.get("apiKey"))
                 .or_else(|| map.get("access_token"))
                 .and_then(|v| v.as_str())
             {
-                out.insert("Authorization".to_string(), format!("Bearer {tok}"));
+                out.insert(
+                    "Authorization".to_string(),
+                    format!("Bearer {}", resolve(tok)?),
+                );
             }
             if let Some(h) = map.get("headers").and_then(|v| v.as_object()) {
                 for (k, v) in h {
                     if let Some(vs) = v.as_str() {
-                        out.insert(k.clone(), vs.to_string());
+                        out.insert(k.clone(), resolve(vs)?);
                     }
                 }
             }
@@ -2747,8 +2881,7 @@ impl LinkEngine {
                 let spec_raw = if let Some(s) = input.get("spec").and_then(|v| v.as_str()) {
                     s.to_string()
                 } else if let Some(url) = input.get("specUrl").and_then(|v| v.as_str()) {
-                    crate::connectors::openapi::fetch_spec(self.http(), url, &headers, base_url)
-                        .await?
+                    crate::connectors::openapi::fetch_spec(self, url, &headers, base_url).await?
                 } else {
                     return Err("InvalidToolInput: provide either 'spec' or 'specUrl'".to_string());
                 };

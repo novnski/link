@@ -912,13 +912,8 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
                     std::fs::read_to_string(&path)
                         .map_err(|e| format!("Failed to read {}: {e}", path.display()))?
                 } else if let Some(u) = spec_url {
-                    crate::connectors::openapi::fetch_spec(
-                        engine.http(),
-                        &u,
-                        &hdrs,
-                        base_url.as_deref(),
-                    )
-                    .await?
+                    crate::connectors::openapi::fetch_spec(engine, &u, &hdrs, base_url.as_deref())
+                        .await?
                 } else {
                     return Err("Provide either --spec-file or --spec-url".to_string());
                 };

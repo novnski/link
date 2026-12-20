@@ -272,7 +272,8 @@ impl Wire {
         let reply = match &mut self.channel {
             Channel::Http { url, headers } => {
                 let resp = engine
-                    .http()
+                    .checked_http(url)
+                    .await?
                     .post(url.as_str())
                     .headers(headers.clone())
                     .header("Accept", "application/json, text/event-stream")

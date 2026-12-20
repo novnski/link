@@ -17,6 +17,7 @@ use tokio::net::TcpListener;
 fn temp_engine(mode: ApprovalMode) -> (tempfile::TempDir, LinkEngine) {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = Config::load().with_data_dir(dir.path());
+    cfg.private_hosts = vec!["127.0.0.1".into()];
     cfg.approval_mode = mode;
     let engine = LinkEngine::open(cfg).unwrap();
     (dir, engine)

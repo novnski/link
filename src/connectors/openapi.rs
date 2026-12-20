@@ -25,7 +25,7 @@ impl OpenApiAuth {
 /// All three entry points use the engine's redirect-free client. An upstream
 /// error body may contain credentials, so only return the HTTP status.
 pub(crate) async fn fetch_spec(
-    http: &reqwest::Client,
+    engine: &crate::engine::LinkEngine,
     location: &str,
     headers: &HashMap<String, String>,
     base_override: Option<&str>,
@@ -39,7 +39,9 @@ pub(crate) async fn fetch_spec(
     for (name, value) in headers {
         crate::gateway::sessions::safe_header(&mut request_headers, name, value)?;
     }
-    let mut response = http
+    let mut response = engine
+        .checked_http(location)
+        .await?
         .get(url.clone())
         .headers(request_headers)
         .send()

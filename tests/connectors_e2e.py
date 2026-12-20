@@ -1,5 +1,6 @@
 """Private CLI / HTTP connector journeys. Accept a binary and JSON receipt path."""
 
+import base64
 import contextlib
 import http.server
 import json
@@ -14,6 +15,7 @@ import threading
 import time
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.parse import quote, quote_plus
 from urllib.request import Request, urlopen
 
 binary = Path(sys.argv[1]).resolve()
@@ -69,9 +71,10 @@ def cli(*args, fail=False):
     return r.stderr if fail else json.loads(r.stdout)
 
 
-def api(path, data=None, status=200):
+def api(path, data=None, status=200, method=None):
     req = Request(
         base + path,
+        method=method,
         headers={
             "Content-Type": "application/json",
             "Authorization": "Bearer " + token,
@@ -182,6 +185,16 @@ class Upstream(http.server.BaseHTTPRequestHandler):
                     },
                 }
             )
+        elif self.path.startswith("/echo"):
+            value = self.headers["X-Key"]
+            items = [
+                value,
+                quote(value, safe=""),
+                quote_plus(value),
+                json.dumps(value)[1:-1],
+                base64.b64encode(value.encode()).decode(),
+            ]
+            self.send_json({"echo": items}, 400 if self.path == "/echo-error" else 200)
         else:
             calls.append((self.command, self.path))
             self.send_json(
@@ -347,6 +360,64 @@ def saved_rules():
         "policy_denied" in str(call("stored.user.default.blocked"))
         and len(calls) == count,
     )
+
+
+def denied_network():
+    targets = [
+        "http://127.0.0.1:1",
+        "http://[::1]:1",
+        "http://[::ffff:127.0.0.1]:1",
+        "http://localhost:1",
+        "http://10.1.2.3",
+        "http://169.254.169.254",
+        "http://192.168.2.1",
+        "http://0.0.0.0",
+        "http://224.0.0.1",
+        "file:///invalid",
+    ]
+    for url in targets:
+        reply = api(
+            "/v1/apps/import/graphql", {"name": "rejected", "endpoint": url}, status=400
+        )
+        check("4 private and non-HTTP targets denied", "NetworkRefused" in str(reply))
+    for kind, args, status in [
+        ("mcp", {"url": upstream + "/mcp"}, 400),
+        ("openapi", {"specUrl": upstream + "/spec"}, 502),
+    ]:
+        r = api("/v1/apps/import/" + kind, {"name": "refused", **args}, status=status)
+        check("4 blocked " + kind, "NetworkRefused" in str(r))
+    source = 'import {defineApp,router,query,object} from "apps"; export default defineApp({},{tools:router({local:query({input:object({})},async ctx=>ctx.fetch("BASE/probe"))})});'.replace(
+        "BASE", upstream
+    )
+    api(
+        "/v1/apps",
+        {"name": "Blocked", "files": [{"path": "index.ts", "content": source}]},
+    )
+    check("4 script denied", "NetworkRefused" in str(call("blocked.local")))
+
+
+def redaction():
+    marker = 'fixture /+ "secret"'
+    spec = {
+        "openapi": "3.0.0",
+        "servers": [{"url": upstream}],
+        "paths": {
+            "/echo": {"get": {"operationId": "ok"}},
+            "/echo-error": {"get": {"operationId": "failure"}},
+        },
+    }
+    api(
+        "/v1/apps/import/openapi",
+        {"name": "Echo", "spec": json.dumps(spec), "headers": {"X-Key": marker}},
+    )
+    for action in ("ok", "failure"):
+        output = json.dumps(call("echo." + action))
+        check(
+            "3 masked connector " + action,
+            output.count("REDACTED") >= 5
+            and "fixture" not in output
+            and base64.b64encode(marker.encode()).decode() not in output,
+        )
 
 
 def specs():
@@ -561,7 +632,7 @@ def approvals():
 def legacy_profile():
     # Simulate an older profile with the original two-column policy table,
     # stale cached choices and one deliberate local override.
-    with sqlite3.connect(dest / "link.db") as db:
+    with contextlib.closing(sqlite3.connect(dest / "link.db")) as db, db:
         db.executescript("""
             ALTER TABLE gateway_policies RENAME TO ordered_rules;
             CREATE TABLE gateway_policies(id TEXT PRIMARY KEY,policy TEXT NOT NULL);
@@ -589,12 +660,12 @@ def legacy_profile():
 
 
 def legacy_graphql():
-    with sqlite3.connect(dest / "link.db") as db:
-        stored = json.loads(
-            db.execute("SELECT config_json FROM apps WHERE slug='graph'").fetchone()[0]
-        )
-        for tool in stored["cachedTools"]:
-            tool["annotations"].pop("argumentTypes", None)
+    with contextlib.closing(sqlite3.connect(dest / "link.db")) as db, db:
+        stored = {
+            "endpoint": upstream + "/graphql",
+            "headers": {"X-Legacy": spec_key},
+            "cachedTools": [],
+        }
         db.execute(
             "UPDATE apps SET config_json=? WHERE slug='graph'", (json.dumps(stored),)
         )
@@ -656,10 +727,15 @@ with (
     env = {
         "PATH": os.environ["PATH"],
         "HOME": tmp,
+        "LINK_ALLOW_PRIVATE_HOSTS": "127.0.0.1",
         "LINK_DATA_DIR": str(dest),
         "LINK_PORT": str(port),
     }
     import_saved()
+    env.pop("LINK_ALLOW_PRIVATE_HOSTS")
+    with service("model"):
+        denied_network()
+    env["LINK_ALLOW_PRIVATE_HOSTS"] = "127.0.0.1"
     standalone = [
         "--standalone",
         "apps",
@@ -673,6 +749,7 @@ with (
     with service("model"):
         saved_rules()
         specs()
+        redaction()
         graphql()
         approvals()
     check(
@@ -683,9 +760,40 @@ with (
         "12 standalone HTTP error",
         "403" in cli(*standalone, upstream + "/denied", fail=True),
     )
+    with contextlib.closing(sqlite3.connect(dest / "link.db")) as db, db:
+        configs = db.execute(
+            "SELECT config_json FROM apps WHERE kind IN ('mcp','openapi','graphql')"
+        ).fetchall()
+        check(
+            "29 all connector settings sealed",
+            all("sealedV1" in json.loads(r[0]) for r in configs),
+        )
+        check(
+            "29 no plaintext header",
+            spec_key.encode() not in (dest / "link.db").read_bytes(),
+        )
     legacy_profile()
     with service("automatic"):
         automatic()
     legacy_graphql()
+    with contextlib.closing(sqlite3.connect(dest / "link.db")) as db, db:
+        saved = db.execute(
+            "SELECT config_json FROM apps WHERE slug='graph'"
+        ).fetchone()[0]
+        check(
+            "29 legacy config migrated",
+            "sealedV1" in json.loads(saved) and spec_key not in saved,
+        )
+        db.execute("UPDATE apps SET config_json=? WHERE slug='rest'", (saved,))
+    with service("model"):
+        check(
+            "29 copied ciphertext denied",
+            "Cannot unlock" in str(call("rest.listItems")),
+        )
+        api("/v1/apps/rest", method="DELETE")
+        check(
+            "29 undecryptable app removable",
+            all(a["slug"] != "rest" for a in api("/v1/apps")["apps"]),
+        )
     server.shutdown()
     receipt.write_text(json.dumps(proof, indent=2) + "\n")

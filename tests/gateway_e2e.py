@@ -265,6 +265,7 @@ with tempfile.TemporaryDirectory(prefix="executor-private-fixture-") as tmp:
         "HOME": tmp,
         "PATH": os.environ["PATH"],
         "LINK_PORT": str(port),
+        "LINK_ALLOW_PRIVATE_HOSTS": "127.0.0.1",
         "LINK_DATA_DIR": str(dest),
         "LINK_BROWSER": str(opener),
         "LINK_ACTIVITY": "off",

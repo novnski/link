@@ -263,9 +263,12 @@ impl LinkEngine {
         if let Some(resource) = &g.resource {
             req = req.add_extra_param("resource", resource);
         }
-        let result = tokio::time::timeout(Duration::from_secs(20), req.request_async(self.http()))
-            .await
-            .map_err(|_| "refresh_timeout")?;
+        let result = tokio::time::timeout(
+            Duration::from_secs(20),
+            req.request_async(&self.checked_http(&g.token).await?),
+        )
+        .await
+        .map_err(|_| "refresh_timeout")?;
         match result {
             Ok(response) => Ok(response),
             Err(RequestTokenError::ServerResponse(e))
@@ -494,7 +497,12 @@ impl LinkEngine {
         if let Some(resource) = &g.resource {
             req = req.add_extra_param("resource", resource);
         }
-        match tokio::time::timeout(Duration::from_secs(20), req.request_async(self.http())).await {
+        match tokio::time::timeout(
+            Duration::from_secs(20),
+            req.request_async(&self.checked_http(&g.token).await?),
+        )
+        .await
+        {
             Ok(Ok(response)) => self.save_grant(&mut c, &id, p, response, "browser"),
             _ => self.finish(&mut c, &id, Err("sign_in_failed".into())),
         }

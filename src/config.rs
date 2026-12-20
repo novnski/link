@@ -27,6 +27,7 @@ impl std::str::FromStr for ApprovalMode {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub data_dir: PathBuf,
+    pub private_hosts: Vec<String>,
     pub host: String,
     pub port: u16,
     pub approval_mode: ApprovalMode,
@@ -70,6 +71,13 @@ impl Config {
 
         Self {
             data_dir,
+            private_hosts: env_first(&["LINK_ALLOW_PRIVATE_HOSTS"])
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect(),
             host,
             port,
             approval_mode,

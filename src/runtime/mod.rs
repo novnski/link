@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const APPS_SDK_JS: &str = include_str!("apps_sdk.js");
@@ -268,7 +268,7 @@ pub struct AppToolContext {
     pub app_id: String,
     pub db: Database,
     pub app_db_dir: PathBuf,
-    pub http: Arc<OnceLock<reqwest::Client>>,
+    pub private_hosts: Vec<String>,
     pub tokio_handle: tokio::runtime::Handle,
     pub secrets: SecretHandleRegistry,
     pub app_accounts_json: Value,
@@ -377,7 +377,8 @@ pub fn execute_app_tool(
                             .resolve_for_host_checked(&method, &target_host, val_str)
                         {
                             Ok((rv, _)) => {
-                                resolved_headers.push((k.clone(), rv));
+                                if matches!(k.to_ascii_lowercase().as_str(),"host"|"proxy-authorization"|"transfer-encoding"|"content-length"|"connection"){return json!({"error":"NetworkRefused: reserved header","networkRefused":true}).to_string()}
+                            resolved_headers.push((k.clone(), rv));
                             }
                             Err(e) => return json!({ "error": e, "networkRefused": true }).to_string(),
                         }
@@ -395,13 +396,14 @@ pub fn execute_app_tool(
                     None
                 };
 
-                let http=ac.http.get_or_init(crate::engine::LinkEngine::outbound_client).clone();
+                let allowed=ac.private_hosts.clone();
                 let secrets=ac.secrets.clone();
                 // Inline code mode already runs under a Handle::block_on.
                 // Keep network polling on the reactor and wait on this worker.
                 let (tx,rx)=std::sync::mpsc::sync_channel(1);
                 ac.tokio_handle.spawn(async move {
                     let res=async move {
+                    let http=crate::outbound::client(&resolved_url,&allowed).await?;
                     let req_method = reqwest::Method::from_bytes(method.as_bytes())
                         .unwrap_or(reqwest::Method::GET);
                     let mut req = http.request(req_method, &resolved_url);
@@ -449,7 +451,7 @@ pub fn execute_app_tool(
                 });
                 match rx.recv().unwrap_or_else(|_|Err("HTTP worker stopped".into())) {
                     Ok(v) => v.to_string(),
-                    Err(e) => json!({ "error": ac.secrets.scrub_output(&e) }).to_string(),
+                    Err(e) => json!({ "networkRefused":e.starts_with("NetworkRefused"),"error": ac.secrets.scrub_output(&e) }).to_string(),
                 }
             })
             .map_err(|e| e.to_string())?;
