@@ -345,7 +345,7 @@ impl LinkEngine {
         }
         let h = p.helper.ok_or("helper_missing")?;
         self.gateway.sessions.invalidate(&c.address);
-        let mut cmd = CommandBuilder::login(&h);
+
         let (tx, rx) = oneshot::channel();
         {
             let mut flows = self.gateway.auth.flows.lock().unwrap();
@@ -359,8 +359,8 @@ impl LinkEngine {
         tokio::spawn(async move {
             let result = tokio::select! {
               _=rx=>return,
-              exit=tokio::time::timeout(Duration::from_secs(LOGIN_SECONDS),cmd.status())=>match exit{
-                 Ok(Ok(status)) if status.success()=>Ok((if h.verified_only{"verified"}else{"helper"},None)),
+              exit=tokio::time::timeout(Duration::from_secs(LOGIN_SECONDS),CommandBuilder::run(&h))=>match exit{
+                 Ok(Ok(true))=>Ok((if h.verified_only{"verified"}else{"helper"},None)),
                  Err(_)=>Err("timed_out".into()),
                  _=>Err("sign_in_failed".into())
               }
@@ -502,7 +502,13 @@ impl LinkEngine {
 }
 struct CommandBuilder;
 impl CommandBuilder {
-    fn login(h: &Helper) -> tokio::process::Command {
+    async fn run(h: &Helper) -> std::io::Result<bool> {
+        if h.terminal {
+            #[cfg(unix)]
+            return super::terminal::login(h).await;
+            #[cfg(not(unix))]
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
         let mut cmd = tokio::process::Command::new(&h.program);
         sessions::child_env(&mut cmd);
         cmd.args(&h.args)
@@ -510,6 +516,6 @@ impl CommandBuilder {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        cmd
+        Ok(cmd.status().await?.success())
     }
 }

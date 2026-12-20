@@ -19,7 +19,14 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 parser = argparse.ArgumentParser()
 parser.add_argument("binary", type=Path)
 parser.add_argument("--output", type=Path)
-parser.add_argument("--tui", action="store_true", help="Exercise the terminal with tmux")
+parser.add_argument(
+    "--terminal-helper",
+    action="store_true",
+    help="Test interactive sign-in via a local pseudo-terminal",
+)
+parser.add_argument(
+    "--tui", action="store_true", help="Exercise the terminal with tmux"
+)
 args = parser.parse_args()
 binary = args.binary.resolve()
 os.umask(0o077)
@@ -48,13 +55,17 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 seen.append(message["params"]["name"])
             result = {
                 "initialize": {"protocolVersion": "2025-11-25", "capabilities": {}},
-                "tools/list": {"tools": [
-                    {"name": "ping", "annotations": {"readOnlyHint": True}},
-                    {"name": "other", "annotations": {"readOnlyHint": True}},
-                ]},
+                "tools/list": {
+                    "tools": [
+                        {"name": "ping", "annotations": {"readOnlyHint": True}},
+                        {"name": "other", "annotations": {"readOnlyHint": True}},
+                    ]
+                },
                 "tools/call": {"content": [{"type": "text", "text": "pong"}]},
             }.get(method, {})
-            payload = json.dumps({"jsonrpc": "2.0", "id": message.get("id"), "result": result}).encode()
+            payload = json.dumps(
+                {"jsonrpc": "2.0", "id": message.get("id"), "result": result}
+            ).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
@@ -332,24 +343,45 @@ with tempfile.TemporaryDirectory(prefix="executor-private-fixture-") as tmp:
         api = "/api/gateway/access"
         require(endpoint("POST", api, {}, False)[0] == 401, "guarded_policy")
         require(cli("refresh", "test_mcp")["toolCount"] == 2, "discover_remote_tools")
+
         def policy():
-            return {t["name"]: t["policy"] for t in endpoint("GET", "/api/gateway/catalog")[2]["servers"][0]["tools"]}
+            return {
+                t["name"]: t["policy"]
+                for t in endpoint("GET", "/api/gateway/catalog")[2]["servers"][0][
+                    "tools"
+                ]
+            }
+
         require(policy() == {"ping": "approve", "other": "approve"}, "read_defaults")
-        require(not endpoint("POST", api, {"target": "tools.*", "action": "approve"})[2]["ok"], "unknown_scope_rejected")
+        require(
+            not endpoint("POST", api, {"target": "tools.*", "action": "approve"})[2][
+                "ok"
+            ],
+            "unknown_scope_rejected",
+        )
         cli("access", address, "ask")
         cli("access", path, "block")
-        require(policy() == {"ping": "block", "other": "ask"}, "shared_access_overrides")
+        require(
+            policy() == {"ping": "block", "other": "ask"}, "shared_access_overrides"
+        )
         cli("refresh", address)
         require(policy()["ping"] == "block", "refresh_keeps_rules")
-        require("policy_denied" in str(cli("call", path, "--input", "{}")) and not seen, "denied_before_upstream")
+        require(
+            "policy_denied" in str(cli("call", path, "--input", "{}")) and not seen,
+            "denied_before_upstream",
+        )
         cli("access", path, "inherit")
         require(policy()["ping"] == "ask", "reset_inherits_connection")
         pending = cli("call", path, "--input", "{}")
         require("apr_" in str(pending) and not seen, "approval_paused")
         cli("access", address, "inherit")
-        require("pong" in str(cli("call", path, "--input", "{}")) and seen == ["ping"], "one_live_call")
+        require(
+            "pong" in str(cli("call", path, "--input", "{}")) and seen == ["ping"],
+            "one_live_call",
+        )
         if args.tui:
             from tui_journey import journey
+
             journey(binary, dest, cli, policy, require, args.output)
         rejection.set()
         require(
@@ -462,6 +494,87 @@ with tempfile.TemporaryDirectory(prefix="executor-private-fixture-") as tmp:
             ),
             "private_key_files",
         )
+        if args.terminal_helper:
+            stop()
+            data = sqlite3.connect(folder / "data.db")
+            cfg = {
+                "transport": "remote",
+                "endpoint": issuer + "/mcp",
+                "authenticationTemplate": [{"slug": "none", "kind": "none"}],
+            }
+            data.execute("update integration set config=?", (json.dumps(cfg),))
+            data.execute(
+                "update connection set template='none',item_ids='{}',expires_at=null,oauth_client=null"
+            )
+            data.commit()
+            data.close()
+            dest = home / "helper"
+            env["LINK_DATA_DIR"] = str(dest)
+            terminal = home / "test-terminal"
+            terminal.write_text("""#!/usr/bin/env python3
+import os,pty,sys
+pid,fd = pty.fork()
+if not pid:
+    os.execv(sys.argv[1], [sys.argv[1]])
+os.waitpid(pid, 0)
+""")
+            terminal.chmod(0o700)
+            env["LINK_TERMINAL"] = str(terminal)
+            helper = home / "test-login"
+            helper.write_text("""#!/bin/sh
+test -t 0 && test -t 1 && test "$MARKER" = 'synthetic-helper-value' || exit 8
+echo started > "$HOME/helper-started"
+if test -e "$HOME/wait"; then exec /bin/sleep 40; fi
+test ! -e "$HOME/fail"
+""")
+            helper.chmod(0o700)
+            helpers = home / "helpers.json"
+            helpers.write_text(
+                json.dumps(
+                    {
+                        address: {
+                            "program": str(helper),
+                            "args": [],
+                            "terminal": True,
+                            "env": {"MARKER": "synthetic-helper-value"},
+                        }
+                    }
+                )
+            )
+            cli("import-executor", "--from", str(folder), "--helpers", str(helpers))
+            start()
+            require(
+                not post("refresh", program="/invalid")["ok"], "helper_target_is_fixed"
+            )
+            cli("auth", "refresh", "test_mcp", "--wait", "--json")
+            stamp = status()["lastRefreshedAt"]
+            require(
+                stamp and (home / "helper-started").exists(), "terminal_helper_has_tty"
+            )
+            (home / "fail").touch()
+            post("refresh")
+            for _ in range(100):
+                if not status()["pendingUntil"]:
+                    break
+                time.sleep(0.03)
+            require(
+                status()["lastFailure"] == "sign_in_failed"
+                and status()["lastRefreshedAt"] == stamp,
+                "helper_failure_preserves_success",
+            )
+            (home / "wait").touch()
+            (home / "helper-started").unlink()
+            post("refresh")
+            for _ in range(100):
+                if (home / "helper-started").exists():
+                    break
+                time.sleep(0.03)
+            require(
+                (home / "helper-started").exists()
+                and post("cancel")["ok"]
+                and status()["lastFailure"] == "cancelled",
+                "terminal_cancel",
+            )
     finally:
         stop()
         server.shutdown()

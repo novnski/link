@@ -42,6 +42,9 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
+    #[cfg(unix)]
+    #[command(hide = true)]
+    TerminalJob { socket: PathBuf },
     /// Import an existing single-user Executor profile into Link's encrypted store.
     ImportExecutor {
         #[arg(long)]
@@ -452,6 +455,12 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         }
     };
 
+    #[cfg(unix)]
+    if let Commands::TerminalJob { socket } = command {
+        return crate::gateway::terminal::run(socket)
+            .await
+            .map_err(|_| "The sign-in session is unavailable".into());
+    }
     if matches!(command, Commands::Desktop) {
         if cli.server.is_some() {
             return Err("The desktop client uses a local Link profile".into());

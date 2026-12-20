@@ -5,6 +5,8 @@ pub mod migrate;
 pub mod routes;
 pub mod sessions;
 pub(crate) mod store;
+#[cfg(unix)]
+pub(crate) mod terminal;
 
 use crate::{
     engine::LinkEngine,
