@@ -17,10 +17,23 @@ query IntrospectionQuery {
         args {
           name
           description
+          defaultValue
           type {
             kind
             name
-            ofType { kind name ofType { kind name } }
+            ofType { kind name
+              ofType { kind name
+                ofType { kind name
+                  ofType { kind name
+                    ofType { kind name
+                      ofType { kind name
+                        ofType { kind name }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -28,6 +41,17 @@ query IntrospectionQuery {
   }
 }
 "#;
+
+impl GraphQlConnectorConfig {
+    /// Catalogs created before variable binding need a fresh introspection.
+    pub(crate) fn has_argument_types(&self) -> bool {
+        !self.cached_tools.is_empty()
+            && self
+                .cached_tools
+                .iter()
+                .all(|t| t.name == "graphql" || t.annotations["argumentTypes"].is_object())
+    }
+}
 
 /// Introspect a GraphQL endpoint and generate Link tools for all queries & mutations.
 pub async fn discover_graphql_tools(
@@ -49,12 +73,14 @@ pub async fn discover_graphql_tools(
 
     if !resp.status().is_success() {
         let st = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!("GraphQL introspection returned {st}: {body}"));
+        return Err(format!("GraphQL introspection returned {st}"));
     }
 
     let body: Value = resp.json().await.map_err(|e| e.to_string())?;
     let schema = &body["data"]["__schema"];
+    if !schema["types"].is_array() {
+        return Err("GraphQL introspection did not return a schema".into());
+    }
     let query_name = schema["queryType"]["name"].as_str().unwrap_or("Query");
     let mutation_name = schema["mutationType"]["name"]
         .as_str()
@@ -75,7 +101,7 @@ pub async fn discover_graphql_tools(
             "required": ["query"]
         }),
         output_schema: None,
-        has_approval: false,
+        has_approval: true,
         approval_static: None,
         annotations: json!({}),
     });
@@ -93,27 +119,34 @@ pub async fn discover_graphql_tools(
             if let Some(fields) = ty["fields"].as_array() {
                 for f in fields {
                     let fname = f["name"].as_str().unwrap_or_default();
-                    if fname.is_empty() || fname.starts_with("__") {
+                    if !valid_name(fname) || fname.starts_with("__") {
                         continue;
                     }
                     let desc = f["description"].as_str().unwrap_or_default().to_string();
                     let mut props = Map::new();
                     let mut req_fields = Vec::new();
+                    let mut argument_types = Map::new();
                     if let Some(args) = f["args"].as_array() {
                         for arg in args {
                             let aname = arg["name"].as_str().unwrap_or_default();
-                            if aname.is_empty() {
-                                continue;
+                            if !valid_name(aname) || argument_types.contains_key(aname) {
+                                return Err("Invalid GraphQL argument name in schema".into());
                             }
+                            variable_type(&arg["type"])?;
+                            argument_types.insert(aname.to_owned(), arg["type"].clone());
                             let (schema_val, is_req) = gql_type_to_json_schema(&arg["type"]);
                             props.insert(aname.to_string(), schema_val);
-                            if is_req {
+                            if is_req && arg["defaultValue"].is_null() {
                                 req_fields.push(Value::String(aname.to_string()));
                             }
                         }
                     }
+                    let mut selection_key = "selection".to_owned();
+                    while props.contains_key(&selection_key) {
+                        selection_key.insert(0, '_');
+                    }
                     props.insert(
-                        "selection".to_string(),
+                        selection_key.clone(),
                         json!({
                             "type": "string",
                             "description": "Optional GraphQL selection set, e.g. '{ id name }'"
@@ -137,9 +170,13 @@ pub async fn discover_graphql_tools(
                         },
                         input_schema,
                         output_schema: None,
-                        has_approval: false,
+                        has_approval: op_kind == "mutation",
                         approval_static: None,
-                        annotations: json!({ "readOnlyHint": op_kind == "query" }),
+                        annotations: json!({
+                            "readOnlyHint": op_kind == "query",
+                            "argumentTypes": argument_types,
+                            "selectionKey": selection_key,
+                        }),
                     });
                 }
             }
@@ -147,6 +184,120 @@ pub async fn discover_graphql_tools(
     }
 
     Ok(tools)
+}
+
+fn valid_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+        && bytes.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+/// Keep the schema's exact input type, including each list and non-null
+/// wrapper. A truncated introspection result cannot describe a variable.
+fn variable_type(ty: &Value) -> Result<String, String> {
+    match ty["kind"].as_str() {
+        Some("NON_NULL") if ty["ofType"]["kind"] != "NON_NULL" => {
+            Ok(format!("{}!", variable_type(&ty["ofType"])?))
+        }
+        Some("LIST") => Ok(format!("[{}]", variable_type(&ty["ofType"])?)),
+        Some("SCALAR" | "ENUM" | "INPUT_OBJECT") => ty["name"]
+            .as_str()
+            .filter(|s| valid_name(s))
+            .map(str::to_owned)
+            .ok_or_else(|| "Invalid GraphQL input type".into()),
+        _ => Err("Incomplete GraphQL input type during introspection".into()),
+    }
+}
+
+/// Generated operations accept only one balanced set of field names. Raw
+/// documents with fragments, aliases, directives or arguments use graphql.
+fn valid_selection(value: &str) -> bool {
+    fn skip(s: &str) -> &str {
+        s.trim_start_matches([' ', '\t', '\r', '\n', ','])
+    }
+    fn fields(s: &str, depth: usize) -> Option<&str> {
+        if depth > 32 {
+            return None;
+        }
+        let mut rest = skip(s.strip_prefix('{')?);
+        let mut any = false;
+        loop {
+            if let Some(after) = rest.strip_prefix('}') {
+                return any.then_some(skip(after));
+            }
+            let n = rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
+            if !valid_name(&rest[..n]) {
+                return None;
+            }
+            any = true;
+            rest = skip(&rest[n..]);
+            if rest.starts_with('{') {
+                rest = fields(rest, depth + 1)?;
+            }
+        }
+    }
+    value.trim().is_empty() || fields(value.trim(), 0) == Some("")
+}
+
+fn generated_document(tool: &DiscoveredTool, input: Value) -> Result<(String, Value), String> {
+    let (kind, field) = tool
+        .name
+        .split_once('.')
+        .ok_or("UnknownTool: invalid GraphQL operation")?;
+    if !matches!(kind, "query" | "mutation") || !valid_name(field) {
+        return Err("UnknownTool: invalid GraphQL field".into());
+    }
+    let Value::Object(mut variables) = input else {
+        return Err("InvalidToolInput: expected a GraphQL argument object".into());
+    };
+    let selection_name = tool.annotations["selectionKey"]
+        .as_str()
+        .unwrap_or("selection");
+    let selection = match variables.remove(selection_name) {
+        None => String::new(),
+        Some(Value::String(text)) if valid_selection(&text) => text,
+        _ => return Err("InvalidToolInput: expected a selection set of field names".into()),
+    };
+    let types = tool.annotations["argumentTypes"]
+        .as_object()
+        .ok_or("Missing GraphQL argument metadata")?;
+    if let Some(required) = tool.input_schema["required"].as_array() {
+        for name in required.iter().filter_map(Value::as_str) {
+            if variables.get(name).is_none_or(Value::is_null) {
+                return Err(format!(
+                    "InvalidToolInput: missing required GraphQL argument '{name}'"
+                ));
+            }
+        }
+    }
+    let mut definitions = Vec::new();
+    let mut bindings = Vec::new();
+    for name in variables.keys() {
+        let ty = types
+            .get(name)
+            .filter(|_| valid_name(name))
+            .ok_or("InvalidToolInput: unknown GraphQL argument")?;
+        definitions.push(format!("${name}: {}", variable_type(ty)?));
+        bindings.push(format!("{name}: ${name}"));
+    }
+    let arguments = |items: Vec<String>| {
+        if items.is_empty() {
+            String::new()
+        } else {
+            format!("({})", items.join(", "))
+        }
+    };
+    let definitions = arguments(definitions);
+    let bindings = arguments(bindings);
+    Ok((
+        format!("{kind}{definitions} {{ {field}{bindings} {selection} }}"),
+        Value::Object(variables),
+    ))
 }
 
 pub async fn call_graphql_tool(
@@ -164,27 +315,12 @@ pub async fn call_graphql_tool(
         let vars = input.get("variables").cloned().unwrap_or_else(|| json!({}));
         (q, vars)
     } else {
-        let (op_kind, field) = tool_name.split_once('.').unwrap_or(("query", tool_name));
-        let selection = input
-            .get("selection")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let mut arg_parts = Vec::new();
-        if let Some(obj) = input.as_object() {
-            for (k, v) in obj {
-                if k == "selection" {
-                    continue;
-                }
-                arg_parts.push(format!("{k}: {}", json_to_graphql_literal(v)));
-            }
-        }
-        let args_str = if arg_parts.is_empty() {
-            String::new()
-        } else {
-            format!("({})", arg_parts.join(", "))
-        };
-        let doc = format!("{op_kind} {{ {field}{args_str} {selection} }}");
-        (doc, json!({}))
+        let tool = cfg
+            .cached_tools
+            .iter()
+            .find(|t| t.name == tool_name)
+            .ok_or("UnknownTool: GraphQL field not found")?;
+        generated_document(tool, input)?
     };
 
     let mut req = http

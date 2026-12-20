@@ -351,6 +351,12 @@ pub enum AppsAction {
         /// Override base URL (servers[0].url)
         #[arg(long)]
         base_url: Option<String>,
+        /// Header for a linked account token (defaults to Authorization)
+        #[arg(long)]
+        auth_header: Option<String>,
+        /// Text placed before a linked token, including any trailing space
+        #[arg(long)]
+        auth_prefix: Option<String>,
         /// Default headers in 'Key: Value' format (repeatable)
         #[arg(long = "header")]
         headers: Vec<String>,
@@ -897,6 +903,8 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
                 spec_file,
                 spec_url,
                 base_url,
+                auth_header,
+                auth_prefix,
                 headers,
             } => {
                 let hdrs = parse_headers(&headers)?;
@@ -904,20 +912,28 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
                     std::fs::read_to_string(&path)
                         .map_err(|e| format!("Failed to read {}: {e}", path.display()))?
                 } else if let Some(u) = spec_url {
-                    engine
-                        .http()
-                        .get(&u)
-                        .send()
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .text()
-                        .await
-                        .map_err(|e| e.to_string())?
+                    crate::connectors::openapi::fetch_spec(
+                        engine.http(),
+                        &u,
+                        &hdrs,
+                        base_url.as_deref(),
+                    )
+                    .await?
                 } else {
                     return Err("Provide either --spec-file or --spec-url".to_string());
                 };
                 engine
-                    .import_openapi_app(&name, slug.as_deref(), &raw, base_url.as_deref(), hdrs)
+                    .import_openapi_with_auth(
+                        &name,
+                        slug.as_deref(),
+                        &raw,
+                        base_url.as_deref(),
+                        hdrs,
+                        crate::connectors::openapi::OpenApiAuth {
+                            auth_header,
+                            auth_prefix,
+                        },
+                    )
                     .await
             }
             AppsAction::ImportGraphql {
@@ -1242,6 +1258,8 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
                 spec_file,
                 spec_url,
                 base_url,
+                auth_header,
+                auth_prefix,
                 headers,
             } => {
                 let hdrs = parse_headers(&headers)?;
@@ -1251,7 +1269,7 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
                     .transpose()?;
                 http.post(format!("{base}/v1/apps/import/openapi"))
                     .json(&json!({
-                        "name": name, "slug": slug, "spec": spec, "specUrl": spec_url, "baseUrl": base_url, "headers": hdrs
+                        "name": name, "slug": slug, "spec": spec, "specUrl": spec_url, "baseUrl": base_url, "headers": hdrs, "authHeader":auth_header, "authPrefix":auth_prefix
                     }))
                     .send()
                     .await

@@ -85,6 +85,8 @@ pub fn import(
         )
         .map_err(|_| "Policy already present. Import into an empty Link profile.")?;
     }
+    // Use exactly the same ordered snapshot as subsequent discovery refreshes.
+    let policies = store::read_policies(&tx)?;
     let mut profiles=src.prepare("SELECT c.integration,c.owner,c.name,coalesce(i.name,c.integration),c.template,c.provider,
     cast(i.config as text),cast(c.item_ids as text),cast(c.expires_at as integer),cast(c.provider_state as text),
     c.row_id,c.refresh_item_id,c.oauth_scope,o.client_id,o.authorization_url,coalesce(c.oauth_token_url,o.token_url),

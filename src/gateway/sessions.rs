@@ -84,7 +84,7 @@ fn string_map(v: &Value) -> Result<BTreeMap<String, String>> {
     }
     serde_json::from_value(v.clone()).map_err(|_| "invalid_configuration".into())
 }
-fn safe_header(h: &mut HeaderMap, k: &str, v: &str) -> Result<()> {
+pub(crate) fn safe_header(h: &mut HeaderMap, k: &str, v: &str) -> Result<()> {
     let key = HeaderName::from_bytes(k.as_bytes()).map_err(|_| "invalid_header")?;
     if matches!(
         key.as_str(),

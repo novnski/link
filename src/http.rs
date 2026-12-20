@@ -466,6 +466,8 @@ struct ImportOpenApiReq {
     spec: Option<String>,
     spec_url: Option<String>,
     base_url: Option<String>,
+    #[serde(flatten)]
+    auth: crate::connectors::openapi::OpenApiAuth,
     #[serde(default)]
     headers: HashMap<String, String>,
 }
@@ -477,12 +479,16 @@ async fn apps_import_openapi_handler(
     let raw = if let Some(s) = req.spec {
         s
     } else if let Some(url) = req.spec_url {
-        match engine.http().get(&url).send().await {
-            Ok(r) => match r.text().await {
-                Ok(t) => t,
-                Err(e) => return err_resp(StatusCode::BAD_GATEWAY, &e.to_string()),
-            },
-            Err(e) => return err_resp(StatusCode::BAD_GATEWAY, &e.to_string()),
+        match crate::connectors::openapi::fetch_spec(
+            engine.http(),
+            &url,
+            &req.headers,
+            req.base_url.as_deref(),
+        )
+        .await
+        {
+            Ok(raw) => raw,
+            Err(error) => return err_resp(StatusCode::BAD_GATEWAY, &error),
         }
     } else {
         return err_resp(
@@ -492,12 +498,13 @@ async fn apps_import_openapi_handler(
     };
     to_api_response(
         engine
-            .import_openapi_app(
+            .import_openapi_with_auth(
                 &req.name,
                 req.slug.as_deref(),
                 &raw,
                 req.base_url.as_deref(),
                 req.headers,
+                req.auth,
             )
             .await,
     )

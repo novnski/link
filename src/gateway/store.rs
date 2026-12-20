@@ -24,17 +24,68 @@ CREATE VIEW IF NOT EXISTS effective_gateway_tools AS
         t.policy AS original, o.action AS override, d.action AS connection_policy
  FROM gateway_tools t LEFT JOIN gateway_access o ON o.target=t.path
  LEFT JOIN gateway_access d ON d.target=t.address;
-CREATE TABLE IF NOT EXISTS gateway_policies(id TEXT PRIMARY KEY, policy TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS gateway_policies(
+ id TEXT PRIMARY KEY, policy TEXT NOT NULL,
+ position NUMERIC GENERATED ALWAYS AS (json_extract(policy,'$.position')) VIRTUAL);
 "#;
 
+/// Old imports already saved the source position inside the policy. Project
+/// it with numeric affinity so "10" follows "2", then repair cached decisions
+/// in the same transaction. Explicit local overrides live in gateway_access.
+pub(crate) fn initialize(db: &Sqlite) -> rusqlite::Result<()> {
+    db.execute_batch(SCHEMA)?;
+    let has_position = || {
+        db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_xinfo('gateway_policies')
+                            WHERE name='position')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+    };
+    if has_position()? {
+        return Ok(());
+    }
+    let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+    if !has_position()? {
+        tx.execute_batch(
+            "ALTER TABLE gateway_policies ADD COLUMN position NUMERIC
+             GENERATED ALWAYS AS (json_extract(policy,'$.position')) VIRTUAL;",
+        )?;
+        let policies = ordered_policies(&tx)?;
+        if !policies.is_empty() {
+            let paths = {
+                let mut stmt =
+                    tx.prepare("SELECT path,policy FROM gateway_tools WHERE policy <> 'block'")?;
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            for (path, previous) in paths {
+                let action = policy_for(&policies, &path, previous != "approve");
+                if action != previous {
+                    tx.execute(
+                        "UPDATE gateway_tools SET policy=?1 WHERE path=?2",
+                        params![action, path],
+                    )?;
+                }
+            }
+        }
+    }
+    tx.commit()
+}
+
+fn ordered_policies(db: &Sqlite) -> rusqlite::Result<Vec<Value>> {
+    let mut stmt = db.prepare("SELECT policy FROM gateway_policies ORDER BY position,id")?;
+    stmt.query_map([], |r| {
+        let text = r.get::<_, String>(0)?;
+        serde_json::from_str(&text).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+        })
+    })?
+    .collect()
+}
+
 pub(crate) fn read_policies(db: &Sqlite) -> Result<Vec<Value>> {
-    let mut s = db
-        .prepare("SELECT policy FROM gateway_policies ORDER BY id")
-        .map_err(err)?;
-    s.query_map([], |r| r.get::<_, String>(0))
-        .map_err(err)?
-        .map(|p| serde_json::from_str(&p.map_err(err)?).map_err(err))
-        .collect()
+    ordered_policies(db).map_err(err)
 }
 fn matches(pattern: &str, path: &str) -> bool {
     let mut rest = path;
@@ -68,7 +119,6 @@ pub(crate) fn policy_for(policies: &[Value], path: &str, needs: bool) -> &'stati
         full.rsplit('.').next().unwrap_or("")
     );
     let mut choice = if needs { "ask" } else { "approve" };
-    let mut ask = false;
     for p in policies {
         let pattern = p["pattern"]
             .as_str()
@@ -80,10 +130,10 @@ pub(crate) fn policy_for(policies: &[Value], path: &str, needs: bool) -> &'stati
         match p["action"].as_str() {
             Some("approve") => choice = "approve",
             Some("block" | "deny") => return "block",
-            _ => ask = true,
+            _ => choice = "ask",
         }
     }
-    if ask { "ask" } else { choice }
+    choice
 }
 
 pub(crate) struct ToolRow<'a> {
@@ -297,7 +347,8 @@ impl LinkEngine {
                 .and_then(|p| p.get(c.address.len() + 1..))
                 .map(str::to_string)
                 .unwrap_or_else(|| upstream.replace(['-', '.'], "_"));
-            let readonly = item["annotations"]["readOnlyHint"] == true;
+            let readonly = item["annotations"]["readOnlyHint"] == true
+                && item["annotations"]["destructiveHint"] != true;
             let input = item
                 .get("inputSchema")
                 .cloned()

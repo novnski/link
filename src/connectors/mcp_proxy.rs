@@ -71,14 +71,15 @@ pub async fn discover_mcp_tools(
             .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
         let output_schema = t.get("outputSchema").cloned();
         let annotations = t.get("annotations").cloned().unwrap_or_else(|| json!({}));
-        let read_only = annotations["readOnlyHint"].as_bool().unwrap_or(false);
+        let read_only =
+            annotations["readOnlyHint"] == true && annotations["destructiveHint"] != true;
         out.push(DiscoveredTool {
             name,
             kind: if read_only { "query" } else { "mutation" }.to_string(),
             description,
             input_schema,
             output_schema,
-            has_approval: false,
+            has_approval: !read_only,
             approval_static: None,
             annotations,
         });

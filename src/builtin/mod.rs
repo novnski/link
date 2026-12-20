@@ -182,6 +182,8 @@ pub fn builtin_tools() -> Vec<DiscoveredTool> {
                     "specUrl": { "type": "string", "description": "URL to fetch OpenAPI JSON or YAML" },
                     "spec": { "type": "string", "description": "Inline OpenAPI JSON or YAML string" },
                     "baseUrl": { "type": "string", "description": "Optional override for servers[0].url" },
+                    "authHeader": { "type":"string", "description":"Header name for the linked token" },
+                    "authPrefix": { "type":"string", "description":"Literal prefix for the linked token, including spaces" },
                     "headers": { "type": "object", "additionalProperties": { "type": "string" } }
                 },
                 "required": ["name"]

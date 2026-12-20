@@ -2,6 +2,23 @@
 
 Run `cargo test --locked` for the compiled CLI, stdio, HTTP lifecycle, connector, TUI, application, sandbox and approval tests.
 
+## Runtime, transport and connector regressions
+
+Build the CLI and run each journey with a fresh, temporary profile. The scripts use Python 3.11 or newer, local fixtures and generated credentials. The last argument names a JSON receipt containing only passed checks.
+
+```sh
+cargo build --locked --release
+LINK_CHECK_HISTORY=1 python3 tests/daemon_e2e.py target/release/link target/daemon-e2e.json
+python3 tests/transport_e2e.py target/release/link target/transport-e2e.json
+python3 tests/connectors_e2e.py target/release/link target/connectors-e2e.json
+```
+
+The daemon journey checks script limits, account restrictions, rollback after a failed write, parallel requests, independent pauses and redacted activity. The transport journey runs a real stdio proxy against a loopback server, including a mismatched PID, HTTP errors and streaming responses. The connector journey checks policy order on import, upgrade and refresh, model and automatic approvals, authenticated OpenAPI downloads and typed GraphQL variables.
+
+For a second GraphQL check, install `graphql-core==3.2.6` in a disposable Python environment and run the connector journey with `LINK_GRAPHQL_CORE=1`. This executes the generated documents against the reference server and checks the nested result. The default journey needs only the Python standard library.
+
+## Gateway and credential renewal
+
 For credential renewal, build the binary with `cargo build --locked`, then run the loopback test with Python 3.11 or newer on macOS or Linux.
 
 ```sh

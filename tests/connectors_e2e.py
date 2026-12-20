@@ -1,0 +1,691 @@
+"""Private CLI / HTTP connector journeys. Accept a binary and JSON receipt path."""
+
+import contextlib
+import http.server
+import json
+import os
+import secrets
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+binary = Path(sys.argv[1]).resolve()
+receipt = Path(sys.argv[2]).resolve()
+os.umask(0o077)
+proof = []
+calls = []
+introspection = []
+token = secrets.token_hex(24)
+spec_key = secrets.token_hex(16)
+api_key = secrets.token_hex(16)
+
+
+live_schema = None
+if os.getenv("LINK_GRAPHQL_CORE"):
+    from graphql import build_schema, graphql_sync
+
+    live_schema = build_schema("""
+        input SearchInput { name: String }
+        type Details { name: String }
+        type Item { id: ID!, details: Details }
+        type Query { find(matrix: [[Int!]]!, filter: SearchInput, label: String): Item }
+        type Mutation { reset: Boolean }
+    """)
+    live_schema.get_type("Query").fields["find"].resolve = (
+        lambda _root, _info, matrix, **args: {
+            "id": str(sum(matrix[0])),
+            "details": args.get("filter"),
+        }
+    )
+    live_schema.get_type("Mutation").fields["reset"].resolve = lambda *_: True
+
+
+def check(name, condition):
+    if not condition:
+        raise AssertionError(name)
+    proof.append(name)
+    print("PASS", name, flush=True)
+
+
+def cli(*args, fail=False):
+    r = subprocess.run(
+        [binary, *args],
+        env=env,
+        cwd=root,
+        capture_output=True,
+        timeout=10,
+        check=False,
+        text=True,
+    )
+    if bool(r.returncode) != fail:
+        raise RuntimeError((args[0], r.returncode, r.stderr[:150]))
+    return r.stderr if fail else json.loads(r.stdout)
+
+
+def api(path, data=None, status=200):
+    req = Request(
+        base + path,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + token,
+        },
+        data=None if data is None else json.dumps(data).encode(),
+    )
+    try:
+        response = urlopen(req, timeout=8)
+    except HTTPError as e:
+        response = e
+    with response:
+        if response.status != status:
+            raise RuntimeError((path, response.status, response.read(180)))
+        return json.load(response)
+
+
+def call(path, **args):
+    return api("/v1/tools/call", {"calls": {"path": "tools." + path, "input": args}})
+
+
+def resume(p, action):
+    return api(
+        "/v1/tools/resume",
+        {"requestId": p["requestId"], "response": {"action": action}},
+    )
+
+
+def gql_schema():
+    matrix = {"kind": "SCALAR", "name": "Int"}
+    for kind in ["NON_NULL", "LIST", "LIST", "NON_NULL"]:
+        matrix = {"kind": kind, "ofType": matrix}
+    return {
+        "data": {
+            "__schema": {
+                "queryType": {"name": "Query"},
+                "mutationType": {"name": "Mutation"},
+                "types": [
+                    {
+                        "name": "Query",
+                        "kind": "OBJECT",
+                        "fields": [
+                            {
+                                "name": "find",
+                                "args": [
+                                    {"name": "matrix", "type": matrix},
+                                    {
+                                        "name": "filter",
+                                        "type": {
+                                            "kind": "INPUT_OBJECT",
+                                            "name": "SearchInput",
+                                        },
+                                    },
+                                    {
+                                        "name": "label",
+                                        "type": {"kind": "SCALAR", "name": "String"},
+                                    },
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "name": "Mutation",
+                        "kind": "OBJECT",
+                        "fields": [{"name": "reset", "args": []}],
+                    },
+                ],
+            }
+        }
+    }
+
+
+class Upstream(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send_json(self, data, status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(data).encode())
+
+    def do_GET(self):
+        if self.path in ("/spec", "/redirect", "/denied", "/cross"):
+            if self.path == "/redirect":
+                self.send_response(302)
+                self.send_header("Location", "/spec")
+                self.end_headers()
+                return
+            if self.path == "/denied" or self.headers.get("X-Spec") != spec_key:
+                self.send_json({"message": "private-spec-error"}, 403)
+                return
+            self.send_json(
+                {
+                    "openapi": "3.0.3",
+                    "servers": [
+                        {
+                            "url": "https://other.invalid"
+                            if self.path == "/cross"
+                            else upstream
+                        }
+                    ],
+                    "paths": {
+                        "/items": {
+                            "get": {"operationId": "listItems"},
+                            "post": {"operationId": "createItem"},
+                            "delete": {"operationId": "removeItem"},
+                        }
+                    },
+                }
+            )
+        else:
+            calls.append((self.command, self.path))
+            self.send_json(
+                {
+                    "linked": self.headers.get("X-Linked") == "Key " + api_key,
+                    "default": self.headers.get("X-Spec") == spec_key,
+                    "bearer": bool(self.headers.get("Authorization")),
+                }
+            )
+
+    do_DELETE = do_GET
+
+    def do_POST(self):
+        data = json.loads(
+            self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}"
+        )
+        if self.path == "/graphql":
+            if "__schema" in data["query"]:
+                introspection.append(data["query"])
+            else:
+                calls.append(("graphql", data))
+            if live_schema is not None:
+                result = graphql_sync(
+                    live_schema, data["query"], variable_values=data.get("variables")
+                )
+                self.send_json(result.formatted)
+            else:
+                self.send_json(
+                    gql_schema()
+                    if "__schema" in data["query"]
+                    else {"data": {"done": True}}
+                )
+        elif self.path == "/mcp":
+            if "id" not in data:
+                self.send_response(202)
+                self.end_headers()
+                return
+            if data["method"] == "initialize":
+                result = {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {"tools": {}},
+                }
+            elif data["method"] == "tools/list":
+                result = {
+                    "tools": [
+                        {"name": "read", "annotations": {"readOnlyHint": True}},
+                        {"name": "change"},
+                        {"name": "blocked"},
+                        {
+                            "name": "unsafe",
+                            "annotations": {
+                                "readOnlyHint": True,
+                                "destructiveHint": True,
+                            },
+                        },
+                    ]
+                }
+            else:
+                calls.append(("mcp", data["params"]["name"]))
+                result = {"content": [{"type": "text", "text": "fixture-ok"}]}
+            self.send_json({"jsonrpc": "2.0", "id": data["id"], "result": result})
+        else:
+            self.do_GET()
+
+
+def import_saved():
+    source = root / "source"
+    (source / "server-control").mkdir(parents=True)
+    (source / "server-control/auth.json").write_text(json.dumps({"token": token}))
+    (source / "auth.json").write_text("{}")
+    with sqlite3.connect(source / "data.db") as db:
+        db.executescript("""
+        CREATE TABLE integration(slug,plugin_id,name,description,config,tenant);
+        CREATE TABLE connection(integration,owner,name,tenant,subject,template,provider,item_ids,expires_at,last_health,provider_state,refresh_item_id,oauth_client,oauth_client_owner,oauth_scope,oauth_token_url,row_id,updated_at);
+        CREATE TABLE tool(integration,owner,connection,tenant,subject,name,description,input_schema,output_schema,annotations,plugin_id);
+        CREATE TABLE tool_policy(id,owner,pattern,position,action,tenant);
+        CREATE TABLE oauth_client(slug,owner,subject,tenant,origin_issuer,authorization_url,origin_redirect_uri,grant,token_endpoint_auth_method,origin_integration,client_id,client_secret_item_id,token_url,resource);
+        INSERT INTO connection VALUES('stored','user','default','t','s','none','file','{}',null,null,null,null,null,null,null,null,'fixture',0);
+        """)
+        cfg = {
+            "transport": "remote",
+            "endpoint": upstream + "/mcp",
+            "authenticationTemplate": [{"slug": "none", "kind": "none"}],
+        }
+        db.execute(
+            "INSERT INTO integration VALUES('stored','mcp','Example','',?,'t')",
+            (json.dumps(cfg),),
+        )
+        for tool in ("read", "change", "blocked"):
+            db.execute(
+                "INSERT INTO tool VALUES('stored','user','default','t','s',?,'fixture','{}',null,?,'mcp')",
+                (
+                    tool,
+                    json.dumps({"requiresApproval": True, "mcp": {"toolName": tool}}),
+                ),
+            )
+        # Deliberately disagree with both alphabetical ID and insertion order.
+        rows = [
+            ("a", "stored.read", "10", "approve"),
+            ("z", "stored.*", "2", "ask"),
+            ("c", "stored.blocked", "3", "deny"),
+            ("b", "stored.blocked", "12", "approve"),
+            ("d", "native.blocked", "5", "block"),
+        ]
+        db.executemany("INSERT INTO tool_policy VALUES(?,'user',?,?,?,'t')", rows)
+    info = cli("import-executor", "--from", source)
+    check("18 imported policy fixture", info["policies"] == len(rows))
+
+
+@contextlib.contextmanager
+def service(mode):
+    with subprocess.Popen(
+        [binary, "serve", "--approvals", mode],
+        env=env,
+        cwd=root,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    ) as proc:
+        try:
+            for _ in range(180):
+                if proc.poll() is not None:
+                    raise RuntimeError(proc.stderr.read(160))
+                try:
+                    if api("/health")["pid"] == proc.pid:
+                        break
+                except OSError:
+                    pass
+                time.sleep(0.025)
+            else:
+                raise RuntimeError("startup timeout")
+            yield
+        finally:
+            proc.terminate()
+            proc.wait(5)
+
+
+def saved_rules():
+    def policies():
+        return {
+            t["name"]: t["policy"]
+            for t in api("/api/gateway/catalog")["servers"][0]["tools"]
+        }
+
+    check(
+        "18 numeric precedence and deny",
+        policies() == {"read": "approve", "change": "ask", "blocked": "block"},
+    )
+    cli("refresh", "stored")
+    rules = policies()
+    check(
+        "18 identical after rediscovery",
+        rules["read"] == "approve"
+        and rules["change"] == "ask"
+        and rules["blocked"] == "block",
+    )
+    check(
+        "18 narrower approve reaches upstream",
+        "fixture-ok" in str(call("stored.user.default.read")),
+    )
+    count = len(calls)
+    check(
+        "18 deny survives later approve",
+        "policy_denied" in str(call("stored.user.default.blocked"))
+        and len(calls) == count,
+    )
+
+
+def specs():
+    args = {"specUrl": upstream + "/spec", "headers": {"X-Spec": spec_key}}
+    api(
+        "/v1/apps/import/openapi",
+        {
+            "name": "Rest",
+            "slug": "rest",
+            **args,
+            "authHeader": "X-Linked",
+            "authPrefix": "Key ",
+        },
+    )
+    check(
+        "12 builtin authenticated spec",
+        call("link.apps.importOpenApi", name="Builtin", **args)["execution"]["value"][
+            "ok"
+        ],
+    )
+    for path, code in [("denied", 403), ("redirect", 302)]:
+        err = api(
+            "/v1/apps/import/openapi",
+            {"name": "Refused", **args, "specUrl": upstream + "/" + path},
+            status=502,
+        )
+        check(
+            "12 reject HTTP " + str(code),
+            str(code) in str(err) and "private-spec-error" not in str(err),
+        )
+    refused = api(
+        "/v1/apps/import/openapi",
+        {"name": "Cross", **args, "specUrl": upstream + "/cross"},
+        status=502,
+    )
+    check("12 headers stay on chosen origin", "baseUrl" in str(refused))
+    check(
+        "12 explicit base accepted",
+        api(
+            "/v1/apps/import/openapi",
+            {
+                "name": "Chosen",
+                **args,
+                "specUrl": upstream + "/cross",
+                "baseUrl": upstream,
+            },
+        )["toolsCount"]
+        == 3,
+    )
+    refused = api(
+        "/v1/apps/import/openapi",
+        {"name": "Reserved", **args, "authHeader": "Host"},
+        status=400,
+    )
+    check("12 reserved header refused", "reserved_header" in str(refused))
+    check(
+        "12 remote CLI authenticated spec",
+        cli(
+            "--server",
+            base,
+            "apps",
+            "import-openapi",
+            "--name",
+            "Remote",
+            "--spec-url",
+            upstream + "/spec",
+            "--header",
+            "X-Spec: " + spec_key,
+            "--auth-header",
+            "X-Linked",
+            "--auth-prefix",
+            "Key ",
+        )["toolsCount"]
+        == 3,
+    )
+    acc = api(
+        "/v1/accounts",
+        {
+            "provider": "rest",
+            "label": "Link",
+            "method": "token",
+            "fields": {"token": api_key},
+            "hosts": ["127.0.0.1"],
+        },
+    )
+    api(
+        "/v1/accounts/link",
+        {"app": "rest", "scope": "user", "requirement": "auth", "account": acc["id"]},
+    )
+    response = call("rest.listItems")["execution"]["value"]["value"]
+    check(
+        "12 default and linked credential headers",
+        response == {"linked": True, "default": True, "bearer": False},
+    )
+
+    restricted = api(
+        "/v1/accounts",
+        {
+            "provider": "rest",
+            "label": "Other origin",
+            "method": "token",
+            "fields": {"token": api_key},
+            "hosts": ["other.invalid"],
+        },
+    )
+    api(
+        "/v1/accounts/link",
+        {
+            "app": "remote",
+            "scope": "user",
+            "requirement": "auth",
+            "account": restricted["id"],
+        },
+    )
+    before = len(calls)
+    check(
+        "12 linked token limited to account host",
+        "NetworkRefused" in str(call("remote.listItems")) and len(calls) == before,
+    )
+
+
+def graphql():
+    api(
+        "/v1/apps/import/graphql",
+        {"name": "Graph", "slug": "graph", "endpoint": upstream + "/graphql"},
+    )
+    check("11 seven introspection levels", introspection[-1].count("ofType") >= 7)
+    tool = next(t for t in api("/v1/apps/graph")["tools"] if t["name"] == "query.find")
+    schema = tool["inputSchema"]
+    check(
+        "11 nested non-null list schema",
+        schema["required"] == ["matrix"]
+        and schema["properties"]["matrix"]["items"]["items"]["type"] == "integer",
+    )
+    values = {
+        "matrix": [[1, 2]],
+        "filter": {"name": "unquoted } \n payload"},
+        "label": 'x" } mutation { reset }',
+    }
+    r = call("graph.query.find", **values, selection="{ id details { name } }")
+    check("11 valid nested selection", r["execution"]["value"]["ok"])
+    if live_schema is not None:
+        check(
+            "11 reference server executes nested typed query",
+            r["execution"]["value"]["value"]["find"]
+            == {"id": "3", "details": values["filter"]},
+        )
+    packet = calls[-1][1]
+    check(
+        "11 typed variables preserve values",
+        packet["variables"] == values
+        and "$matrix: [[Int!]]!" in packet["query"]
+        and "$filter: SearchInput" in packet["query"]
+        and "payload" not in packet["query"]
+        and "mutation" not in packet["query"],
+    )
+    count = len(calls)
+    for args in [
+        {"selection": "{ id } other { secret }"},
+        {"selection": "{ invalid-name }"},
+        {"bad ) { field": True},
+        {"unknown": 1},
+    ]:
+        r = call("graph.query.find", matrix=[[1]], **args)
+        check(
+            "11 reject malformed generated query",
+            "InvalidToolInput" in str(r) and len(calls) == count,
+        )
+
+
+def approvals():
+    api(
+        "/v1/apps/import/mcp",
+        {"name": "Native", "slug": "native", "url": upstream + "/mcp"},
+    )
+    check("9 native read allowed", "fixture-ok" in str(call("native.read")))
+    for path, params in [
+        ("native.change", {}),
+        ("native.unsafe", {}),
+        ("rest.createItem", {}),
+        ("rest.removeItem", {}),
+        ("graph.mutation.reset", {}),
+        ("graph.graphql", {"query": "mutation { reset }"}),
+        ("stored.user.default.change", {}),
+    ]:
+        count = len(calls)
+        pending = call(path, **params)
+        check(
+            "9 pauses " + path,
+            pending["status"] == "approval-required" and len(calls) == count,
+        )
+        resume(pending, "decline")
+        check("9 decline sends nothing " + path, len(calls) == count)
+        pending = call(path, **params)
+        reply = resume(pending, "accept")
+        check(
+            "9 approve once " + path,
+            reply["execution"]["ok"] and len(calls) == count + 1,
+        )
+    count = len(calls)
+    pending = api(
+        "/v1/tools/execute", {"code": "return await tools.rest.createItem({})"}
+    )
+    check(
+        "9 inline write paused",
+        pending["status"] == "approval-required" and len(calls) == count,
+    )
+    resume(pending, "accept")
+    check("9 inline write dispatched once", len(calls) == count + 1)
+
+
+def legacy_profile():
+    # Simulate an older profile with the original two-column policy table,
+    # stale cached choices and one deliberate local override.
+    with sqlite3.connect(dest / "link.db") as db:
+        db.executescript("""
+            ALTER TABLE gateway_policies RENAME TO ordered_rules;
+            CREATE TABLE gateway_policies(id TEXT PRIMARY KEY,policy TEXT NOT NULL);
+            INSERT INTO gateway_policies SELECT id,policy FROM ordered_rules;
+            DROP TABLE ordered_rules;
+            UPDATE gateway_tools SET policy='ask' WHERE upstream='read';
+            INSERT INTO gateway_access VALUES ('tools.stored.user.default.unsafe','tools.stored.user.default','block');
+        """)
+    with service("model"):
+        rules = {
+            t["name"]: t["policy"]
+            for t in api("/api/gateway/catalog")["servers"][0]["tools"]
+        }
+        check(
+            "18 legacy profile repaired with override intact",
+            rules["read"] == "approve"
+            and rules["unsafe"] == "block"
+            and rules["blocked"] == "block",
+        )
+        cli("refresh", "stored")
+        check(
+            "18 legacy override survives refresh",
+            "policy_denied" in str(call("stored.user.default.unsafe")),
+        )
+
+
+def legacy_graphql():
+    with sqlite3.connect(dest / "link.db") as db:
+        stored = json.loads(
+            db.execute("SELECT config_json FROM apps WHERE slug='graph'").fetchone()[0]
+        )
+        for tool in stored["cachedTools"]:
+            tool["annotations"].pop("argumentTypes", None)
+        db.execute(
+            "UPDATE apps SET config_json=? WHERE slug='graph'", (json.dumps(stored),)
+        )
+    before = len(introspection)
+    with service("model"):
+        for _ in range(2):
+            result = call("graph.query.find", matrix=[[2]], selection="{ id }")
+            check(
+                "11 old GraphQL catalog remains usable",
+                result["execution"]["value"]["ok"],
+            )
+        check("11 rediscover legacy types once", len(introspection) == before + 1)
+
+
+def automatic():
+    for path in [
+        "stored.user.default.change",
+        "native.change",
+        "rest.createItem",
+        "graph.mutation.reset",
+    ]:
+        count = len(calls)
+        r = call(path)
+        check(
+            "9 automatic " + path,
+            r["status"] == "completed" and len(calls) == count + 1,
+        )
+    for path in ["stored.user.default.blocked", "native.blocked"]:
+        count = len(calls)
+        check(
+            "9 block beats automatic " + path,
+            "policy_denied" in str(call(path)) and len(calls) == count,
+        )
+    latest = api("/v1/activity?limit=1")["calls"][0]
+    check(
+        "9 denied calls appear as failures",
+        latest["outcome"] == "failure" and "AccessDenied" in latest["errorMessage"],
+    )
+    r = call("graph.query.find", matrix=[[1]], selection="{ id }")
+    check(
+        "11 type metadata survives restart",
+        r["execution"]["value"]["ok"]
+        and calls[-1][1]["variables"] == {"matrix": [[1]]},
+    )
+
+
+with (
+    tempfile.TemporaryDirectory(prefix="link-connectors-") as tmp,
+    http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as server,
+):
+    root = Path(tmp)
+    dest = root / "profile"
+    upstream = f"http://127.0.0.1:{server.server_port}"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    base = f"http://127.0.0.1:{port}"
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": tmp,
+        "LINK_DATA_DIR": str(dest),
+        "LINK_PORT": str(port),
+    }
+    import_saved()
+    standalone = [
+        "--standalone",
+        "apps",
+        "import-openapi",
+        "--name",
+        "Local",
+        "--header",
+        "X-Spec: " + spec_key,
+        "--spec-url",
+    ]
+    with service("model"):
+        saved_rules()
+        specs()
+        graphql()
+        approvals()
+    check(
+        "12 standalone authenticated spec",
+        cli(*standalone, upstream + "/spec")["toolsCount"] == 3,
+    )
+    check(
+        "12 standalone HTTP error",
+        "403" in cli(*standalone, upstream + "/denied", fail=True),
+    )
+    legacy_profile()
+    with service("automatic"):
+        automatic()
+    legacy_graphql()
+    server.shutdown()
+    receipt.write_text(json.dumps(proof, indent=2) + "\n")

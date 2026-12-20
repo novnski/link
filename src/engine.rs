@@ -725,6 +725,27 @@ impl LinkEngine {
         base_url_override: Option<&str>,
         default_headers: HashMap<String, String>,
     ) -> Result<Value, String> {
+        self.import_openapi_with_auth(
+            name,
+            slug_opt,
+            spec_raw,
+            base_url_override,
+            default_headers,
+            Default::default(),
+        )
+        .await
+    }
+
+    pub(crate) async fn import_openapi_with_auth(
+        &self,
+        name: &str,
+        slug_opt: Option<&str>,
+        spec_raw: &str,
+        base_url_override: Option<&str>,
+        default_headers: HashMap<String, String>,
+        auth: crate::connectors::openapi::OpenApiAuth,
+    ) -> Result<Value, String> {
+        auth.validate()?;
         let (base_url, spec_json) = parse_openapi_spec(spec_raw, base_url_override)?;
         let ops = extract_openapi_operations(&spec_json)?;
         let tools: Vec<DiscoveredTool> = ops.into_iter().map(|o| o.tool).collect();
@@ -738,8 +759,8 @@ impl LinkEngine {
             base_url: base_url.clone(),
             spec_json,
             default_headers,
-            auth_header: None,
-            auth_prefix: None,
+            auth_header: auth.auth_header,
+            auth_prefix: auth.auth_prefix,
         };
         let app = AppRecord {
             id: app_id.clone(),
@@ -1068,7 +1089,7 @@ impl LinkEngine {
             "graphql" => {
                 let cfg: GraphQlConnectorConfig =
                     serde_json::from_str(&app.config_json).map_err(|e| e.to_string())?;
-                let tools = if !cfg.cached_tools.is_empty() {
+                let tools = if cfg.has_argument_types() {
                     cfg.cached_tools
                 } else {
                     discover_graphql_tools(self.http(), &cfg.endpoint, &cfg.headers).await?
@@ -1628,7 +1649,10 @@ impl LinkEngine {
             .map(str::to_owned);
         let outcome = if reference.is_some() {
             "awaiting-approval"
-        } else if result["ok"] == false || result["value"]["isError"] == true {
+        } else if result["ok"] == false
+            || result["value"]["isError"] == true
+            || result["value"]["error"]["code"] == "policy_denied"
+        {
             "failure"
         } else {
             "success"
@@ -2082,9 +2106,10 @@ impl LinkEngine {
         }
 
         let start = Instant::now();
+        let approved = approval_approved || self.config.approval_mode == ApprovalMode::Automatic;
         let outcome = match app.kind.as_str() {
             "saved-mcp" => {
-                self.invoke_saved(&app.slug, tool_name, input.clone(), approval_approved)
+                self.invoke_saved(&app.slug, tool_name, input.clone(), approved)
                     .await
             }
             "builtin" => self
@@ -2096,41 +2121,86 @@ impl LinkEngine {
                     &app,
                     tool_name,
                     input.clone(),
-                    approval_approved || self.config.approval_mode == ApprovalMode::Automatic,
+                    approved,
                     elicitation_answer,
                     true,
                 )
                 .await
             }
-            "mcp" => {
-                let cfg: McpConnectorConfig =
-                    serde_json::from_str(&app.config_json).map_err(|e| e.to_string())?;
-                let extra_headers = self.connector_auth_headers(&app.id);
-                call_mcp_tool(self.http(), &cfg, &extra_headers, tool_name, input.clone())
+            "mcp" | "openapi" | "graphql" => {
+                self.invoke_connector(&app, tool_name, input.clone(), approved)
                     .await
-                    .map(ToolExecOutcome::Completed)
-            }
-            "openapi" => {
-                let cfg: OpenApiConnectorConfig =
-                    serde_json::from_str(&app.config_json).map_err(|e| e.to_string())?;
-                let extra_headers = self.connector_auth_headers(&app.id);
-                call_openapi_tool(self.http(), &cfg, &extra_headers, tool_name, input.clone())
-                    .await
-                    .map(ToolExecOutcome::Completed)
-            }
-            "graphql" => {
-                let cfg: GraphQlConnectorConfig =
-                    serde_json::from_str(&app.config_json).map_err(|e| e.to_string())?;
-                let extra_headers = self.connector_auth_headers(&app.id);
-                call_graphql_tool(self.http(), &cfg, &extra_headers, tool_name, input.clone())
-                    .await
-                    .map(ToolExecOutcome::Completed)
             }
             other => Err(format!("Unsupported app kind '{other}'")),
         };
 
         self.record_activity(&app, tool_name, &input, &outcome, start);
         outcome
+    }
+
+    async fn invoke_connector(
+        &self,
+        app: &AppRecord,
+        tool_name: &str,
+        input: Value,
+        approved: bool,
+    ) -> Result<ToolExecOutcome, String> {
+        let manifest = self.load_app_manifest(app).await?;
+        let tool = manifest
+            .tools
+            .iter()
+            .find(|t| t.name == tool_name)
+            .ok_or_else(|| format!("UnknownTool: {}.{tool_name}", app.slug))?;
+        let path = format!("tools.{}.{tool_name}", app.slug);
+        let needs = tool.kind != "query"
+            || tool.has_approval
+            || tool.annotations["destructiveHint"] == true;
+        match crate::gateway::store::policy_for(&self.policies()?, &path, needs) {
+            "block" => {
+                return Ok(ToolExecOutcome::Completed(crate::gateway::failure(
+                    "policy_denied",
+                )));
+            }
+            "ask" if !approved => {
+                return Ok(ToolExecOutcome::ApprovalRequired {
+                    message: format!("Run {path}?"),
+                });
+            }
+            _ => {}
+        }
+        match app.kind.as_str() {
+            "mcp" => {
+                let cfg: McpConnectorConfig =
+                    serde_json::from_str(&app.config_json).map_err(|e| e.to_string())?;
+                let extra_headers = match &cfg {
+                    McpConnectorConfig::Http { url, .. } => {
+                        self.connector_auth_headers(&app.id, url)?
+                    }
+                    McpConnectorConfig::Stdio { .. } => HashMap::new(),
+                };
+                call_mcp_tool(self.http(), &cfg, &extra_headers, tool_name, input)
+                    .await
+                    .map(ToolExecOutcome::Completed)
+            }
+            "openapi" => {
+                let cfg: OpenApiConnectorConfig =
+                    serde_json::from_str(&app.config_json).map_err(|e| e.to_string())?;
+                let extra_headers = self.connector_auth_headers(&app.id, &cfg.base_url)?;
+                call_openapi_tool(self.http(), &cfg, &extra_headers, tool_name, input)
+                    .await
+                    .map(ToolExecOutcome::Completed)
+            }
+            "graphql" => {
+                let mut cfg: GraphQlConnectorConfig =
+                    serde_json::from_str(&app.config_json).map_err(|e| e.to_string())?;
+                let extra_headers = self.connector_auth_headers(&app.id, &cfg.endpoint)?;
+                cfg.cached_tools = manifest.tools;
+                call_graphql_tool(self.http(), &cfg, &extra_headers, tool_name, input)
+                    .await
+                    .map(ToolExecOutcome::Completed)
+            }
+            _ => Err("Unsupported connector".into()),
+        }
     }
 
     /// Variant called from inside an already-blocking code-mode thread so we never spawn a 2nd OS thread.
@@ -2193,7 +2263,12 @@ impl LinkEngine {
             return;
         }
         let (status, error) = match outcome {
-            Ok(ToolExecOutcome::Completed(v)) if v["isError"] == true => {
+            Ok(ToolExecOutcome::Completed(v)) if v["error"]["code"] == "policy_denied" => {
+                ("failure", Some("AccessDenied: blocked by tool policy"))
+            }
+            Ok(ToolExecOutcome::Completed(v))
+                if v["isError"] == true || (v["ok"] == false && v.get("error").is_some()) =>
+            {
                 ("failure", Some("Upstream tool reported an error"))
             }
             Ok(ToolExecOutcome::Completed(_)) => ("success", None),
@@ -2430,34 +2505,59 @@ impl LinkEngine {
         Ok((secrets, Value::Object(app_map), Value::Object(user_map)))
     }
 
-    fn connector_auth_headers(&self, app_id: &str) -> HashMap<String, String> {
+    fn connector_auth_headers(
+        &self,
+        app_id: &str,
+        endpoint: &str,
+    ) -> Result<HashMap<String, String>, String> {
         let mut out = HashMap::new();
-        let Ok(links) = self.db.list_account_links(app_id) else {
-            return out;
-        };
+        let links = self
+            .db
+            .list_account_links(app_id)
+            .map_err(|e| e.to_string())?;
+        if links.is_empty() {
+            return Ok(out);
+        }
+        let url = url::Url::parse(endpoint).map_err(|_| "Invalid connector URL")?;
+        let host = url.host_str().ok_or("Missing connector host")?;
         for link in links {
-            if let Ok(Some(acc)) = self.db.get_account(&link.account_id)
-                && let Ok(pt) = self.vault.decrypt(&acc.id, &acc.encrypted_credentials)
-                && let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&pt)
+            let acc = self
+                .db
+                .get_account(&link.account_id)
+                .map_err(|e| e.to_string())?
+                .ok_or("AccountRequired: linked account unavailable")?;
+            let allowed: Vec<String> =
+                serde_json::from_str(&acc.hosts_json).map_err(|_| "Invalid account hosts")?;
+            if !crate::gateway::access::safe_endpoint(&url)
+                || !crate::crypto::host_matches_any(host, &allowed)
             {
-                if let Some(tok) = map
-                    .get("token")
-                    .or_else(|| map.get("apiKey"))
-                    .or_else(|| map.get("access_token"))
-                    .and_then(|v| v.as_str())
-                {
-                    out.insert("Authorization".to_string(), format!("Bearer {tok}"));
-                }
-                if let Some(h) = map.get("headers").and_then(|v| v.as_object()) {
-                    for (k, v) in h {
-                        if let Some(vs) = v.as_str() {
-                            out.insert(k.clone(), vs.to_string());
-                        }
+                return Err(
+                    "NetworkRefused: linked account does not allow this connector endpoint".into(),
+                );
+            }
+            let pt = self
+                .vault
+                .decrypt(&acc.id, &acc.encrypted_credentials)
+                .map_err(|_| "Cannot read linked account")?;
+            let map: Map<String, Value> =
+                serde_json::from_slice(&pt).map_err(|_| "Invalid linked credentials")?;
+            if let Some(tok) = map
+                .get("token")
+                .or_else(|| map.get("apiKey"))
+                .or_else(|| map.get("access_token"))
+                .and_then(|v| v.as_str())
+            {
+                out.insert("Authorization".to_string(), format!("Bearer {tok}"));
+            }
+            if let Some(h) = map.get("headers").and_then(|v| v.as_object()) {
+                for (k, v) in h {
+                    if let Some(vs) = v.as_str() {
+                        out.insert(k.clone(), vs.to_string());
                     }
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     async fn invoke_builtin_tool(&self, tool_name: &str, input: Value) -> Result<Value, String> {
@@ -2640,21 +2740,19 @@ impl LinkEngine {
                     .get("headers")
                     .and_then(|v| serde_json::from_value(v.clone()).ok())
                     .unwrap_or_default();
+                let auth = serde_json::from_value::<crate::connectors::openapi::OpenApiAuth>(
+                    input.clone(),
+                )
+                .map_err(|_| "Invalid OpenAPI credential settings")?;
                 let spec_raw = if let Some(s) = input.get("spec").and_then(|v| v.as_str()) {
                     s.to_string()
                 } else if let Some(url) = input.get("specUrl").and_then(|v| v.as_str()) {
-                    self.http()
-                        .get(url)
-                        .send()
-                        .await
-                        .map_err(|e| format!("Failed to fetch OpenAPI spec: {e}"))?
-                        .text()
-                        .await
-                        .map_err(|e| e.to_string())?
+                    crate::connectors::openapi::fetch_spec(self.http(), url, &headers, base_url)
+                        .await?
                 } else {
                     return Err("InvalidToolInput: provide either 'spec' or 'specUrl'".to_string());
                 };
-                self.import_openapi_app(name, slug, &spec_raw, base_url, headers)
+                self.import_openapi_with_auth(name, slug, &spec_raw, base_url, headers, auth)
                     .await
             }
             "apps.importGraphQl" => {

@@ -3,6 +3,81 @@ use crate::runtime::DiscoveredTool;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenApiAuth {
+    pub auth_header: Option<String>,
+    pub auth_prefix: Option<String>,
+}
+
+impl OpenApiAuth {
+    pub fn validate(&self) -> Result<(), String> {
+        let mut headers = reqwest::header::HeaderMap::new();
+        crate::gateway::sessions::safe_header(
+            &mut headers,
+            self.auth_header.as_deref().unwrap_or("Authorization"),
+            self.auth_prefix.as_deref().unwrap_or(""),
+        )?;
+        Ok(())
+    }
+}
+
+/// All three entry points use the engine's redirect-free client. An upstream
+/// error body may contain credentials, so only return the HTTP status.
+pub(crate) async fn fetch_spec(
+    http: &reqwest::Client,
+    location: &str,
+    headers: &HashMap<String, String>,
+    base_override: Option<&str>,
+) -> Result<String, String> {
+    const LIMIT: usize = 16 * 1024 * 1024;
+    let url = url::Url::parse(location).map_err(|_| "Invalid OpenAPI spec URL")?;
+    if !crate::gateway::access::safe_endpoint(&url) || url.fragment().is_some() {
+        return Err("OpenAPI specs require HTTPS or loopback HTTP without embedded credentials or fragments".into());
+    }
+    let mut request_headers = reqwest::header::HeaderMap::new();
+    for (name, value) in headers {
+        crate::gateway::sessions::safe_header(&mut request_headers, name, value)?;
+    }
+    let mut response = http
+        .get(url.clone())
+        .headers(request_headers)
+        .send()
+        .await
+        .map_err(|_| "Could not fetch OpenAPI spec")?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "OpenAPI spec returned HTTP {}",
+            response.status().as_u16()
+        ));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "OpenAPI spec download interrupted")?
+    {
+        if chunk.len() > LIMIT - bytes.len() {
+            return Err("OpenAPI spec exceeds 16 MiB".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "OpenAPI spec must be UTF-8")?;
+    // An authenticated document must not choose a different origin to which
+    // Link will subsequently forward the same default headers.
+    if !headers.is_empty() && base_override.is_none() {
+        let (base, _) = parse_openapi_spec(&text, None)?;
+        let server = url::Url::parse(&base).map_err(|_| "Invalid OpenAPI server URL")?;
+        if url.origin() != server.origin() {
+            return Err(
+                "Set baseUrl explicitly before sharing OpenAPI headers with a different API origin"
+                    .into(),
+            );
+        }
+    }
+    Ok(text)
+}
+
 #[derive(Debug, Clone)]
 pub struct OpenApiOperation {
     pub tool_name: String,
@@ -228,7 +303,7 @@ pub fn extract_openapi_operations(spec_json: &str) -> Result<Vec<OpenApiOperatio
                 description,
                 input_schema,
                 output_schema: None,
-                has_approval: false,
+                has_approval: !is_read,
                 approval_static: None,
                 annotations: json!({
                     "readOnlyHint": is_read,
@@ -297,20 +372,48 @@ pub async fn call_openapi_tool(
         }
     }
 
+    let origin = url::Url::parse(&cfg.base_url).map_err(|_| "Invalid OpenAPI base URL")?;
+    let resolved = url::Url::parse(&full_url).map_err(|_| "Invalid OpenAPI operation URL")?;
+    if resolved.origin() != origin.origin()
+        || !resolved.username().is_empty()
+        || resolved.password().is_some()
+    {
+        return Err("NetworkRefused: OpenAPI operation changed the configured origin".into());
+    }
     let method = reqwest::Method::from_bytes(op.method.as_bytes()).unwrap_or(reqwest::Method::GET);
     let mut req = http.request(method, &full_url);
 
-    for (k, v) in &cfg.default_headers {
-        req = req.header(k, v);
-    }
-    for (k, v) in extra_headers {
-        req = req.header(k, v);
-    }
-    if let Some(h_obj) = input.get("headers").and_then(|v| v.as_object()) {
-        for (k, v) in h_obj {
-            req = req.header(k, value_to_param_str(v));
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Some(values) = input.get("headers").and_then(Value::as_object) {
+        for (name, value) in values {
+            crate::gateway::sessions::safe_header(&mut headers, name, &value_to_param_str(value))?;
         }
     }
+    for (name, value) in &cfg.default_headers {
+        crate::gateway::sessions::safe_header(&mut headers, name, value)?;
+    }
+    for (name, value) in extra_headers {
+        if name.eq_ignore_ascii_case("authorization")
+            && let Some(token) = value.strip_prefix("Bearer ")
+        {
+            let header = cfg.auth_header.as_deref().unwrap_or("Authorization");
+            let prefix = cfg.auth_prefix.as_deref().unwrap_or_else(|| {
+                if header.eq_ignore_ascii_case("authorization") {
+                    "Bearer "
+                } else {
+                    ""
+                }
+            });
+            crate::gateway::sessions::safe_header(
+                &mut headers,
+                header,
+                &format!("{prefix}{token}"),
+            )?;
+        } else {
+            crate::gateway::sessions::safe_header(&mut headers, name, value)?;
+        }
+    }
+    req = req.headers(headers);
     if let Some(body) = input.get("body") {
         req = req.json(body);
     }

@@ -57,6 +57,20 @@ link access tools.demo.user.default.read inherit
 
 Use exact addresses from `link connections` and `link search`. An explicit tool rule takes precedence over a connection default. Choosing `inherit` removes the selected override and restores the next rule, ultimately falling back to the imported or discovered policy. A connection default affects future tools too. Changes are checked at execution time. Terminal and desktop editors reject stale writes and can reload the latest rule.
 
+## Connector approvals and policy order
+
+In `model` mode, OpenAPI GET and HEAD operations and generated GraphQL queries run without a prompt by default. MCP tools need a read-only hint and no destructive hint. Other operations, including raw GraphQL documents, request approval. In `automatic` mode Link skips approval prompts. An effective block still stops the call. Input requests still need a response.
+
+Imported rules apply in ascending position order, with the rule ID breaking ties. The last matching ask or approve wins. Any matching block or deny wins within the imported rules. The first time Link opens an older profile, it reads the position from each stored policy and recomputes inherited choices in a transaction. Explicit local overrides are preserved. To undo an upgrade, stop the service and restore the complete pre-upgrade profile as described in the recovery instructions above.
+
+## Authenticated OpenAPI and GraphQL calls
+
+OpenAPI imports send the configured default headers with both the spec request and subsequent API calls. Spec downloads accept HTTPS and loopback HTTP, reject redirects and stop at 16 MiB. If an authenticated spec names a different API origin, choose the destination explicitly with `--base-url` or `baseUrl`. Keep credentials out of shell history. Native connector settings can contain plaintext default headers.
+
+Linked tokens use `Authorization` with a `Bearer ` prefix by default. Choose a different name with `--auth-header X-API-Key` and optionally set `--auth-prefix 'Key '`. A custom header defaults to an empty prefix. The HTTP and built-in imports accept `authHeader` and `authPrefix`. Include the target host in the linked account's allowed hosts. A provider can narrow that list. Script apps receive opaque handles even for nested credentials and fields marked raw by an app.
+
+Generated GraphQL operations use the argument types from introspection. Pass a selection such as `{ id details { name } }` in the `selection` field. For aliases, arguments inside a selection, fragments or directives, use the app's `graphql` tool with an explicit document and variables.
+
 ## Agent workflow
 
 Discover `coreTools.connections.authStatus`, `coreTools.connections.refreshToken`, `coreTools.connections.cancelRefresh` or `coreTools.connections.refresh` through `search` and inspect the exact path with `describe`. Pass the saved address. Token renewal accepts `mode` values `silent`, `auto` and `browser`. Obtain user permission before opening a provider's interactive flow. Follow up with status to confirm success. Never ask a user to send the code or token to chat.
