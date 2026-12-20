@@ -97,12 +97,7 @@ fn resolve_relative(from_file: &str, spec: &str, files: &HashMap<String, String>
         format!("{base}/index.ts"),
         format!("{base}/index.js"),
     ];
-    for c in candidates {
-        if files.contains_key(&c) {
-            return Some(c);
-        }
-    }
-    None
+    candidates.into_iter().find(|c| files.contains_key(c))
 }
 
 fn collect_deps(
@@ -130,14 +125,13 @@ fn extract_import_specifiers(src: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in src.lines() {
         let t = line.trim();
-        if t.starts_with("import ") || t.starts_with("export ") {
-            if let Some(from_idx) = t.find(" from ") {
+        if (t.starts_with("import ") || t.starts_with("export "))
+            && let Some(from_idx) = t.find(" from ") {
                 let rest = t[from_idx + 6..].trim();
                 if let Some(spec) = extract_quoted(rest) {
                     out.push(spec);
                 }
             }
-        }
     }
     out
 }
@@ -179,28 +173,24 @@ pub fn strip_typescript(src: &str) -> String {
         let tok = &tokens[i];
 
         // 1. Skip `import type ...;`
-        if tok.kind == TokKind::Ident && tok.text == "import" {
-            if let Some(next_i) = next_sig(&tokens, i + 1) {
-                if tokens[next_i].kind == TokKind::Ident && tokens[next_i].text == "type" {
+        if tok.kind == TokKind::Ident && tok.text == "import"
+            && let Some(next_i) = next_sig(&tokens, i + 1)
+                && tokens[next_i].kind == TokKind::Ident && tokens[next_i].text == "type" {
                     // Check if it's `import type { ... } from ...;` or `import type Foo from ...;`
-                    if let Some(after) = next_sig(&tokens, next_i + 1) {
-                        if tokens[after].text != "from" && tokens[after].text != "," {
+                    if let Some(after) = next_sig(&tokens, next_i + 1)
+                        && tokens[after].text != "from" && tokens[after].text != "," {
                             i = skip_statement(&tokens, i);
                             continue;
                         }
-                    }
                 }
-            }
-        }
 
         // 2. Skip `export type ...;` or `export interface ... { ... }`
-        if tok.kind == TokKind::Ident && tok.text == "export" {
-            if let Some(next_i) = next_sig(&tokens, i + 1) {
-                if tokens[next_i].kind == TokKind::Ident
+        if tok.kind == TokKind::Ident && tok.text == "export"
+            && let Some(next_i) = next_sig(&tokens, i + 1)
+                && tokens[next_i].kind == TokKind::Ident
                     && (tokens[next_i].text == "type" || tokens[next_i].text == "interface")
-                {
-                    if let Some(after) = next_sig(&tokens, next_i + 1) {
-                        if tokens[after].kind == TokKind::Ident || tokens[after].text == "{" {
+                    && let Some(after) = next_sig(&tokens, next_i + 1)
+                        && (tokens[after].kind == TokKind::Ident || tokens[after].text == "{") {
                             if tokens[next_i].text == "interface" {
                                 i = skip_interface(&tokens, next_i);
                             } else {
@@ -208,41 +198,31 @@ pub fn strip_typescript(src: &str) -> String {
                             }
                             continue;
                         }
-                    }
-                }
-            }
-        }
 
         // 3. Skip top-level or statement `interface Foo ... { ... }`
-        if tok.kind == TokKind::Ident && tok.text == "interface" && is_stmt_start(&tokens, i) {
-            if let Some(next_i) = next_sig(&tokens, i + 1) {
-                if tokens[next_i].kind == TokKind::Ident {
+        if tok.kind == TokKind::Ident && tok.text == "interface" && is_stmt_start(&tokens, i)
+            && let Some(next_i) = next_sig(&tokens, i + 1)
+                && tokens[next_i].kind == TokKind::Ident {
                     i = skip_interface(&tokens, i);
                     continue;
                 }
-            }
-        }
 
         // 4. Skip `type Foo = ...;` or `type Foo<T> = ...;`
-        if tok.kind == TokKind::Ident && tok.text == "type" && is_stmt_start(&tokens, i) {
-            if let Some(name_i) = next_sig(&tokens, i + 1) {
-                if tokens[name_i].kind == TokKind::Ident {
-                    if let Some(eq_or_lt) = next_sig(&tokens, name_i + 1) {
-                        if tokens[eq_or_lt].text == "=" || tokens[eq_or_lt].text == "<" {
+        if tok.kind == TokKind::Ident && tok.text == "type" && is_stmt_start(&tokens, i)
+            && let Some(name_i) = next_sig(&tokens, i + 1)
+                && tokens[name_i].kind == TokKind::Ident
+                    && let Some(eq_or_lt) = next_sig(&tokens, name_i + 1)
+                        && (tokens[eq_or_lt].text == "=" || tokens[eq_or_lt].text == "<") {
                             i = skip_type_alias(&tokens, i);
                             continue;
                         }
-                    }
-                }
-            }
-        }
 
         // 5. Strip `type` inside named import braces: `import { type QueryContext, query } from "apps"`
-        if tok.kind == TokKind::Ident && tok.text == "type" {
-            if let Some(prev_i) = prev_sig(&tokens, i) {
-                if tokens[prev_i].text == "{" || tokens[prev_i].text == "," {
-                    if let Some(next_i) = next_sig(&tokens, i + 1) {
-                        if tokens[next_i].kind == TokKind::Ident
+        if tok.kind == TokKind::Ident && tok.text == "type"
+            && let Some(prev_i) = prev_sig(&tokens, i)
+                && (tokens[prev_i].text == "{" || tokens[prev_i].text == ",")
+                    && let Some(next_i) = next_sig(&tokens, i + 1)
+                        && tokens[next_i].kind == TokKind::Ident
                             && tokens[next_i].text != ":"
                             && tokens[next_i].text != ","
                             && tokens[next_i].text != "}"
@@ -251,31 +231,24 @@ pub fn strip_typescript(src: &str) -> String {
                             if is_inside_import_or_export_clause(&tokens, i) {
                                 // Skip `type Name` (and optional `as Alias`) plus trailing comma
                                 let mut j = next_i + 1;
-                                if let Some(as_i) = next_sig(&tokens, j) {
-                                    if tokens[as_i].text == "as" {
-                                        if let Some(alias_i) = next_sig(&tokens, as_i + 1) {
+                                if let Some(as_i) = next_sig(&tokens, j)
+                                    && tokens[as_i].text == "as"
+                                        && let Some(alias_i) = next_sig(&tokens, as_i + 1) {
                                             j = alias_i + 1;
                                         }
-                                    }
-                                }
-                                if let Some(comma_i) = next_sig(&tokens, j) {
-                                    if tokens[comma_i].text == "," {
+                                if let Some(comma_i) = next_sig(&tokens, j)
+                                    && tokens[comma_i].text == "," {
                                         j = comma_i + 1;
                                     }
-                                }
                                 i = j;
                                 continue;
                             }
                         }
-                    }
-                }
-            }
-        }
 
         // 6. Strip `as Type` / `as const` / `satisfies Type`
-        if tok.kind == TokKind::Ident && (tok.text == "as" || tok.text == "satisfies") {
-            if !is_inside_import_or_export_clause(&tokens, i) {
-                if let Some(prev_i) = prev_sig(&tokens, i) {
+        if tok.kind == TokKind::Ident && (tok.text == "as" || tok.text == "satisfies")
+            && !is_inside_import_or_export_clause(&tokens, i)
+                && let Some(prev_i) = prev_sig(&tokens, i) {
                     let p = &tokens[prev_i];
                     if p.kind == TokKind::Ident
                         || p.kind == TokKind::Number
@@ -288,13 +261,11 @@ pub fn strip_typescript(src: &str) -> String {
                         continue;
                     }
                 }
-            }
-        }
 
         // 7. Strip `readonly` modifier in parameter / property contexts (not variable names)
-        if tok.kind == TokKind::Ident && tok.text == "readonly" {
-            if let Some(next_i) = next_sig(&tokens, i + 1) {
-                if tokens[next_i].kind == TokKind::Ident
+        if tok.kind == TokKind::Ident && tok.text == "readonly"
+            && let Some(next_i) = next_sig(&tokens, i + 1)
+                && tokens[next_i].kind == TokKind::Ident
                     && tokens[next_i].text != ":"
                     && tokens[next_i].text != "="
                     && tokens[next_i].text != ","
@@ -303,23 +274,18 @@ pub fn strip_typescript(src: &str) -> String {
                     i += 1;
                     continue;
                 }
-            }
-        }
 
         // 8. Track ternary `?`
         if tok.text == "?" {
             // Check if it's an optional parameter `foo?: Type` inside parens
-            if let Some(next_i) = next_sig(&tokens, i + 1) {
-                if tokens[next_i].text == ":" {
-                    if let Some(prev_i) = prev_sig(&tokens, i) {
-                        if tokens[prev_i].kind == TokKind::Ident && is_param_or_decl_colon(&tokens, next_i) {
+            if let Some(next_i) = next_sig(&tokens, i + 1)
+                && tokens[next_i].text == ":"
+                    && let Some(prev_i) = prev_sig(&tokens, i)
+                        && tokens[prev_i].kind == TokKind::Ident && is_param_or_decl_colon(&tokens, next_i) {
                             // Strip `?` and `: Type`
                             i = skip_type_expr(&tokens, next_i + 1, true);
                             continue;
                         }
-                    }
-                }
-            }
             // Otherwise it might be ternary
             if !matches!(
                 next_sig(&tokens, i + 1).map(|j| tokens[j].text.as_str()),
@@ -355,11 +321,11 @@ pub fn strip_typescript(src: &str) -> String {
 
         // 10. Strip generic type arguments on calls like `router<Ctx, Mut>({ ... })` or `fn<T>(...)`
         //     and generic parameter lists on functions `function foo<T>(...)`
-        if tok.text == "<" {
-            if let Some(end_i) = match_generic_angle(&tokens, i) {
+        if tok.text == "<"
+            && let Some(end_i) = match_generic_angle(&tokens, i) {
                 // Only strip if followed by `(` (generic call or generic function declaration)
-                if let Some(after) = next_sig(&tokens, end_i) {
-                    if tokens[after].text == "(" {
+                if let Some(after) = next_sig(&tokens, end_i)
+                    && tokens[after].text == "(" {
                         // Make sure preceding token is an identifier (not a comparison like `a < (b)`)
                         if let Some(prev_i) = prev_sig(&tokens, i) {
                             let prev = &tokens[prev_i];
@@ -374,9 +340,7 @@ pub fn strip_typescript(src: &str) -> String {
                             }
                         }
                     }
-                }
             }
-        }
 
         out.push_str(&tok.text);
         i += 1;
@@ -652,13 +616,11 @@ fn is_param_or_decl_colon(tokens: &[Token], colon_i: usize) -> bool {
     };
     let prev = &tokens[prev_i];
     // Case A: `const foo: Type = ...` or `let foo: Type = ...` or `var foo: Type`
-    if prev.kind == TokKind::Ident {
-        if let Some(pp) = prev_sig(tokens, prev_i) {
-            if matches!(tokens[pp].text.as_str(), "const" | "let" | "var") {
+    if prev.kind == TokKind::Ident
+        && let Some(pp) = prev_sig(tokens, prev_i)
+            && matches!(tokens[pp].text.as_str(), "const" | "let" | "var") {
                 return true;
             }
-        }
-    }
     // Case B: Parameter list `(a: Type, b: Type)` or `({ a }: Type)` or `([a]: Type)`
     // Walk backwards to find enclosing `(` or `{`
     let mut depth_paren = 0i32;
@@ -747,13 +709,10 @@ fn skip_statement(tokens: &[Token], mut i: usize) -> usize {
         } else if brace == 0
             && tokens[i].kind == TokKind::Whitespace
             && tokens[i].text.contains('\n')
-        {
-            if let Some(prev_i) = prev_sig(tokens, i) {
-                if tokens[prev_i].kind == TokKind::String {
+            && let Some(prev_i) = prev_sig(tokens, i)
+                && tokens[prev_i].kind == TokKind::String {
                     return i + 1;
                 }
-            }
-        }
         i += 1;
     }
     i
@@ -799,11 +758,10 @@ fn skip_type_alias(tokens: &[Token], mut i: usize) -> usize {
         i += 1;
     }
     let end = skip_type_expr(tokens, i, false);
-    if let Some(semi) = next_sig(tokens, end) {
-        if tokens[semi].text == ";" {
+    if let Some(semi) = next_sig(tokens, end)
+        && tokens[semi].text == ";" {
             return semi + 1;
         }
-    }
     end
 }
 
@@ -828,8 +786,7 @@ fn skip_type_expr(tokens: &[Token], start: usize, allow_stop_at_eq: bool) -> usi
                 && bracket == 0
                 && tok.kind == TokKind::Whitespace
                 && tok.text.contains('\n')
-            {
-                if let Some(next_i) = next_sig(tokens, i + 1) {
+                && let Some(next_i) = next_sig(tokens, i + 1) {
                     let nt = tokens[next_i].text.as_str();
                     if !matches!(nt, "|" | "&" | "." | "[" | "<" | "?" | ":") {
                         // Also check previous sig wasn't a continuation operator
@@ -842,7 +799,6 @@ fn skip_type_expr(tokens: &[Token], start: usize, allow_stop_at_eq: bool) -> usi
                         }
                     }
                 }
-            }
             i += 1;
             continue;
         }
@@ -987,13 +943,11 @@ fn transform_esm_to_cjs(src: &str, current_file: &str) -> String {
     let mut exported_names = Vec::new();
     for line in src.lines() {
         let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix("export ") {
-            if !rest.starts_with("default ") && !rest.starts_with('{') && !rest.starts_with('*') {
-                if let Some(name) = extract_decl_name(rest) {
+        if let Some(rest) = t.strip_prefix("export ")
+            && !rest.starts_with("default ") && !rest.starts_with('{') && !rest.starts_with('*')
+                && let Some(name) = extract_decl_name(rest) {
                     exported_names.push(name);
                 }
-            }
-        }
     }
     for name in exported_names {
         out.push_str(&format!(
@@ -1005,8 +959,8 @@ fn transform_esm_to_cjs(src: &str, current_file: &str) -> String {
     let mut final_out = String::with_capacity(out.len());
     for line in out.lines() {
         let t = line.trim();
-        if t.starts_with("export {") && t.contains('}') && !t.contains(" from ") {
-            if let (Some(open), Some(close)) = (t.find('{'), t.find('}')) {
+        if t.starts_with("export {") && t.contains('}') && !t.contains(" from ")
+            && let (Some(open), Some(close)) = (t.find('{'), t.find('}')) {
                 let inner = &t[open + 1..close];
                 for part in inner.split(',') {
                     let p = part.trim();
@@ -1025,7 +979,6 @@ fn transform_esm_to_cjs(src: &str, current_file: &str) -> String {
                 }
                 continue;
             }
-        }
         final_out.push_str(line);
         final_out.push('\n');
     }
@@ -1092,12 +1045,11 @@ fn rewrite_import(stmt: &str, current_file: &str) -> String {
     let body = body.trim();
 
     // Side-effect import: `import "./foo"`
-    if body.starts_with('"') || body.starts_with('\'') {
-        if let Some(spec) = extract_quoted(body) {
+    if (body.starts_with('"') || body.starts_with('\''))
+        && let Some(spec) = extract_quoted(body) {
             let resolved = resolve_spec_path(current_file, &spec);
             return format!("require({});", serde_json::to_string(&resolved).unwrap());
         }
-    }
 
     let Some(from_idx) = body.rfind(" from ") else {
         return format!("// skipped import: {trimmed}");

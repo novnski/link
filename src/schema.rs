@@ -16,33 +16,30 @@ fn render_ts_inner(schema: &Value, depth: usize) -> String {
     if let Some(c) = obj.get("const") {
         return serde_json::to_string(c).unwrap_or_else(|_| "unknown".to_string());
     }
-    if let Some(Value::Array(variants)) = obj.get("enum") {
-        if !variants.is_empty() {
+    if let Some(Value::Array(variants)) = obj.get("enum")
+        && !variants.is_empty() {
             let parts: Vec<String> = variants
                 .iter()
                 .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "unknown".to_string()))
                 .collect();
             return parts.join(" | ");
         }
-    }
-    if let Some(Value::Array(variants)) = obj.get("anyOf").or_else(|| obj.get("oneOf")) {
-        if !variants.is_empty() {
+    if let Some(Value::Array(variants)) = obj.get("anyOf").or_else(|| obj.get("oneOf"))
+        && !variants.is_empty() {
             let parts: Vec<String> = variants
                 .iter()
                 .map(|v| render_ts_inner(v, depth + 1))
                 .collect();
             return parts.join(" | ");
         }
-    }
-    if let Some(Value::Array(parts)) = obj.get("allOf") {
-        if !parts.is_empty() {
+    if let Some(Value::Array(parts)) = obj.get("allOf")
+        && !parts.is_empty() {
             let rendered: Vec<String> = parts
                 .iter()
                 .map(|v| render_ts_inner(v, depth + 1))
                 .collect();
             return rendered.join(" & ");
         }
-    }
 
     match obj.get("type") {
         Some(Value::String(t)) => render_primitive_or_compound(t, obj, depth),
@@ -206,11 +203,10 @@ pub fn validate_and_apply_defaults(schema: &Value, input: &Value) -> Result<Valu
         // Apply defaults
         if let Some(Value::Object(props)) = obj.get("properties") {
             for (k, prop_schema) in props {
-                if !map.contains_key(k) {
-                    if let Some(def) = prop_schema.get("default") {
+                if !map.contains_key(k)
+                    && let Some(def) = prop_schema.get("default") {
                         map.insert(k.clone(), def.clone());
                     }
-                }
             }
         }
 
@@ -218,8 +214,8 @@ pub fn validate_and_apply_defaults(schema: &Value, input: &Value) -> Result<Valu
         if let Some(Value::Array(req)) = obj.get("required") {
             let mut missing = Vec::new();
             for r in req {
-                if let Some(name) = r.as_str() {
-                    if !map.contains_key(name) || map.get(name) == Some(&Value::Null) {
+                if let Some(name) = r.as_str()
+                    && (!map.contains_key(name) || map.get(name) == Some(&Value::Null)) {
                         // Allow null only if property explicitly allows null
                         let allows_null = obj
                             .get("properties")
@@ -230,7 +226,6 @@ pub fn validate_and_apply_defaults(schema: &Value, input: &Value) -> Result<Valu
                             missing.push(name.to_string());
                         }
                     }
-                }
             }
             if !missing.is_empty() {
                 return Err(format!(
@@ -265,11 +260,10 @@ fn schema_allows_null(schema: &Value) -> bool {
             }
             _ => {}
         }
-        if let Some(Value::Array(arr)) = obj.get("anyOf").or_else(|| obj.get("oneOf")) {
-            if arr.iter().any(schema_allows_null) {
+        if let Some(Value::Array(arr)) = obj.get("anyOf").or_else(|| obj.get("oneOf"))
+            && arr.iter().any(schema_allows_null) {
                 return true;
             }
-        }
     }
     false
 }
@@ -278,16 +272,14 @@ fn validate_value(schema: &Value, value: &Value, path: &str) -> Result<(), Strin
     let Some(obj) = schema.as_object() else {
         return Ok(());
     };
-    if let Some(c) = obj.get("const") {
-        if value != c {
+    if let Some(c) = obj.get("const")
+        && value != c {
             return Err(format!("field '{path}': expected constant {c}"));
         }
-    }
-    if let Some(Value::Array(variants)) = obj.get("enum") {
-        if !variants.contains(value) {
+    if let Some(Value::Array(variants)) = obj.get("enum")
+        && !variants.contains(value) {
             return Err(format!("field '{path}': value must be one of {variants:?}"));
         }
-    }
     if let Some(t) = obj.get("type") {
         let matches = match t {
             Value::String(s) => value_matches_type(value, s),
@@ -306,13 +298,11 @@ fn validate_value(schema: &Value, value: &Value, path: &str) -> Result<(), Strin
     }
     if let (Some(Value::String(s)), Some(min_len)) =
         (Some(value), obj.get("minLength").and_then(|v| v.as_u64()))
-    {
-        if (s.chars().count() as u64) < min_len {
+        && (s.chars().count() as u64) < min_len {
             return Err(format!(
                 "field '{path}': string length must be at least {min_len}"
             ));
         }
-    }
     Ok(())
 }
 

@@ -431,7 +431,7 @@ pub async fn run(cli: Cli) -> Result<(), String> {
                 config.port,
                 config.approval_mode
             );
-            return http::serve(engine).await;
+            http::serve(engine).await
         }
         Commands::Service { action } => {
             let out = match action {
@@ -460,25 +460,24 @@ pub async fn run(cli: Cli) -> Result<(), String> {
                 ServiceAction::Status => daemon::daemon_status(&config).await,
             };
             print_json(&out);
-            return Ok(());
+            Ok(())
         }
         Commands::Mcp => {
             if let Some(ref srv) = cli.server {
                 return stdio::run_stdio_proxy(srv).await;
             }
-            if !cli.standalone {
-                if let Some(url) = daemon::read_service_url(&config) {
-                    if daemon::probe_running_daemon(&config).await.is_some() {
-                        return stdio::run_stdio_proxy(&url).await;
-                    }
-                }
+            if !cli.standalone
+                && let Some(url) = daemon::read_service_url(&config)
+                && daemon::probe_running_daemon(&config).await.is_some()
+            {
+                return stdio::run_stdio_proxy(&url).await;
             }
             let engine = LinkEngine::open(config)?;
-            return stdio::run_stdio_server(engine).await;
+            stdio::run_stdio_server(engine).await
         }
         Commands::Tui => {
             let engine = LinkEngine::open(config)?;
-            return tui::run_tui(engine).await;
+            tui::run_tui(engine).await
         }
         other => {
             // If `--server` is explicitly passed (or a background daemon is running and not `--standalone`),
@@ -623,7 +622,7 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
                     .ok_or_else(|| format!("App '{app}' not found"))?;
                 let files = engine
                     .db
-                    .get_active_source_files(&rec)
+                    .get_head_source_files(&rec)
                     .map_err(|e| e.to_string())?;
                 if let Some(out_dir) = out {
                     write_source_dir(&out_dir, &files)?;
@@ -787,10 +786,7 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
                     .unlink_account_from_app(&app, &scope, &requirement, &account)
                     .await
             }
-            AccountsAction::Delete { account } => {
-                engine.db.delete_account(&account).map_err(|e| e.to_string())?;
-                Ok(json!({ "deleted": account }))
-            }
+            AccountsAction::Delete { account } => engine.delete_account(&account).await,
         },
         Commands::Approvals { action } => match action {
             ApprovalsAction::List => Ok(json!({ "pending": engine.list_pending_approvals() })),
@@ -840,7 +836,13 @@ async fn dispatch_remote(base_url: &str, cmd: Commands) -> Result<Value, String>
                 .send()
                 .await
         }
-        Commands::Schedules { .. } => http.get(format!("{base}/v1/schedules")).send().await,
+        Commands::Schedules { app } => {
+            let url = match app {
+                Some(a) => format!("{base}/v1/schedules?app={a}"),
+                None => format!("{base}/v1/schedules"),
+            };
+            http.get(url).send().await
+        }
         Commands::Skills { app, name, file } => {
             let mut body = json!({});
             if let Some(a) = app {
@@ -1235,12 +1237,23 @@ fn collect_dir_recursive(root: &Path, cur: &Path, out: &mut Vec<SourceFile>) -> 
         let p = entry.path();
         let fname = entry.file_name();
         let name_str = fname.to_string_lossy();
-        if matches!(name_str.as_ref(), ".git" | "node_modules" | ".DS_Store" | "target") {
+        if matches!(
+            name_str.as_ref(),
+            ".git" | ".link" | "node_modules" | ".DS_Store" | "target"
+        ) {
             continue;
         }
         if p.is_dir() {
             collect_dir_recursive(root, &p, out)?;
         } else if p.is_file() {
+            let meta = std::fs::metadata(&p).map_err(|e| e.to_string())?;
+            if meta.len() > 2_000_000 {
+                return Err(format!(
+                    "Source file '{}' ({} bytes) exceeds 2,000,000 byte limit",
+                    p.display(),
+                    meta.len()
+                ));
+            }
             let rel = p
                 .strip_prefix(root)
                 .map_err(|e| e.to_string())?

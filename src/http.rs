@@ -4,8 +4,9 @@ use crate::engine::{LinkEngine, ResumeResponse};
 use crate::mcp::protocol::handle_mcp_payload;
 use crate::scheduler::spawn_scheduler;
 use axum::{
+    body::Bytes,
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, HeaderValue, StatusCode},
     response::IntoResponse,
     routing::{delete, get, post},
     Json, Router,
@@ -20,7 +21,12 @@ use tower_http::cors::CorsLayer;
 pub fn build_router(engine: LinkEngine) -> Router {
     Router::new()
         .route("/health", get(health_handler))
-        .route("/mcp", post(mcp_post_handler).get(mcp_get_handler))
+        .route(
+            "/mcp",
+            post(mcp_post_handler)
+                .get(mcp_get_handler)
+                .delete(mcp_delete_handler),
+        )
         // Core REST API (zero-auth, clean MCP/CLI control plane)
         .route("/v1/status", get(status_handler))
         .route("/v1/skills", get(skills_handler).post(skills_post_handler))
@@ -106,14 +112,39 @@ async fn mcp_get_handler() -> impl IntoResponse {
     )
 }
 
+async fn mcp_delete_handler() -> impl IntoResponse {
+    StatusCode::OK
+}
+
 async fn mcp_post_handler(
     State(engine): State<LinkEngine>,
-    Json(payload): Json<Value>,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> impl IntoResponse {
-    match handle_mcp_payload(&engine, payload).await {
-        Some(resp) => (StatusCode::OK, Json(resp)).into_response(),
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("Parse error: {e}") }
+                })),
+            )
+                .into_response();
+        }
+    };
+    let mut resp = match handle_mcp_payload(&engine, payload).await {
+        Some(r) => (StatusCode::OK, Json(r)).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
+    };
+    if let Some(sid) = headers.get("mcp-session-id")
+        && let Ok(val) = HeaderValue::from_bytes(sid.as_bytes())
+    {
+        resp.headers_mut().insert("mcp-session-id", val);
     }
+    resp
 }
 
 #[derive(Deserialize)]
@@ -267,7 +298,7 @@ async fn apps_source_handler(
 ) -> impl IntoResponse {
     match engine.db.get_app(&app_id) {
         Ok(Some(app)) => {
-            let files = engine.db.get_active_source_files(&app).unwrap_or_default();
+            let files = engine.db.get_head_source_files(&app).unwrap_or_default();
             (
                 StatusCode::OK,
                 Json(json!({ "app": app.id, "commit": app.head_commit, "files": files })),
@@ -518,10 +549,7 @@ async fn accounts_delete_handler(
     State(engine): State<LinkEngine>,
     Path(acc_id): Path<String>,
 ) -> impl IntoResponse {
-    match engine.db.delete_account(&acc_id) {
-        Ok(()) => (StatusCode::OK, Json(json!({ "deleted": acc_id }))).into_response(),
-        Err(e) => err_resp(StatusCode::NOT_FOUND, &e.to_string()),
-    }
+    to_api_response(engine.delete_account(&acc_id).await)
 }
 
 #[derive(Deserialize)]
@@ -587,8 +615,27 @@ async fn activity_list_handler(
     }
 }
 
-async fn schedules_list_handler(State(engine): State<LinkEngine>) -> impl IntoResponse {
-    match engine.db.list_schedules(None) {
+#[derive(Deserialize)]
+struct SchedulesQuery {
+    app: Option<String>,
+}
+
+async fn schedules_list_handler(
+    State(engine): State<LinkEngine>,
+    Query(q): Query<SchedulesQuery>,
+) -> impl IntoResponse {
+    let app_id = if let Some(ref a) = q.app {
+        engine
+            .db
+            .get_app(a)
+            .ok()
+            .flatten()
+            .map(|r| r.id)
+            .or_else(|| Some(a.clone()))
+    } else {
+        None
+    };
+    match engine.db.list_schedules(app_id.as_deref()) {
         Ok(schedules) => (StatusCode::OK, Json(json!({ "schedules": schedules }))).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }

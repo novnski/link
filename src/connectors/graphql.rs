@@ -211,11 +211,10 @@ pub async fn call_graphql_tool(
     if status >= 400 {
         return Err(format!("HTTP {status}: {body}"));
     }
-    if let Some(errs) = body.get("errors").and_then(|e| e.as_array()) {
-        if !errs.is_empty() {
+    if let Some(errs) = body.get("errors").and_then(|e| e.as_array())
+        && !errs.is_empty() {
             return Err(format!("GraphQL errors: {}", serde_json::to_string(errs).unwrap()));
         }
-    }
     Ok(body.get("data").cloned().unwrap_or(body))
 }
 

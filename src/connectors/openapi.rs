@@ -121,11 +121,10 @@ pub fn extract_openapi_operations(spec_json: &str) -> Result<Vec<OpenApiOperatio
                     .get("schema")
                     .map(|s| inline_refs(&spec, s, 0))
                     .unwrap_or_else(|| json!({ "type": "string" }));
-                if let Some(d) = param.get("description").and_then(|v| v.as_str()) {
-                    if let Some(m) = schema.as_object_mut() {
+                if let Some(d) = param.get("description").and_then(|v| v.as_str())
+                    && let Some(m) = schema.as_object_mut() {
                         m.entry("description").or_insert_with(|| Value::String(d.to_string()));
                     }
-                }
                 match p_in {
                     "path" => {
                         path_props.insert(p_name.to_string(), schema);
@@ -273,8 +272,8 @@ pub async fn call_openapi_tool(
                 pairs.push((k.clone(), value_to_param_str(v)));
             }
         }
-        if !pairs.is_empty() {
-            if let Ok(mut parsed) = url::Url::parse(&full_url) {
+        if !pairs.is_empty()
+            && let Ok(mut parsed) = url::Url::parse(&full_url) {
                 {
                     let mut qp = parsed.query_pairs_mut();
                     for (k, v) in pairs {
@@ -283,7 +282,6 @@ pub async fn call_openapi_tool(
                 }
                 full_url = parsed.to_string();
             }
-        }
     }
 
     let method = reqwest::Method::from_bytes(op.method.as_bytes()).unwrap_or(reqwest::Method::GET);
@@ -319,13 +317,11 @@ pub async fn call_openapi_tool(
 }
 
 fn resolve_ref<'a>(spec: &'a Value, node: &'a Value) -> &'a Value {
-    if let Some(r) = node.get("$ref").and_then(|v| v.as_str()) {
-        if let Some(ptr) = r.strip_prefix('#') {
-            if let Some(found) = spec.pointer(ptr) {
+    if let Some(r) = node.get("$ref").and_then(|v| v.as_str())
+        && let Some(ptr) = r.strip_prefix('#')
+            && let Some(found) = spec.pointer(ptr) {
                 return found;
             }
-        }
-    }
     node
 }
 

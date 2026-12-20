@@ -281,14 +281,13 @@ impl LinkEngine {
         if app.kind != "script" {
             return Err(format!("App '{}' is of kind '{}' and does not support source commits", app.slug, app.kind));
         }
-        if let Some(exp) = expected_head {
-            if app.head_commit.as_deref() != Some(exp) {
+        if let Some(exp) = expected_head
+            && app.head_commit.as_deref() != Some(exp) {
                 return Err(format!(
                     "Conflict: expected head commit '{exp}', but current head is '{:?}'",
                     app.head_commit
                 ));
             }
-        }
         let prev_files = self.db.get_active_source_files(&app).unwrap_or_default();
         let new_paths: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
         let removed: Vec<String> = prev_files
@@ -398,6 +397,9 @@ impl LinkEngine {
                 created_at: now.clone(),
             });
         }
+        let keep_schedule_names: Vec<String> =
+            manifest.schedules.iter().map(|s| s.name.clone()).collect();
+        let _ = self.db.prune_app_schedules(&app.id, &keep_schedule_names);
         for s in &manifest.schedules {
             let _ = self.db.upsert_schedule(&ScheduleRecord {
                 id: new_schedule_id(),
@@ -486,7 +488,7 @@ impl LinkEngine {
             .ok_or_else(|| format!("App '{id_or_slug}' not found"))?;
         let files = self
             .db
-            .get_active_source_files(&app)
+            .get_head_source_files(&app)
             .map_err(|e| e.to_string())?;
         if files.is_empty() {
             return Err("Source app has no source files to copy".to_string());
@@ -734,18 +736,25 @@ impl LinkEngine {
             .get_app(app_id_or_slug)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("App '{app_id_or_slug}' not found"))?;
-        let _acc = self
+        let acc = self
             .db
             .get_account(account_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Account '{account_id}' not found"))?;
         let providers: Vec<DiscoveredProvider> =
             serde_json::from_str(&app.requirements_json).unwrap_or_default();
-        let many = providers
+        let req_slot = providers
             .iter()
-            .find(|p| p.requirement == requirement && p.scope == scope)
-            .map(|p| p.many)
-            .unwrap_or(false);
+            .find(|p| p.requirement == requirement && p.scope == scope);
+        if let Some(slot) = req_slot
+            && slot.provider_id != acc.provider_id
+        {
+            return Err(format!(
+                "RequirementMismatch: slot '{scope}.{requirement}' expects provider '{}', but account '{}' belongs to '{}'",
+                slot.provider_id, acc.id, acc.provider_id
+            ));
+        }
+        let many = req_slot.map(|p| p.many).unwrap_or(false);
 
         self.db
             .link_account(&app.id, scope, requirement, account_id, many)
@@ -776,6 +785,20 @@ impl LinkEngine {
             .map_err(|e| e.to_string())?;
         self.invalidate_app_cache(&app.id).await;
         Ok(json!({ "unlinked": true }))
+    }
+
+    pub async fn delete_account(&self, account_id: &str) -> Result<Value, String> {
+        let affected_apps = self
+            .db
+            .list_apps_linked_to_account(account_id)
+            .unwrap_or_default();
+        self.db
+            .delete_account(account_id)
+            .map_err(|e| e.to_string())?;
+        for app_id in affected_apps {
+            self.invalidate_app_cache(&app_id).await;
+        }
+        Ok(json!({ "deleted": account_id }))
     }
 
     pub fn list_accounts_redacted(&self, provider_filter: Option<&str>) -> Result<Vec<Value>, String> {
@@ -834,11 +857,10 @@ impl LinkEngine {
             });
         }
 
-        if let Some(cached) = self.catalog_cache.read().await.get(&app.id) {
-            if cached.loaded_at.elapsed() < Duration::from_secs(300) {
+        if let Some(cached) = self.catalog_cache.read().await.get(&app.id)
+            && cached.loaded_at.elapsed() < Duration::from_secs(300) {
                 return Ok(cached.manifest.clone());
             }
-        }
 
         let manifest = match app.kind.as_str() {
             "script" => {
@@ -920,46 +942,68 @@ impl LinkEngine {
                 .find(|a| a.slug == normalized_slug)
                 .ok_or_else(|| format!("App '{app_slug}' not found"))?;
             let manifest = self.load_app_manifest(app).await?;
-            let skill = manifest
-                .skills
-                .iter()
-                .find(|s| s.name == skill_name)
-                .ok_or_else(|| format!("Skill '{skill_name}' not found in app '{app_slug}'"))?;
-
-            let mut file_list: Vec<String> = skill.files.keys().cloned().collect();
-            file_list.sort();
-
-            let (selected_file, content) = if let Some(fname) = file_filter {
-                if fname == "SKILL.md" {
-                    ("SKILL.md".to_string(), skill.content.clone())
-                } else {
-                    let c = skill
-                        .files
-                        .get(fname)
-                        .ok_or_else(|| format!("File '{fname}' not found in skill '{skill_name}'"))?;
-                    (fname.to_string(), c.clone())
-                }
-            } else {
-                ("SKILL.md".to_string(), skill.content.clone())
-            };
-
-            let revision = sha256_hex(content.as_bytes());
             let version = app
                 .active_deployment
                 .clone()
                 .unwrap_or_else(|| "dpl_builtin".to_string());
 
-            return Ok(json!({
-                "app": { "id": app.id, "name": app.name, "slug": app.slug },
-                "name": skill.name,
-                "description": skill.description,
-                "file": selected_file,
-                "files": file_list,
-                "content": content,
-                "revision": revision,
-                "version": version,
-                "deployment": version,
-            }));
+            if let Some(skill) = manifest.skills.iter().find(|s| s.name == skill_name) {
+                let mut file_list: Vec<String> = skill.files.keys().cloned().collect();
+                file_list.sort();
+
+                let (selected_file, content) = if let Some(fname) = file_filter {
+                    if fname == "SKILL.md" {
+                        ("SKILL.md".to_string(), skill.content.clone())
+                    } else {
+                        let c = skill.files.get(fname).ok_or_else(|| {
+                            format!("File '{fname}' not found in skill '{skill_name}'")
+                        })?;
+                        (fname.to_string(), c.clone())
+                    }
+                } else {
+                    ("SKILL.md".to_string(), skill.content.clone())
+                };
+
+                let revision = sha256_hex(content.as_bytes());
+                return Ok(json!({
+                    "app": { "id": app.id, "name": app.name, "slug": app.slug },
+                    "name": skill.name,
+                    "description": skill.description,
+                    "file": selected_file,
+                    "files": file_list,
+                    "content": content,
+                    "revision": revision,
+                    "version": version,
+                    "deployment": version,
+                }));
+            }
+
+            // Also resolve router instruction skills (`tools` or `tools-<path>`)
+            for r in &manifest.routers {
+                if let Some(instr) = &r.instructions {
+                    let rname = if r.path.is_empty() {
+                        "tools".to_string()
+                    } else {
+                        format!("tools-{}", r.path.replace('.', "-"))
+                    };
+                    if rname == skill_name {
+                        let revision = sha256_hex(instr.as_bytes());
+                        return Ok(json!({
+                            "app": { "id": app.id, "name": app.name, "slug": app.slug },
+                            "name": rname,
+                            "description": r.description.clone().unwrap_or_else(|| format!("Instructions for {}", r.path)),
+                            "file": "SKILL.md",
+                            "files": [],
+                            "content": instr,
+                            "revision": revision,
+                            "version": version,
+                            "deployment": version,
+                        }));
+                    }
+                }
+            }
+
+            return Err(format!("Skill '{skill_name}' not found in app '{app_slug}'"));
         }
 
         // List skills (all apps or one app)
@@ -1073,11 +1117,10 @@ impl LinkEngine {
             .unwrap_or_default();
 
         for app in &apps {
-            if let Some(ref ns) = ns_norm {
-                if app.slug != *ns && !ns.starts_with(&format!("{}.", app.slug)) {
+            if let Some(ref ns) = ns_norm
+                && app.slug != *ns && !ns.starts_with(&format!("{}.", app.slug)) {
                     continue;
                 }
-            }
 
             let manifest = match self.load_app_manifest(app).await {
                 Ok(m) => m,
@@ -1103,13 +1146,11 @@ impl LinkEngine {
 
             for tool in &manifest.tools {
                 let full_path = format!("tools.{}.{}", app.slug, tool.name);
-                if let Some(ref ns) = ns_norm {
-                    if let Some(sub) = ns.strip_prefix(&format!("{}.", app.slug)) {
-                        if tool.name != sub && !tool.name.starts_with(&format!("{sub}.")) {
+                if let Some(ref ns) = ns_norm
+                    && let Some(sub) = ns.strip_prefix(&format!("{}.", app.slug))
+                        && tool.name != sub && !tool.name.starts_with(&format!("{sub}.")) {
                             continue;
                         }
-                    }
-                }
 
                 let score = if query_terms.is_empty() {
                     1.0
@@ -1626,7 +1667,7 @@ impl LinkEngine {
                     }))
                 };
                 match self
-                    .invoke_tool_path(&path, input, is_approval, elicit_ans)
+                    .invoke_tool_path(&path, input.clone(), is_approval, elicit_ans)
                     .await
                 {
                     Ok(ToolExecOutcome::Completed(val)) => Ok(json!({
@@ -1644,17 +1685,37 @@ impl LinkEngine {
                     }) => {
                         let new_id = new_elicitation_id();
                         let expires_at = (Utc::now().timestamp() + APPROVAL_TTL_SECS) * 1000;
-                        Ok(json!({
-                            "status": "input-required",
-                            "requestId": new_id,
-                            "expiresAt": expires_at,
-                            "elicitation": {
-                                "mode": "form",
-                                "message": message,
-                                "requestedSchema": requested_schema,
+                        let summary = PendingSummary {
+                            request_id: new_id.clone(),
+                            status: "input-required".to_string(),
+                            app: app_id.clone(),
+                            tool: tool_name.clone(),
+                            message: message.clone(),
+                            expires_at,
+                        };
+                        self.pending.lock().unwrap().insert(
+                            new_id.clone(),
+                            PendingRequest {
+                                summary,
+                                kind: PendingKind::DirectCall {
+                                    app_id: app_id.clone(),
+                                    tool_name: tool_name.clone(),
+                                    input,
+                                    is_approval: false,
+                                },
+                                busy: false,
                             },
-                            "tool": { "app": app_id, "tool": tool_name }
-                        }))
+                        );
+                        Ok(format_pause_payload(
+                            "input-required",
+                            &new_id,
+                            expires_at,
+                            &app_id,
+                            &tool_name,
+                            &message,
+                            requested_schema,
+                            json!({}),
+                        ))
                     }
                     Ok(ToolExecOutcome::ApprovalRequired { message }) => Ok(json!({
                         "status": "completed",
@@ -1717,17 +1778,16 @@ impl LinkEngine {
                                 busy: false,
                             },
                         );
-                        Ok(json!({
-                            "status": status,
-                            "requestId": next_id,
-                            "expiresAt": expires_at,
-                            "elicitation": {
-                                "mode": "form",
-                                "message": message,
-                                "requestedSchema": requested_schema,
-                            },
-                            "tool": { "app": app, "tool": tool }
-                        }))
+                        Ok(format_pause_payload(
+                            &status,
+                            &next_id,
+                            expires_at,
+                            &app,
+                            &tool,
+                            &message,
+                            requested_schema,
+                            json!({}),
+                        ))
                     }
                     _ => Ok(json!({
                         "status": "unavailable",
@@ -2145,9 +2205,9 @@ impl LinkEngine {
             return out;
         };
         for link in links {
-            if let Ok(Some(acc)) = self.db.get_account(&link.account_id) {
-                if let Ok(pt) = self.vault.decrypt(&acc.id, &acc.encrypted_credentials) {
-                    if let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&pt) {
+            if let Ok(Some(acc)) = self.db.get_account(&link.account_id)
+                && let Ok(pt) = self.vault.decrypt(&acc.id, &acc.encrypted_credentials)
+                    && let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&pt) {
                         if let Some(tok) = map
                             .get("token")
                             .or_else(|| map.get("apiKey"))
@@ -2164,8 +2224,6 @@ impl LinkEngine {
                             }
                         }
                     }
-                }
-            }
         }
         out
     }
@@ -2218,7 +2276,7 @@ impl LinkEngine {
                     .ok_or_else(|| format!("App '{id}' not found"))?;
                 let files = self
                     .db
-                    .get_active_source_files(&app)
+                    .get_head_source_files(&app)
                     .map_err(|e| e.to_string())?;
                 Ok(json!({
                     "app": app.id,
@@ -2574,6 +2632,50 @@ impl CodeModeBridge for EngineCodeModeBridge {
                 }
             }
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_pause_payload(
+    status: &str,
+    request_id: &str,
+    expires_at: i64,
+    app_id: &str,
+    tool_name: &str,
+    message: &str,
+    requested_schema: Value,
+    input: Value,
+) -> Value {
+    if status == "approval-required" {
+        json!({
+            "status": "approval-required",
+            "requestId": request_id,
+            "expiresAt": expires_at,
+            "elicitation": {
+                "mode": "form",
+                "message": message,
+                "requestedSchema": { "type": "object", "properties": {} }
+            },
+            "invocation": {
+                "app": app_id,
+                "tool": tool_name,
+                "input": input,
+                "owner": "local",
+                "accounts": { "app": {}, "user": {} }
+            }
+        })
+    } else {
+        json!({
+            "status": "input-required",
+            "requestId": request_id,
+            "expiresAt": expires_at,
+            "elicitation": {
+                "mode": "form",
+                "message": message,
+                "requestedSchema": requested_schema,
+            },
+            "tool": { "app": app_id, "tool": tool_name }
+        })
     }
 }
 

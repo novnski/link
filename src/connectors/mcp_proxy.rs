@@ -366,10 +366,9 @@ async fn read_jsonrpc_by_id(
         if t.is_empty() || !t.starts_with('{') {
             continue;
         }
-        if let Ok(v) = serde_json::from_str::<Value>(t) {
-            if v.get("id").and_then(|id| id.as_i64()) == Some(expected_id) {
+        if let Ok(v) = serde_json::from_str::<Value>(t)
+            && v.get("id").and_then(|id| id.as_i64()) == Some(expected_id) {
                 return Ok(v);
             }
-        }
     }
 }

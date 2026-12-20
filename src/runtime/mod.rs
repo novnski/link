@@ -864,11 +864,10 @@ pub fn execute_code_mode(
         {
             let logs_ref = logs.clone();
             let log_fn = Function::new(ctx.clone(), move |msg: String| {
-                if let Ok(mut g) = logs_ref.lock() {
-                    if g.len() < 500 {
+                if let Ok(mut g) = logs_ref.lock()
+                    && g.len() < 500 {
                         g.push(msg);
                     }
-                }
             })
             .map_err(|e| ("ExecutionFailure".to_string(), e.to_string()))?;
             globals

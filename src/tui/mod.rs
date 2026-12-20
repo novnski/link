@@ -156,6 +156,7 @@ pub enum FocusMode {
     SearchInput,
     PlaygroundInput,
     ConfirmDeleteApp,
+    ConfirmDeleteAccount,
 }
 
 pub struct TuiState {
@@ -169,6 +170,7 @@ pub struct TuiState {
     pub search: GraphemeInput,
     pub playground: GraphemeInput,
     pub playground_output: String,
+    pub playground_scroll: u16,
     pub accounts: Vec<Value>,
     pub selected_account: usize,
     pub approvals: Vec<PendingSummary>,
@@ -178,6 +180,12 @@ pub struct TuiState {
     pub status_msg: String,
     pub total_tools: usize,
     pub rss_kb: u64,
+}
+
+impl Default for TuiState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TuiState {
@@ -193,6 +201,7 @@ impl TuiState {
             search: GraphemeInput::default(),
             playground: GraphemeInput::new("return await tools.link.status.get({})"),
             playground_output: "Press 'e' or Enter to edit code, Ctrl+R to execute in QuickJS code mode.".to_string(),
+            playground_scroll: 0,
             accounts: Vec::new(),
             selected_account: 0,
             approvals: Vec::new(),
@@ -312,6 +321,30 @@ async fn handle_key(key: KeyEvent, engine: &LinkEngine, state: &mut TuiState) ->
                         match engine.delete_app(&app.id).await {
                             Ok(_) => {
                                 state.status_msg = format!("Deleted app '{}'", app.slug);
+                                state.refresh(engine).await;
+                            }
+                            Err(e) => state.status_msg = format!("Delete failed: {e}"),
+                        }
+                    }
+                    state.focus = FocusMode::Normal;
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    state.status_msg = "Delete cancelled".to_string();
+                    state.focus = FocusMode::Normal;
+                }
+                _ => {}
+            }
+            return false;
+        }
+        FocusMode::ConfirmDeleteAccount => {
+            match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    if let Some(acc) = state.accounts.get(state.selected_account).cloned()
+                        && let Some(id) = acc["id"].as_str()
+                    {
+                        match engine.delete_account(id).await {
+                            Ok(_) => {
+                                state.status_msg = format!("Deleted account '{id}'");
                                 state.refresh(engine).await;
                             }
                             Err(e) => state.status_msg = format!("Delete failed: {e}"),
@@ -462,16 +495,31 @@ async fn handle_key(key: KeyEvent, engine: &LinkEngine, state: &mut TuiState) ->
                 KeyCode::Char('x') => {
                     run_playground(engine, state).await;
                 }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    state.playground_scroll = state.playground_scroll.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    state.playground_scroll = state.playground_scroll.saturating_add(1);
+                }
+                KeyCode::PageUp => {
+                    state.playground_scroll = state.playground_scroll.saturating_sub(10);
+                }
+                KeyCode::PageDown => {
+                    state.playground_scroll = state.playground_scroll.saturating_add(10);
+                }
                 _ => {}
             },
             Tab::Accounts => match key.code {
                 KeyCode::Up | KeyCode::Char('k') => {
                     state.selected_account = state.selected_account.saturating_sub(1);
                 }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    if state.selected_account + 1 < state.accounts.len() {
-                        state.selected_account += 1;
-                    }
+                KeyCode::Down | KeyCode::Char('j')
+                    if state.selected_account + 1 < state.accounts.len() =>
+                {
+                    state.selected_account += 1;
+                }
+                KeyCode::Char('d') if !state.accounts.is_empty() => {
+                    state.focus = FocusMode::ConfirmDeleteAccount;
                 }
                 _ => {}
             },
@@ -523,11 +571,10 @@ async fn handle_key(key: KeyEvent, engine: &LinkEngine, state: &mut TuiState) ->
                 KeyCode::Up | KeyCode::Char('k') => {
                     state.selected_activity = state.selected_activity.saturating_sub(1);
                 }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    if state.selected_activity + 1 < state.activity.len() {
+                KeyCode::Down | KeyCode::Char('j')
+                    if state.selected_activity + 1 < state.activity.len() => {
                         state.selected_activity += 1;
                     }
-                }
                 _ => {}
             },
         },
@@ -542,11 +589,13 @@ async fn run_playground(engine: &LinkEngine, state: &mut TuiState) {
         Ok(val) => {
             state.playground_output =
                 serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
+            state.playground_scroll = 0;
             state.status_msg = "Execution completed".to_string();
             state.refresh(engine).await;
         }
         Err(e) => {
             state.playground_output = format!("Error: {e}");
+            state.playground_scroll = 0;
             state.status_msg = "Execution failed".to_string();
         }
     }
@@ -575,7 +624,9 @@ pub fn render_tui(frame: &mut Frame, state: &TuiState) {
 
     render_footer(frame, chunks[2], state);
 
-    if state.focus == FocusMode::ConfirmDeleteApp {
+    if state.focus == FocusMode::ConfirmDeleteApp
+        || state.focus == FocusMode::ConfirmDeleteAccount
+    {
         render_confirm_delete_modal(frame, area, state);
     } else if state.show_help {
         render_help_modal(frame, area);
@@ -789,8 +840,13 @@ fn render_playground_tab(frame: &mut Frame, area: Rect, state: &TuiState) {
     }
 
     let output = Paragraph::new(state.playground_output.as_str())
+        .scroll((state.playground_scroll, 0))
         .wrap(Wrap { trim: false })
-        .block(Block::default().borders(Borders::ALL).title(" Output "));
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Output (j/k or PgUp/PgDn scroll) "),
+        );
     frame.render_widget(output, chunks[1]);
 }
 
@@ -911,23 +967,35 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &TuiState) {
 }
 
 fn render_confirm_delete_modal(frame: &mut Frame, area: Rect, state: &TuiState) {
-    let slug = state
-        .apps
-        .get(state.selected_app)
-        .map(|a| a.slug.as_str())
-        .unwrap_or("?");
-    let modal = centered_rect(54, 7, area);
+    let prompt = if state.focus == FocusMode::ConfirmDeleteAccount {
+        let id = state
+            .accounts
+            .get(state.selected_account)
+            .and_then(|a| a["id"].as_str())
+            .unwrap_or("?");
+        format!(
+            "Delete encrypted account '{id}' and unlink it from all apps?\n\nPress [y] to confirm or [n] / Esc to cancel."
+        )
+    } else {
+        let slug = state
+            .apps
+            .get(state.selected_app)
+            .map(|a| a.slug.as_str())
+            .unwrap_or("?");
+        format!(
+            "Delete app '{slug}' and all its deployments?\n\nPress [y] to confirm or [n] / Esc to cancel."
+        )
+    };
+    let modal = centered_rect(58, 7, area);
     frame.render_widget(Clear, modal);
-    let p = Paragraph::new(format!(
-        "Delete app '{slug}' and all its deployments?\n\nPress [y] to confirm or [n] / Esc to cancel."
-    ))
-    .wrap(Wrap { trim: true })
-    .block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::Red))
-            .title(" Confirm Delete "),
-    );
+    let p = Paragraph::new(prompt)
+        .wrap(Wrap { trim: true })
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Red))
+                .title(" Confirm Delete "),
+        );
     frame.render_widget(p, modal);
 }
 

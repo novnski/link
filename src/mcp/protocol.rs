@@ -115,8 +115,8 @@ async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
         }
         "resources/read" => {
             let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or_default();
-            if let Some(rest) = uri.strip_prefix("skill://") {
-                if let Some((slug, name)) = rest.split_once('/') {
+            if let Some(rest) = uri.strip_prefix("skill://")
+                && let Some((slug, name)) = rest.split_once('/') {
                     match engine
                         .mcp_skills(json!({ "app": slug, "name": name }))
                         .await
@@ -137,7 +137,6 @@ async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
                         Err(e) => return Some(rpc_error(id, -32002, &e)),
                     }
                 }
-            }
             Some(rpc_error(id, -32002, &format!("Resource not found: {uri}")))
         }
         other => Some(rpc_error(id, -32601, &format!("Method not found: {other}"))),
@@ -253,9 +252,9 @@ fn extract_media_blocks(
                     *map = replacement;
                     return;
                 }
-                if ty == "resource" {
-                    if let Some(res_obj) = map.get("resource").and_then(|v| v.as_object()) {
-                        if let (Some(uri), Some(blob)) = (
+                if ty == "resource"
+                    && let Some(res_obj) = map.get("resource").and_then(|v| v.as_object())
+                        && let (Some(uri), Some(blob)) = (
                             res_obj.get("uri").and_then(|v| v.as_str()),
                             res_obj.get("blob").and_then(|v| v.as_str()),
                         ) {
@@ -285,8 +284,6 @@ fn extract_media_blocks(
                             *map = replacement;
                             return;
                         }
-                    }
-                }
             }
             for (_, v) in map.iter_mut() {
                 extract_media_blocks(v, blocks, dedup);
