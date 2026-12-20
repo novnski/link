@@ -51,6 +51,16 @@ pub enum Commands {
     },
     /// List saved MCP connections on the live gateway.
     Connections,
+    /// Change a full tool path or connection address. Omit the action to inspect.
+    Access {
+        target: String,
+        #[arg(value_parser=["approve","ask","block","inherit"])]
+        action: Option<String>,
+    },
+    /// Fetch the current tool list for one connection, retaining its access rules.
+    Refresh { connection: String },
+    /// Open the installed GPUI desktop client.
+    Desktop,
     /// Inspect or renew downstream credentials on the running gateway.
     Auth {
         #[command(subcommand)]
@@ -431,6 +441,21 @@ pub async fn run(cli: Cli) -> Result<(), String> {
         }
     };
 
+    if matches!(command, Commands::Desktop) {
+        if cli.server.is_some() {
+            return Err("The desktop client uses a local Link profile".into());
+        }
+        let status = std::process::Command::new("/usr/bin/open")
+            .args(["-a", "/Applications/Link.app", "--env"])
+            .arg(format!("LINK_DATA_DIR={}", config.data_dir.display()))
+            .status()
+            .map_err(|_| "Install Link.app on macOS first")?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err("Cannot open Link.app".into())
+        };
+    }
     if let Commands::ImportExecutor {
         from,
         helpers,
@@ -447,7 +472,11 @@ pub async fn run(cli: Cli) -> Result<(), String> {
     }
     if matches!(
         command,
-        Commands::Auth { .. } | Commands::Connections | Commands::Whoami
+        Commands::Auth { .. }
+            | Commands::Connections
+            | Commands::Whoami
+            | Commands::Access { .. }
+            | Commands::Refresh { .. }
     ) {
         let url = cli
             .server
@@ -458,7 +487,31 @@ pub async fn run(cli: Cli) -> Result<(), String> {
             return gateway::auth(&config, &url, action).await;
         }
         let http = crate::gateway::access::client(&config, &url)?;
-        let data = if matches!(command, Commands::Whoami) {
+        let data = if let Commands::Refresh { connection } = command {
+            gateway::post(&http, &url, "refresh", json!({"address":connection})).await?
+        } else if let Commands::Access { target, action } = command {
+            if let Some(action) = action {
+                gateway::post(
+                    &http,
+                    &url,
+                    "access",
+                    json!({"target":target,"action":action}),
+                )
+                .await?
+            } else {
+                let catalog = gateway::get(&http, format!("{url}/api/gateway/catalog")).await?;
+                catalog["servers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|s| {
+                        std::iter::once(s).chain(s["tools"].as_array().into_iter().flatten())
+                    })
+                    .find(|s| s["address"] == target)
+                    .cloned()
+                    .ok_or("Use an exact path or connection address")?
+            }
+        } else if matches!(command, Commands::Whoami) {
             let mut access = gateway::get(&http, format!("{url}/mcp/whoami")).await?;
             access["mcp"] = json!(format!("{url}/mcp"));
             access["host"] = json!(url);

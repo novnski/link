@@ -37,6 +37,29 @@ class Provider(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        if self.path == "/mcp":
+            message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.headers.get("Authorization") != "Bearer " + issued["access_token"]:
+                self.send_error(401)
+                return
+            method = message["method"]
+            if method == "tools/call":
+                seen.append(message["params"]["name"])
+            result = {
+                "initialize": {"protocolVersion": "2025-11-25", "capabilities": {}},
+                "tools/list": {"tools": [
+                    {"name": "ping", "annotations": {"readOnlyHint": True}},
+                    {"name": "other", "annotations": {"readOnlyHint": True}},
+                ]},
+                "tools/call": {"content": [{"type": "text", "text": "pong"}]},
+            }.get(method, {})
+            payload = json.dumps({"jsonrpc": "2.0", "id": message.get("id"), "result": result}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         body = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
         valid = body.get("client_id") == ["test-client"] and self.path == "/token"
         kind = body.get("grant_type", [""])[0]
@@ -172,6 +195,7 @@ port = free()
 token = secrets.token_urlsafe(32)
 rejection = threading.Event()
 calls = []
+seen = []
 issued = {
     "access_token": secrets.token_urlsafe(),
     "refresh_token": secrets.token_urlsafe(),
@@ -302,6 +326,27 @@ with tempfile.TemporaryDirectory(prefix="executor-private-fixture-") as tmp:
         )
         first = status()["lastRefreshedAt"]
         require(first and status()["lastMethod"] == "refresh_token", "success_time")
+        address = "tools.test_mcp.user.default"
+        path = address + ".ping"
+        api = "/api/gateway/access"
+        require(endpoint("POST", api, {}, False)[0] == 401, "guarded_policy")
+        require(cli("refresh", "test_mcp")["toolCount"] == 2, "discover_remote_tools")
+        def policy():
+            return {t["name"]: t["policy"] for t in endpoint("GET", "/api/gateway/catalog")[2]["servers"][0]["tools"]}
+        require(policy() == {"ping": "approve", "other": "approve"}, "read_defaults")
+        require(not endpoint("POST", api, {"target": "tools.*", "action": "approve"})[2]["ok"], "unknown_scope_rejected")
+        cli("access", address, "ask")
+        cli("access", path, "block")
+        require(policy() == {"ping": "block", "other": "ask"}, "shared_access_overrides")
+        cli("refresh", address)
+        require(policy()["ping"] == "block", "refresh_keeps_rules")
+        require("policy_denied" in str(cli("call", path, "--input", "{}")) and not seen, "denied_before_upstream")
+        cli("access", path, "inherit")
+        require(policy()["ping"] == "ask", "reset_inherits_connection")
+        pending = cli("call", path, "--input", "{}")
+        require("apr_" in str(pending) and not seen, "approval_paused")
+        cli("access", address, "inherit")
+        require("pong" in str(cli("call", path, "--input", "{}")) and seen == ["ping"], "one_live_call")
         rejection.set()
         require(
             post("refresh")["data"]["state"] == "waiting_for_browser",

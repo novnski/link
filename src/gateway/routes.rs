@@ -12,6 +12,8 @@ pub fn routes() -> Router<LinkEngine> {
  .route("/api/service",get(service))
  .route("/mcp/whoami",get(||async{Json(json!({"organization":null,"access":{"kind":"all"},"mode":"model","toolMode":"legacy"}))}))
  .route("/api/gateway/catalog",get(catalog))
+ .route("/api/gateway/access",post(access_rule))
+ .route("/api/gateway/refresh",post(discover))
  .route("/api/gateway/auth/status",get(status))
  .route("/api/gateway/auth/refresh",post(refresh))
  .route("/api/gateway/auth/cancel",post(cancel))
@@ -29,6 +31,23 @@ async fn catalog(State(e): State<LinkEngine>) -> Response {
     Ok(servers)=>Json(json!({"version":env!("CARGO_PKG_VERSION"),"revision":e.gateway.auth.revision.borrow().clone(),"servers":servers})).into_response(),
     Err(_)=>(axum::http::StatusCode::INTERNAL_SERVER_ERROR,Json(failure("catalog_unavailable"))).into_response()
  }
+}
+fn respond(result: Result<Value>) -> Json<Value> {
+    Json(match result {
+        Ok(data) => json!({"ok":true,"data":data}),
+        Err(code) => failure(&code),
+    })
+}
+async fn access_rule(State(e): State<LinkEngine>, Json(args): Json<Value>) -> Json<Value> {
+    respond(e.set_access(&args))
+}
+async fn discover(State(e): State<LinkEngine>, Json(args): Json<Value>) -> Json<Value> {
+    let result = async {
+        let c = e.selected(&args)?;
+        e.refresh_catalog(&c).await
+    }
+    .await;
+    respond(result)
 }
 async fn status(
     State(e): State<LinkEngine>,

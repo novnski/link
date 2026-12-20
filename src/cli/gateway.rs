@@ -163,3 +163,28 @@ pub async fn auth(config: &Config, base: &str, action: AuthAction) -> Result<(),
     }
     Ok(())
 }
+pub async fn post(
+    http: &reqwest::Client,
+    url: &str,
+    op: &str,
+    args: Value,
+) -> Result<Value, String> {
+    let mut result: Value = http
+        .post(format!("{}/api/gateway/{op}", url.trim_end_matches('/')))
+        .json(&args)
+        .send()
+        .await
+        .map_err(|_| "Cannot reach Link")?
+        .error_for_status()
+        .map_err(|_| "Gateway rejected request")?
+        .json()
+        .await
+        .map_err(|_| "Invalid response")?;
+    if result["ok"] != true {
+        return Err(result["error"]["message"]
+            .as_str()
+            .unwrap_or("Operation failed")
+            .to_owned());
+    }
+    Ok(result["data"].take())
+}

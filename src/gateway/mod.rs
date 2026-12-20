@@ -182,7 +182,7 @@ impl LinkEngine {
             let auth = self.refresh_status(&c);
             let mut item = json!({"address":c.address,"label":c.label,"integration":c.integration,"owner":c.owner,"name":c.name,
                 "template":c.template,"provider":c.provider,"transport":c.transport,"expiresAt":c.expires_at,
-                "toolCount":self.connection_count(&c.address)?,"reauth":c.reauth,"auth":auth,
+                "override":self.access_override(&c.address)?,"toolCount":self.connection_count(&c.address)?,"reauth":c.reauth,"auth":auth,
                 "lastHealth":if c.reauth{json!({"status":"expired"})}else{Value::Null}});
             if details {
                 item["tools"] = Value::Array(self.connection_tools(&c.address)?);
@@ -200,7 +200,9 @@ impl LinkEngine {
             "coreTools.connections.refreshToken" => self.auth_action("refresh", &args).await?,
             "coreTools.connections.cancelRefresh" => self.auth_action("cancel", &args).await?,
             "coreTools.connections.refresh" => self.refresh_catalog(&self.selected(&args)?).await?,
-            "coreTools.policies.list" => json!({"policies":self.policies()?}),
+            "coreTools.policies.list" => {
+                json!({"policies":self.policies()?,"connections":self.saved_catalog(&args,true)?})
+            }
             "coreTools.providers.list" => {
                 json!({"providers":self.connections()?.into_iter().map(|c|c.provider).collect::<std::collections::BTreeSet<_>>()})
             }
@@ -258,7 +260,7 @@ impl LinkEngine {
             .request(self, &live, Arc::new(private), method, params)
             .await
     }
-    async fn refresh_catalog(&self, c: &Connection) -> Result<Value> {
+    pub async fn refresh_catalog(&self, c: &Connection) -> Result<Value> {
         let mut tools = Vec::new();
         let mut params = json!({});
         for _ in 0..64 {
@@ -274,7 +276,7 @@ impl LinkEngine {
                 self.replace_tools(c, &tools)?;
                 self.gateway.auth.changed();
                 return Ok(
-                    json!({"tools":self.connection_tools(&c.address)?,"lastHealth":{"status":"healthy"}}),
+                    json!({"address":c.address, "toolCount":self.connection_count(&c.address)?,"tools":self.connection_tools(&c.address)?,"lastHealth":{"status":"healthy"}}),
                 );
             }
         }

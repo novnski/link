@@ -15,6 +15,15 @@ CREATE TABLE IF NOT EXISTS gateway_tools(
  kind TEXT NOT NULL, input TEXT NOT NULL, output TEXT,
  UNIQUE(address,upstream));
 CREATE INDEX IF NOT EXISTS gateway_tools_by_address ON gateway_tools(address);
+CREATE TABLE IF NOT EXISTS gateway_access(
+ target TEXT PRIMARY KEY, address TEXT NOT NULL REFERENCES gateway_connections(address) ON DELETE CASCADE,
+ action TEXT NOT NULL CHECK(action IN ('approve','ask','block')));
+CREATE VIEW IF NOT EXISTS effective_gateway_tools AS
+ SELECT t.path,t.address,t.upstream,t.description,t.kind,t.input,t.output,
+        coalesce(o.action,d.action,t.policy) AS policy,
+        t.policy AS original, o.action AS override, d.action AS connection_policy
+ FROM gateway_tools t LEFT JOIN gateway_access o ON o.target=t.path
+ LEFT JOIN gateway_access d ON d.target=t.address;
 CREATE TABLE IF NOT EXISTS gateway_policies(id TEXT PRIMARY KEY, policy TEXT NOT NULL);
 "#;
 
@@ -150,11 +159,57 @@ impl LinkEngine {
         self.gateway.sessions.invalidate(&c.address);
         Ok(())
     }
+    pub fn access_override(&self, target: &str) -> Result<Option<String>> {
+        self.db
+            .lock()
+            .query_row(
+                "SELECT action FROM gateway_access WHERE target=?1",
+                [target],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)
+    }
+    /// Only authenticated management clients can edit rules. Never expose a
+    /// grant operation as a tool callable by a program under evaluation.
+    pub fn set_access(&self, args: &Value) -> Result<Value> {
+        let target = args["target"].as_str().ok_or("missing_target")?;
+        let action = args["action"].as_str().ok_or("missing_action")?;
+        if !matches!(action, "approve" | "ask" | "block" | "inherit") {
+            return Err("invalid_action".into());
+        }
+        let mut db = self.db.lock();
+        let tx = db.transaction().map_err(err)?;
+        let address:String=tx.query_row("SELECT address FROM gateway_connections WHERE address=?1 UNION ALL SELECT address FROM gateway_tools WHERE path=?1",[target],|r|r.get(0)).map_err(|_|"unknown_target")?;
+        if let Some(expected) = args.get("expected") {
+            let existing: Option<String> = tx
+                .query_row(
+                    "SELECT action FROM gateway_access WHERE target=?1",
+                    [target],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(err)?;
+            if expected != &json!(existing) {
+                return Err("access_changed_reload".into());
+            }
+        }
+        if action == "inherit" {
+            tx.execute("DELETE FROM gateway_access WHERE target=?1", [target])
+                .map_err(err)?;
+        } else {
+            tx.execute("INSERT INTO gateway_access(target,address,action) VALUES (?,?,?) ON CONFLICT(target) DO UPDATE SET action=excluded.action",params![target,address,action]).map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+        drop(db);
+        self.gateway.auth.changed();
+        Ok(json!({"address":address,"target":target,"action":action}))
+    }
     pub fn policies(&self) -> Result<Vec<Value>> {
         read_policies(&self.db.lock())
     }
     pub(super) fn binding(&self, path: &str) -> Result<(Connection, String, String)> {
-        let row:(String,String,String)=self.db.lock().query_row("SELECT c.public,t.upstream,t.policy FROM gateway_tools t JOIN gateway_connections c ON c.address=t.address WHERE t.path=?1",[path],
+        let row:(String,String,String)=self.db.lock().query_row("SELECT c.public,t.upstream,t.policy FROM effective_gateway_tools t JOIN gateway_connections c ON c.address=t.address WHERE t.path=?1",[path],
      |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(err)?.ok_or("UnknownTool: no saved operation with that path")?;
         Ok((serde_json::from_str(&row.0).map_err(err)?, row.1, row.2))
     }
@@ -171,16 +226,16 @@ impl LinkEngine {
     pub(super) fn connection_tools(&self, address: &str) -> Result<Vec<Value>> {
         let db = self.db.lock();
         let mut s = db
-            .prepare("SELECT path,kind,policy FROM gateway_tools WHERE address=?1 ORDER BY path")
+            .prepare("SELECT path,kind,policy,override,connection_policy,original FROM effective_gateway_tools WHERE address=?1 ORDER BY path")
             .map_err(err)?;
         s.query_map([address],|r|{
      let p:String=r.get(0)?;
-     Ok(json!({"path":p,"address":p,"name":p.get(address.len()+1..).unwrap_or_default(),"kind":r.get::<_,String>(1)?,"policy":r.get::<_,String>(2)?}))
+     Ok(json!({"path":p,"address":p,"name":p.get(address.len()+1..).unwrap_or_default(),"kind":r.get::<_,String>(1)?,"policy":r.get::<_,String>(2)?, "override":r.get::<_,Option<String>>(3)?, "inherited":r.get::<_,Option<String>>(4)?.unwrap_or(r.get::<_,String>(5)?)}))
    }).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)
     }
     pub(crate) fn saved_tools(&self, app: &str, detail: bool) -> Result<Vec<DiscoveredTool>> {
         let db = self.db.lock();
-        let mut s=db.prepare("SELECT t.path,t.kind,t.description,CASE WHEN ?2 THEN t.input END, t.policy FROM gateway_tools t JOIN gateway_connections c ON c.address=t.address WHERE c.app_id=?1 ORDER BY t.path").map_err(err)?;
+        let mut s=db.prepare("SELECT t.path,t.kind,t.description,CASE WHEN ?2 THEN t.input END, t.policy FROM effective_gateway_tools t JOIN gateway_connections c ON c.address=t.address WHERE c.app_id=?1 ORDER BY t.path").map_err(err)?;
         s.query_map(params![app, detail], |r| {
             let path: String = r.get(0)?;
             let name = path.splitn(3, '.').nth(2).unwrap_or_default().to_owned();
