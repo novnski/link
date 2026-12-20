@@ -19,3 +19,4 @@ pub mod schema;
 mod search_index;
 pub mod ts_strip;
 pub mod tui;
+mod web;

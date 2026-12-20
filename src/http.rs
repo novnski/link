@@ -192,7 +192,15 @@ async fn mcp_post_handler(
         }
     };
     let mut resp = match handle_mcp_payload(&engine, payload).await {
-        Some(r) => (StatusCode::OK, Json(r)).into_response(),
+        Some(mut r) => {
+            if options
+                .get("elicitation_mode")
+                .is_some_and(|s| s == "browser")
+            {
+                engine.browser_prompt(&mut r);
+            }
+            (StatusCode::OK, Json(r)).into_response()
+        }
         None => StatusCode::ACCEPTED.into_response(),
     };
     if let Some(sid) = headers.get("mcp-session-id")

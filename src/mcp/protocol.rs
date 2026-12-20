@@ -209,6 +209,11 @@ async fn dispatch_mcp_tool(engine: &LinkEngine, name: &str, args: Value) -> Valu
                 Some(r) => r.to_string(),
                 None => return tool_error_result("Missing required 'requestId' parameter"),
             };
+            if args.get("response").is_none()
+                && let Some(done) = engine.browser_result(&req_id)
+            {
+                return format_mcp_tool_success(done, engine.config.max_result_bytes);
+            }
             let Some(resp) = args
                 .get("response")
                 .and_then(|v| serde_json::from_value::<ResumeResponse>(v.clone()).ok())

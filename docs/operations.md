@@ -165,3 +165,7 @@ New interactive profiles use native key storage on macOS and Windows. Linux uses
 Use the desktop workspace (⌘J) or `link approvals list` to review requests. Saved tool descriptions and schemas are compared with their previous approved versions. Inspect the differences with `link access <path>`, Enter in the TUI, or Tool changes in the workspace. A changed operation pauses before execution. Blocked operations stay blocked.
 
 The authenticated `/v1/diagnostics` endpoint reports discovery times and recent activity metadata without payloads. It does not probe providers. Set `LINK_ACTIVITY=off` to disable recording and omit prior activity from diagnostics.
+
+## Local browser review
+
+Use `tools.link.accounts.createConnectLink` with the app slug, requirement, scope and method. Give the resulting local link to the account owner. Only the browser submits credentials. For interactive decisions use `/mcp?elicitation_mode=browser`. Open the returned approval URL, review the redacted input and choose an action. A subsequent MCP resume with just the request ID collects the result once. Links expire after ten minutes and are valid only on the loopback gateway.

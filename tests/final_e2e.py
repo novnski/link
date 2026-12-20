@@ -139,6 +139,83 @@ def service():
             proc.wait(6)
 
 
+def links_and_grants():
+    from urllib.parse import urlsplit, urlencode
+    import re
+
+    def visit(link, fields):
+        path = urlsplit(link).path
+        page = api(path, bearer="", raw=True)
+        csrf = re.search(r'name=csrf value="([a-f0-9]+)"', page)[1]
+        api(path, b"csrf=invalid", bearer="", status=403, raw=True)
+        reply = api(
+            path,
+            urlencode({"csrf": csrf, **fields}).encode(),
+            bearer="",
+            extra={"Content-Type": "application/x-www-form-urlencoded", "Origin": base},
+            raw=True,
+        )
+        api(path, bearer="", status=410, raw=True)
+        return page, reply
+
+    deploy(
+        "setup",
+        """
+import {defineApp,defineProvider,router,query,object,string,secrets} from "apps";
+const svc=defineProvider({name:"Sample",hosts:["example.test"],auth:{token:secrets({fields:object({secret:string()})})}});
+export default defineApp({user:{accounts:{sample:svc}}},{tools:router({test:query({input:object({})},async ctx=>ctx.user.accounts.sample.fields.secret.startsWith("__link_secret"))})});
+""",
+    )
+    result = call("link.accounts.createConnectLink", app="setup", requirement="sample")
+    link = result["execution"]["value"]["value"]["connectUrl"]
+    page, reply = visit(link, {"label": "Bound", "f0": "synthetic-secret"})
+    check(
+        "50 setup masked and single-use",
+        "type=password" in page
+        and "example.test" in page
+        and "connected" in reply
+        and call("setup.test")["execution"]["value"]["value"],
+    )
+    pending = tool(
+        "execute",
+        {"code": 'return await tools.demo.write({target:"<unsafe>"})'},
+        "/mcp?elicitation_mode=browser",
+    )
+    page, reply = visit(pending["approvalUrl"], {"action": "accept"})
+    check(
+        "50 escaped approval",
+        "&lt;unsafe&gt;" in page and "<unsafe>" not in page and "&lt;tag&gt;" in page,
+    )
+    done = tool("resume", {"requestId": pending["requestId"]})
+    check("50 completed program collected", done["execution"]["value"] == "<unsafe>")
+    for scope in ["once", "session", "always"]:
+        pause = call("demo.write", target="allow")
+        cli("approvals", "decide", pause["requestId"], "accept", "--scope", scope)
+        grants = cli("approvals", "grants")["grants"]
+        if scope == "once":
+            check("49 once no grant", not grants)
+        else:
+            check(
+                "49 remembered " + scope,
+                grants[0]["scope"] == scope
+                and call("demo.write", target="again")["status"] == "completed",
+            )
+            if scope == "session":
+                check("49 visible expiry", grants[0]["expiresAt"] > 0)
+                time.sleep(1.1)
+                check("49 session expiry", not cli("approvals", "grants")["grants"])
+            cli("approvals", "grants", "clear-all")
+    p = call("demo.write", target="model")
+    tool(
+        "resume",
+        {
+            "requestId": p["requestId"],
+            "response": {"action": "accept", "scope": "always"},
+        },
+    )
+    check("49 MCP cannot remember", not cli("approvals", "grants")["grants"])
+
+
 def profiles():
     global owner, reader
     owner = cli("profiles", "create", "one", "--allow", "demo")["token"]
@@ -482,6 +559,7 @@ with tempfile.TemporaryDirectory(prefix="link-final-") as tmp:
         "LINK_DATA_DIR": str(profile),
         "LINK_PORT": str(port),
         "LINK_KEY_STORAGE": "file",
+        "LINK_APPROVAL_SESSION_SECONDS": "1",
         "LINK_ALLOW_PRIVATE_HOSTS": "127.0.0.1",
     }
     for k in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR"):
@@ -491,6 +569,7 @@ with tempfile.TemporaryDirectory(prefix="link-final-") as tmp:
         deploy("demo", APP)
         deploy("other", APP)
         profiles()
+        links_and_grants()
         clients()
         upstream_checks()
         workspace()

@@ -104,6 +104,9 @@ pub async fn client(config: &Config, url: &str) -> Result<reqwest::Client> {
 }
 
 pub async fn guard(State(engine): State<LinkEngine>, req: Request, next: Next) -> Response {
+    if req.uri().path().starts_with("/approve/") || req.uri().path().starts_with("/connect/") {
+        return crate::web::serve(engine, req).await;
+    }
     let headers = req.headers();
     if headers.contains_key("origin") {
         return StatusCode::FORBIDDEN.into_response();

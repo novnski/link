@@ -2935,6 +2935,7 @@ impl LinkEngine {
                 .unwrap_or_else(|e| crate::gateway::failure(&e)));
         }
         match tool_name {
+            "accounts.createConnectLink" => self.connect_link(&input),
             "apps.list" => {
                 let apps = self.db.list_apps().map_err(|e| e.to_string())?;
                 Ok(json!({ "apps": apps }))
