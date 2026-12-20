@@ -293,9 +293,18 @@ impl Browser {
                 match engine.describe(path.clone()).await {
                     Ok(v) => {
                         let info = &v["items"][0];
+                        let review = if self.current()["changed"] == true {
+                            format!(
+                                "\nBefore: {}\nAfter: {}",
+                                self.current()["previous"],
+                                self.current()["current"]
+                            )
+                        } else {
+                            String::new()
+                        };
                         self.details = Some((
                             format!(
-                                "{path}\n\n{}\n\n{}\n\nAccess · {}",
+                                "{path}\n\n{}\n\n{}\n\nAccess · {}{review}",
                                 clean(&info["signature"]),
                                 clean(&info["description"]),
                                 policy(&self.current()["policy"])

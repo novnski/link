@@ -99,14 +99,30 @@ impl Backend {
             }
         }
     }
-    pub async fn mcp_resume(&self, id: &str, response: ResumeResponse) -> Result<Value, String> {
+    pub async fn decide(
+        &self,
+        id: &str,
+        response: ResumeResponse,
+        scope: &str,
+    ) -> Result<Value, String> {
         match self {
-            Self::Local(e) => e.mcp_resume(id, response).await,
+            Self::Local(e) => e.user_decide(id, response, scope).await,
+            Self::Remote { base, client } => {
+                send(client.post(format!("{base}/v1/approvals/{id}")).json(
+                    &json!({"action":response.action,"content":response.content,"scope":scope}),
+                ))
+                .await
+            }
+        }
+    }
+    pub async fn clear_grants(&self) -> Result<Value, String> {
+        match self {
+            Self::Local(e) => e.grant_list("session"),
             Self::Remote { base, client } => {
                 send(
                     client
-                        .post(format!("{base}/v1/tools/resume"))
-                        .json(&json!({"requestId":id,"response":response})),
+                        .post(format!("{base}/v1/approvals/grants"))
+                        .json(&json!({"clear":"session"})),
                 )
                 .await
             }

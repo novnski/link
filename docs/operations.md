@@ -159,3 +159,9 @@ Use `link profiles create coding --allow github,linear --read-only` to create a 
 Inspect `link clients`, then preview `link connect --client cursor,codex --profile coding --dry-run`. Omit the dry-run flag to back up each file and verify initialization. Use `link disconnect cursor codex` to remove the Link entries. The default transport is stdio. Codex HTTP setup uses `LINK_SERVER_TOKEN` from the client environment.
 
 New interactive profiles use native key storage on macOS and Windows. Linux uses the Secret Service via secret-tool when available. Headless and CI profiles can choose `LINK_KEY_STORAGE=file`. Existing key files continue to work. Stop Link and back up your entire private profile before migrating. Check `link keys status`, then run `link keys migrate-to-keychain` or `link keys export-to-file`. The keychain entry is specific to the canonical profile path. Export before moving it. An explicit `LINK_ENCRYPTION_KEY` takes precedence.
+
+## Review, activity and permissions
+
+Use the desktop workspace (⌘J) or `link approvals list` to review requests. Saved tool descriptions and schemas are compared with their previous approved versions. Inspect the differences with `link access <path>`, Enter in the TUI, or Tool changes in the workspace. A changed operation pauses before execution. Blocked operations stay blocked.
+
+The authenticated `/v1/diagnostics` endpoint reports discovery times and recent activity metadata without payloads. It does not probe providers. Set `LINK_ACTIVITY=off` to disable recording and omit prior activity from diagnostics.

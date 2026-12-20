@@ -272,11 +272,23 @@ impl LinkEngine {
         tool: &str,
         input: Value,
         approved: bool,
+        explicit: bool,
     ) -> Result<ToolExecOutcome> {
         let path = format!("tools.{slug}.{tool}");
         let (connection, upstream, policy) = self.binding(&path)?;
         if policy == "block" {
             return Ok(ToolExecOutcome::Completed(failure("policy_denied")));
+        }
+        let changed=self.db.lock().query_row("SELECT EXISTS(SELECT 1 FROM tool_review WHERE path=? AND approved_schema_hash!=current_hash)",[&path],|r|r.get::<_,bool>(0)).map_err(err)?;
+        if changed && !explicit {
+            return Ok(ToolExecOutcome::ApprovalRequired {
+                message: format!(
+                    "The description or schema changed for {path}. Review the changes before running."
+                ),
+            });
+        }
+        if changed && explicit {
+            self.db.lock().execute("UPDATE tool_review SET approved=current,approved_schema_hash=current_hash WHERE path=?",[&path]).map_err(err)?;
         }
         if policy != "approve" && !approved {
             return Ok(ToolExecOutcome::ApprovalRequired {
@@ -310,6 +322,13 @@ impl LinkEngine {
             .await
     }
     pub async fn refresh_catalog(&self, c: &Connection) -> Result<Value> {
+        let start = std::time::Instant::now();
+        let result = self.discover_catalog(c).await;
+        let now = result.is_ok().then(|| chrono::Utc::now().to_rfc3339());
+        let _=self.db.lock().execute("INSERT INTO discoveries(address,success,elapsed,state) VALUES(?,?,?,?) ON CONFLICT(address) DO UPDATE SET success=coalesce(excluded.success,success),elapsed=excluded.elapsed,state=excluded.state",rusqlite::params![c.address,now,start.elapsed().as_millis() as i64,if result.is_ok(){"ready"}else{"failed"}]);
+        result
+    }
+    async fn discover_catalog(&self, c: &Connection) -> Result<Value> {
         let mut tools = Vec::new();
         let mut params = json!({});
         let mut cursors = std::collections::HashSet::new();

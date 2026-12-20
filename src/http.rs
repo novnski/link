@@ -20,6 +20,22 @@ use tokio::net::TcpListener;
 pub fn build_router(engine: LinkEngine) -> Router {
     Router::new()
         .route("/health", get(health_handler))
+        .route(
+            "/v1/desk",
+            get(|State(e): State<LinkEngine>| async move { to_api_response(e.desk()) }),
+        )
+        .route(
+            "/v1/diagnostics",
+            get(|State(e): State<LinkEngine>| async move { to_api_response(e.diagnostics()) }),
+        )
+        .route(
+            "/v1/approvals/grants",
+            post(
+                |State(e): State<LinkEngine>, Json(v): Json<Value>| async move {
+                    to_api_response(e.grant_list(v["clear"].as_str().unwrap_or("")))
+                },
+            ),
+        )
         .route("/mcp/{profile}", post(profile_mcp))
         .route(
             "/mcp",
@@ -658,9 +674,20 @@ async fn approvals_list_handler(State(engine): State<LinkEngine>) -> impl IntoRe
 async fn approvals_decide_handler(
     State(engine): State<LinkEngine>,
     Path(request_id): Path<String>,
-    Json(resp): Json<ResumeResponse>,
+    Json(resp): Json<Value>,
 ) -> impl IntoResponse {
-    to_api_response(engine.mcp_resume(&request_id, resp).await)
+    let Ok(answer) = serde_json::from_value::<ResumeResponse>(resp.clone()) else {
+        return err_resp(StatusCode::BAD_REQUEST, "Invalid decision");
+    };
+    to_api_response(
+        engine
+            .user_decide(
+                &request_id,
+                answer,
+                resp["scope"].as_str().unwrap_or("once"),
+            )
+            .await,
+    )
 }
 
 #[derive(Deserialize)]

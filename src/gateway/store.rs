@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS gateway_tools(
  kind TEXT NOT NULL, input TEXT NOT NULL, output TEXT,
  UNIQUE(address,upstream));
 CREATE INDEX IF NOT EXISTS gateway_tools_by_address ON gateway_tools(address);
+CREATE TABLE IF NOT EXISTS discoveries(address TEXT PRIMARY KEY REFERENCES gateway_connections(address) ON DELETE CASCADE, success TEXT,elapsed INTEGER,state TEXT);
+CREATE TABLE IF NOT EXISTS tool_review(path TEXT PRIMARY KEY, address TEXT NOT NULL REFERENCES gateway_connections(address) ON DELETE CASCADE, approved TEXT NOT NULL, current TEXT NOT NULL, approved_schema_hash TEXT NOT NULL, current_hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS gateway_aliases(
  address TEXT NOT NULL REFERENCES gateway_connections(address) ON DELETE CASCADE,
  upstream TEXT NOT NULL, path TEXT NOT NULL UNIQUE, PRIMARY KEY(address,upstream));
@@ -160,6 +162,9 @@ pub(crate) fn insert_tool(
     db.execute("INSERT INTO gateway_tools(path,address,upstream,policy,description,kind,input,output) VALUES (?,?,?,?,?,?,?,?)",
    params![path,c.address,t.upstream,action,t.description,t.kind,t.input,t.output]).map_err(err)?;
     let input: Value = serde_json::from_str(t.input).map_err(|_| "invalid_tool_schema")?;
+    let spec=json!({"description":t.description,"inputSchema":input,"outputSchema":t.output.and_then(|s|serde_json::from_str::<Value>(s).ok())}).to_string();
+    let hash = crate::ids::sha256_hex(spec.as_bytes());
+    db.execute("INSERT INTO tool_review(path,address,approved,current,approved_schema_hash,current_hash) VALUES(?1,?2,?3,?3,?4,?4) ON CONFLICT(path) DO UPDATE SET current=excluded.current,current_hash=excluded.current_hash",params![path,c.address,spec,hash]).map_err(err)?;
     crate::search_index::insert(
         db,
         crate::search_index::Document {
@@ -267,6 +272,9 @@ impl LinkEngine {
         } else {
             tx.execute("INSERT INTO gateway_access(target,address,action) VALUES (?,?,?) ON CONFLICT(target) DO UPDATE SET action=excluded.action",params![target,address,action]).map_err(err)?;
         }
+        if action == "approve" {
+            tx.execute("UPDATE tool_review SET approved=current,approved_schema_hash=current_hash WHERE path=?",[target]).map_err(err)?;
+        }
         tx.commit().map_err(err)?;
         drop(db);
         self.gateway.auth.changed();
@@ -292,13 +300,20 @@ impl LinkEngine {
     }
     pub(super) fn connection_tools(&self, address: &str) -> Result<Vec<Value>> {
         let db = self.db.lock();
-        let mut s = db
-            .prepare("SELECT path,kind,policy,override,connection_policy,original FROM effective_gateway_tools WHERE address=?1 ORDER BY path")
-            .map_err(err)?;
+        let mut s=db.prepare("SELECT t.path,t.kind,t.policy,t.override,t.connection_policy,t.original,r.approved,r.current,r.approved_schema_hash,r.current_hash FROM effective_gateway_tools t LEFT JOIN tool_review r ON r.path=t.path WHERE t.address=?1 ORDER BY t.path").map_err(err)?;
         s.query_map([address],|r|{
-     let p:String=r.get(0)?;
-     Ok(json!({"path":p,"address":p,"name":p.get(address.len()+1..).unwrap_or_default(),"kind":r.get::<_,String>(1)?,"policy":r.get::<_,String>(2)?, "override":r.get::<_,Option<String>>(3)?, "inherited":r.get::<_,Option<String>>(4)?.unwrap_or(r.get::<_,String>(5)?)}))
-   }).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)
+            let p:String=r.get(0)?;
+            let policy:String=r.get(2)?;
+            let before=r.get::<_,Option<String>>(8)?;
+            let after=r.get::<_,Option<String>>(9)?;
+            let changed=before!=after&&policy!="block";
+            let mut row=json!({"path":p,"address":p,"name":p.get(address.len()+1..).unwrap_or_default(),"kind":r.get::<_,String>(1)?,"policy":if changed{"ask"}else{&policy},"override":r.get::<_,Option<String>>(3)?,"inherited":r.get::<_,Option<String>>(4)?.unwrap_or(r.get::<_,String>(5)?),"changed":changed});
+            if changed{
+                row["previous"]=serde_json::from_str(&r.get::<_,String>(6)?).unwrap_or_default();
+                row["current"]=serde_json::from_str(&r.get::<_,String>(7)?).unwrap_or_default();
+            }
+            Ok(row)
+        }).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)
     }
     pub(crate) fn saved_tools(&self, app: &str, detail: bool) -> Result<Vec<DiscoveredTool>> {
         let db = self.db.lock();

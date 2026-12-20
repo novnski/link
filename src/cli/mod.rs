@@ -501,10 +501,16 @@ pub enum AccountsAction {
 
 #[derive(Subcommand, Debug)]
 pub enum ApprovalsAction {
+    Grants {
+        #[arg(value_parser=["list","clear","clear-all"],default_value="list")]
+        action: String,
+    },
     /// List pending approvals and input requests
     List,
     /// Answer a pending approval or elicitation
     Decide {
+        #[arg(long,default_value="once",value_parser=["once","session","always"])]
+        scope: String,
         request_id: String,
         /// accept, decline, or cancel
         action: String,
@@ -1195,9 +1201,15 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
             AccountsAction::Delete { account } => engine.delete_account(&account).await,
         },
         Commands::Approvals { action } => match action {
+            ApprovalsAction::Grants { action } => engine.grant_list(match action.as_str() {
+                "clear" => "session",
+                "clear-all" => "all",
+                _ => "",
+            }),
             ApprovalsAction::List => Ok(json!({ "pending": engine.list_pending_approvals() })),
             ApprovalsAction::Decide {
                 request_id,
+                scope,
                 action,
                 content,
             } => {
@@ -1207,12 +1219,13 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
                     .transpose()
                     .map_err(|e| format!("Invalid --content JSON: {e}"))?;
                 engine
-                    .mcp_resume(
+                    .user_decide(
                         &request_id,
                         ResumeResponse {
                             action,
                             content: content_val,
                         },
+                        &scope,
                     )
                     .await
             }
@@ -1348,9 +1361,10 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
                 .await
         }
         Commands::Approvals { action } => match action {
+            ApprovalsAction::Grants{action}=>http.post(format!("{base}/v1/approvals/grants")).json(&json!({"clear":match action.as_str(){"clear"=>"session","clear-all"=>"all",_=>""}})).send().await,
             ApprovalsAction::List => http.get(format!("{base}/v1/approvals")).send().await,
             ApprovalsAction::Decide {
-                request_id,
+                request_id,scope,
                 action,
                 content,
             } => {
@@ -1360,7 +1374,7 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
                     .transpose()
                     .map_err(|e| format!("Invalid --content JSON: {e}"))?;
                 http.post(remote_path(base, &["v1", "approvals", &request_id])?)
-                    .json(&json!({ "action": action, "content": content_val }))
+                    .json(&json!({ "action": action, "content": content_val,"scope":scope }))
                     .send()
                     .await
             }

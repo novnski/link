@@ -1,5 +1,7 @@
 #[path = "decisions.rs"]
 mod decisions;
+#[path = "review.rs"]
+mod review;
 use crate::builtin::builtin_tools;
 use crate::builtin::skills::builtin_skills;
 use crate::config::{ApprovalMode, Config};
@@ -48,6 +50,12 @@ pub struct ResumeResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingSummary {
+    #[serde(default)]
+    pub input: Value,
+    #[serde(default)]
+    pub schema: Value,
+    #[serde(default)]
+    pub target: String,
     pub request_id: String,
     pub status: String, // "approval-required" | "input-required"
     pub app: String,
@@ -1936,6 +1944,9 @@ impl LinkEngine {
         };
         let expires_at = (Utc::now().timestamp() + APPROVAL_TTL_SECS) * 1000;
         let summary = PendingSummary {
+            input: preview(input.clone()),
+            schema: schema.clone().unwrap_or(Value::Null),
+            target: path.to_owned(),
             request_id: req_id.clone(),
             status: status.into(),
             app: app_id.clone(),
@@ -2028,6 +2039,9 @@ impl LinkEngine {
             })) => {
                 let expires_at = (Utc::now().timestamp() + APPROVAL_TTL_SECS) * 1000;
                 let summary = PendingSummary {
+                    input: preview(input.clone()),
+                    schema: requested_schema.clone(),
+                    target: format!("{}.{}", app, tool),
                     request_id: request_id.clone(),
                     status: status.clone(),
                     app: app.clone(),
@@ -2256,6 +2270,9 @@ impl LinkEngine {
                     })) => {
                         let expires_at = (Utc::now().timestamp() + APPROVAL_TTL_SECS) * 1000;
                         let summary = PendingSummary {
+                            input: preview(input.clone()),
+                            schema: requested_schema.clone(),
+                            target: format!("{}.{}", app, tool),
                             request_id: next_id.clone(),
                             status: status.clone(),
                             app: app.clone(),
@@ -2390,11 +2407,19 @@ impl LinkEngine {
         }
 
         let start = Instant::now();
-        let approved = approval_approved || self.config.approval_mode == ApprovalMode::Automatic;
+        let approved = approval_approved
+            || self.config.approval_mode == ApprovalMode::Automatic
+            || self.remembered(&app, tool_name);
         let outcome = match app.kind.as_str() {
             "saved-mcp" => {
-                self.invoke_saved(&app.slug, tool_name, input.clone(), approved)
-                    .await
+                self.invoke_saved(
+                    &app.slug,
+                    tool_name,
+                    input.clone(),
+                    approved,
+                    approval_approved,
+                )
+                .await
             }
             "builtin" => self
                 .invoke_builtin_tool(tool_name, input.clone())
@@ -2557,7 +2582,9 @@ impl LinkEngine {
                 &app,
                 tool_name,
                 input.clone(),
-                approval_approved || self.config.approval_mode == ApprovalMode::Automatic,
+                approval_approved
+                    || self.config.approval_mode == ApprovalMode::Automatic
+                    || self.remembered(&app, tool_name),
                 elicitation_answer,
                 false,
             )

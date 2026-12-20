@@ -34,6 +34,7 @@ actions!(
         Discover,
         CopySelection,
         EditAccess,
+        Workspace,
         Minimize,
         HideApp,
         FullScreen
@@ -714,6 +715,16 @@ impl Render for Panel {
                     cx.notify();
                 }
             }))
+            .on_action(cx.listener(|p, _: &Workspace, _, _| {
+                #[cfg(target_os = "macos")]
+                gateway::workspace(p.selected.and_then(|t| {
+                    if matches!(t, Target::Tool(_, _)) {
+                        t.path(&p.catalog)
+                    } else {
+                        None
+                    }
+                }));
+            }))
             .on_action(cx.listener(|p, _: &EditAccess, w, cx| {
                 if p.popup.is_none()
                     && let Some(t) = p.selected
@@ -761,6 +772,7 @@ fn main() {
             KeyBinding::new("cmd-f", Find, None),
             KeyBinding::new("cmd-k", Find, None),
             KeyBinding::new("cmd-r", Reload, None),
+            KeyBinding::new("cmd-j", Workspace, None),
             KeyBinding::new("cmd-p", EditAccess, None),
             KeyBinding::new("cmd-shift-r", Discover, None),
             KeyBinding::new("cmd-a", SelectAll, None),
@@ -794,6 +806,10 @@ fn main() {
             },
         )
         .detach_and_log_err(cx);
+        #[cfg(target_os = "macos")]
+        if std::env::args().any(|arg| arg == "--workspace") {
+            gateway::workspace(None);
+        }
         if foreground {
             cx.activate(true);
         }
@@ -818,6 +834,7 @@ fn menus(cx: &App) {
         Menu::new("Connections").items([
             Item::action("Reload Connections", Reload),
             Item::action("Refresh Tools", Discover),
+            Item::action("Open Workspace…", Workspace),
             Item::action("Edit Access…", EditAccess),
         ]),
         Menu::new("Window").items([

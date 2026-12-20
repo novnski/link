@@ -217,3 +217,43 @@ pub fn manage(out: Sender<Update>, op: &'static str, args: Value) {
         }
     });
 }
+
+#[cfg(target_os = "macos")]
+pub fn workspace(selected: Option<&str>) {
+    unsafe extern "C" {
+        fn link_workspace(path: *const std::ffi::c_char);
+    }
+    let path = selected.and_then(|s| std::ffi::CString::new(s).ok());
+    unsafe { link_workspace(path.as_ref().map_or(std::ptr::null(), |s| s.as_ptr())) }
+}
+#[cfg(target_os = "macos")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn link_desk_send(
+    path: *const std::ffi::c_char,
+    body: *const std::ffi::c_char,
+) -> *mut std::ffi::c_char {
+    let send = || -> Option<std::ffi::CString> {
+        let route = unsafe { std::ffi::CStr::from_ptr(path) }.to_str().ok()?;
+        if !route.starts_with("/v1/") && route != "/api/gateway/access" {
+            return None;
+        }
+        let data = if body.is_null() {
+            None
+        } else {
+            Some(
+                serde_json::from_slice(unsafe { std::ffi::CStr::from_ptr(body) }.to_bytes())
+                    .ok()?,
+            )
+        };
+        let reply: Value = Client::local()?.send(route, data)?;
+        std::ffi::CString::new(reply.to_string()).ok()
+    };
+    send().map_or(std::ptr::null_mut(), |v| v.into_raw())
+}
+#[cfg(target_os = "macos")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn link_desk_free(s: *mut std::ffi::c_char) {
+    if !s.is_null() {
+        drop(unsafe { std::ffi::CString::from_raw(s) })
+    }
+}

@@ -36,10 +36,16 @@ LINK_DATA_DIR=/path/to/profile desktop/target/Link.app/Contents/MacOS/Link --bac
 
 Click the access value, or press **⌘P**. Choose an option with **1–4** and press **Return** to save. A dot marks an explicit rule. A tool override takes precedence over the connection default. **Inherit** removes the selected override. If another client changes the same rule, the gateway rejects the stale save.
 
-The browser covers saved gateway profiles. Native app imports remain available from the CLI and the terminal's **Apps & Tools** tab. The desktop does not open the database.
+The browser includes saved connections and native apps. The desktop does not open the database.
 
 ## Rendering and measurement
 
 The Rust view constructs a GPUI canvas and a matching tree of accessible hit targets. On macOS the window presents this canvas through reusable Core Animation layers. Only visible rows need text and control layers. A resize updates the content area and input bounds together in logical points. The display scale is applied to the backing layers.
 
 The [memory and resize checks](bench/README.md) cover the package, an isolated GPUI window, a synthetic provider and an opt-in interactive benchmark. The desktop's memory budget is independent of the gateway and any downstream processes.
+
+## Link Workspace
+
+Use **⌘J** or the Edit menu to open the native workspace. A selected tool opens its schema in Playground. Use the tab strip for pending decisions, apps and accounts, the playground, health and activity, and changes to previously discovered tools. Reload reads a new snapshot without repeating any submitted operation. Rollback requires a second click on the same deployment.
+
+For an isolated window journey, build with `cargo build --manifest-path desktop/Cargo.toml --features window-bench --locked --release --target-dir desktop/target`. Point `LINK_TEST_DESKTOP` to that absolute executable when running `tests/final_e2e.py`. The normal package excludes test input handling.

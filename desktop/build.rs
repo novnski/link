@@ -4,7 +4,13 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
-    cc::Build::new()
+    println!("cargo:rerun-if-changed=native/workspace.m");
+    let mut builder = cc::Build::new();
+    if std::env::var_os("CARGO_FEATURE_WINDOW_BENCH").is_some() {
+        builder.define("LINK_JOURNEY", None);
+    }
+    builder
+        .file("native/workspace.m")
         .file("native/host.m")
         .flag_if_supported("-Werror=return-type")
         .flag("-fobjc-arc")

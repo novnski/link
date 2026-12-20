@@ -249,6 +249,225 @@ def clients():
         check("44 invalid file preserved " + name, path.read_text() == "{broken")
 
 
+def upstream_checks():
+    import http.server
+    import threading
+
+    global changed_server
+    state = {"version": 1, "calls": 0}
+
+    class Server(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            msg = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            method = msg["method"]
+            if method == "tools/list":
+                if state["version"] == 0:
+                    result = {"missing": True}
+                else:
+                    props = {"a": {"type": "string"}, "b": {"type": "string"}}
+                    if state["version"] == 2:
+                        props = dict(reversed(list(props.items())))
+                    if state["version"] == 3:
+                        props["added"] = {"type": "string"}
+                    result = {
+                        "tools": [
+                            {
+                                "name": "read",
+                                "description": "Old description"
+                                if state["version"] < 3
+                                else "New description",
+                                "annotations": {"readOnlyHint": True},
+                                "inputSchema": {"type": "object", "properties": props},
+                            }
+                        ]
+                    }
+            elif method == "tools/call":
+                state["calls"] += 1
+                result = {"content": [{"type": "text", "text": "safe"}]}
+            else:
+                result = {"protocolVersion": "2025-11-25"}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(
+                json.dumps(
+                    {"jsonrpc": "2.0", "id": msg.get("id"), "result": result}
+                ).encode()
+            )
+
+    changed_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+    threading.Thread(target=changed_server.serve_forever, daemon=True).start()
+    cfg = {
+        "transport": "http",
+        "endpoint": f"http://127.0.0.1:{changed_server.server_port}/mcp",
+    }
+    check(
+        "53 add fixture",
+        api("/api/gateway/manage", {"action": "add", "slug": "remote", "config": cfg})[
+            "ok"
+        ],
+    )
+
+    def refresh():
+        return api("/api/gateway/refresh", {"address": "remote"})["ok"]
+
+    check("53 discover", refresh())
+    path = "tools.remote.user.default.read"
+    cli("access", path, "approve")
+    state["version"] = 2
+    check("53 canonical key order", refresh() and not cli("access", path)["changed"])
+    state["version"] = 3
+    check(
+        "53 visible diff",
+        refresh()
+        and cli("access", path)["current"]["description"] == "New description",
+    )
+    pause = call("remote.user.default.read")
+    check(
+        "53 changed schema pauses",
+        pause["status"] == "approval-required" and state["calls"] == 0,
+    )
+    api("/v1/approvals/" + pause["requestId"], {"action": "accept"})
+    check("53 reapproval", state["calls"] == 1 and not cli("access", path)["changed"])
+    cli("access", path, "block")
+    state["version"] = 1
+    check("53 blocks retained", refresh() and cli("access", path)["policy"] == "block")
+    cli("access", path, "approve")
+    state["version"] = 3
+    refresh()
+    state["version"] = 0
+    check(
+        "40 partial provider failure preserved",
+        not refresh() and api("/v1/diagnostics")["servers"][0]["lastSuccess"],
+    )
+    check(
+        "40 diagnostics private",
+        all(
+            k not in str(api("/v1/diagnostics"))
+            for k in ["inputJson", "gateway.token", cfg["endpoint"]]
+        ),
+    )
+
+
+def workspace():
+    desktop = os.getenv("LINK_TEST_DESKTOP")
+    if not desktop:
+        return
+    journey = root / "journey"
+    journey.mkdir()
+    source = """
+import {defineApp,defineProvider,secrets,query,object,string,router} from "apps";
+const p=defineProvider({name:"Sample",hosts:["example.test"],auth:{key:secrets({fields:object({token:string()})})}});
+export default defineApp({user:{accounts:{example:p}}},{tools:router({hello:query({input:object({})},async()=>1)})});
+"""
+    old = deploy("deskapp", source)
+    provider = api("/v1/apps/deskapp")["providers"][0]["providerId"]
+    api(
+        "/v1/accounts",
+        {
+            "provider": provider,
+            "label": "Fixture",
+            "method": "key",
+            "fields": {"token": "hidden-secret-marker"},
+        },
+    )
+    api(
+        "/v1/apps/deskapp/deploy",
+        {"files": [{"path": "index.ts", "content": source.replace("()=>1", "()=>2")}]},
+    )
+    pending = call("demo.write", target="desktop-test")
+    with subprocess.Popen(
+        [desktop, "--background", "--workspace"],
+        env={**env, "LINK_DESK_JOURNEY": str(journey)},
+        cwd=root,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    ) as app:
+        try:
+
+            def act(**msg):
+                tag = str(time.time_ns())
+                temp = journey / "next"
+                temp.write_text(json.dumps({"ticket": tag, **msg}))
+                temp.rename(journey / "action.json")
+                for _ in range(200):
+                    if app.poll() is not None:
+                        raise RuntimeError(("workspace exited", app.stderr.read(300)))
+                    try:
+                        data = json.loads((journey / "result.json").read_text())
+                        if data["ticket"] == tag:
+                            return data
+                    except OSError:
+                        pass
+                    time.sleep(0.035)
+                raise RuntimeError("No native workspace readback")
+
+            page = act(tab=0)
+            check(
+                "35 real window preview",
+                "desktop-test" in page["text"] and pending["requestId"] in page["text"],
+            )
+            act(click=0)
+            check(
+                "35 decision seen by second client",
+                not cli("approvals", "list")["pending"],
+            )
+            stale = call("demo.write", target="stale")
+            act(tab=0)
+            cli("approvals", "decide", stale["requestId"], "decline")
+            check("35 stale decision", "Already resolved" in act(click=0)["text"])
+            act(tab=1)
+            selected = act(target="deskapp")
+            check(
+                "36 deployment and requirement",
+                "example" in selected["text"]
+                and "hidden-secret-marker" not in selected["text"],
+            )
+            act(click=0)
+            check("36 account linked", len(api("/v1/apps/deskapp")["links"]) == 1)
+            act(target="deskapp")
+            act(click=1)
+            check("36 account unlinked", not api("/v1/apps/deskapp")["links"])
+            act(target="deskapp")
+            act(version=old["deployment"], click=2)
+            act(click=2)
+            check(
+                "36 rollback",
+                api("/v1/apps/deskapp")["app"]["activeDeployment"] == old["deployment"],
+            )
+            act(tab=2)
+            check(
+                "37 large output bounded",
+                "Output limited"
+                in act(input="return 'x'.repeat(80000)", click=0)["text"],
+            )
+            check("37 code mode", "42" in act(input="return 6*7", click=0)["text"])
+            check(
+                "37 tool schema", "inputSchema" in act(target="tools.demo.ping")["text"]
+            )
+            check("37 invalid JSON", "Invalid" in act(click=0, input="{")["status"])
+            check("37 call", "42" in act(click=0, input="{}")["text"])
+            act(target="tools.demo.write")
+            check(
+                "37 pending in playground",
+                "Paused" in act(click=0, input='{"target":"test"}')["status"],
+            )
+            act(click=1)
+            act(click=1)
+            check("37 playground shared decision", not api("/v1/approvals")["pending"])
+            check(
+                "40 activity and partial failure", "unavailable" in act(tab=3)["text"]
+            )
+            check(
+                "53 desktop before and after", "New description" in act(tab=4)["text"]
+            )
+        finally:
+            app.terminate()
+            app.wait(6)
+
+
 with tempfile.TemporaryDirectory(prefix="link-final-") as tmp:
     root = Path(tmp).resolve()
     profile = root / "profile"
@@ -273,10 +492,16 @@ with tempfile.TemporaryDirectory(prefix="link-final-") as tmp:
         deploy("other", APP)
         profiles()
         clients()
+        upstream_checks()
+        workspace()
+        changed_server.shutdown()
+        changed_server.server_close()
+    env["LINK_ACTIVITY"] = "off"
     with service():
         check(
             "45 persists across restart", tool("search", {}, "/mcp/one", owner)["items"]
         )
+        check("40 reconnected collection off", api("/v1/diagnostics")["activity"] == [])
         rotated = cli("profiles", "rotate-token", "one")["token"]
         api("/mcp/one", {}, owner, status=401, raw=True)
         check("45 rotation", rotated != owner)

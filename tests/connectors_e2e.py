@@ -446,9 +446,10 @@ def import_saved():
         )
         for tool in ("read", "change", "blocked"):
             db.execute(
-                "INSERT INTO tool VALUES('stored','user','default','t','s',?,'fixture','{}',null,?,'mcp')",
+                "INSERT INTO tool VALUES('stored','user','default','t','s',?,null,?,null,?,'mcp')",
                 (
                     tool,
+                    json.dumps({"type": "object"}),
                     json.dumps({"requiresApproval": True, "mcp": {"toolName": tool}}),
                 ),
             )

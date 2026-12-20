@@ -647,19 +647,31 @@ async fn handle_key(key: KeyEvent, engine: &Backend, state: &mut TuiState) -> bo
                         state.selected_approval += 1;
                     }
                 }
-                KeyCode::Char('a') => {
+                KeyCode::Char('c') => {
+                    state.status_msg = match engine.clear_grants().await {
+                        Ok(_) => "Session approvals cleared".into(),
+                        Err(e) => e,
+                    };
+                }
+                KeyCode::Char(mode @ ('a' | 's' | 'w')) => {
+                    let scope = match mode {
+                        's' => "session",
+                        'w' => "always",
+                        _ => "once",
+                    };
                     if let Some(p) = state.approvals.get(state.selected_approval).cloned() {
                         let res = engine
-                            .mcp_resume(
+                            .decide(
                                 &p.request_id,
                                 ResumeResponse {
                                     action: "accept".into(),
                                     content: Some(json!({})),
                                 },
+                                scope,
                             )
                             .await;
                         state.status_msg = match res {
-                            Ok(_) => format!("Approved {}", p.request_id),
+                            Ok(_) => format!("Approved {} · {scope}", p.request_id),
                             Err(e) => format!("Error: {e}"),
                         };
                         state.sync(engine).await;
@@ -668,12 +680,13 @@ async fn handle_key(key: KeyEvent, engine: &Backend, state: &mut TuiState) -> bo
                 KeyCode::Char('x') => {
                     if let Some(p) = state.approvals.get(state.selected_approval).cloned() {
                         let res = engine
-                            .mcp_resume(
+                            .decide(
                                 &p.request_id,
                                 ResumeResponse {
                                     action: "decline".into(),
                                     content: None,
                                 },
+                                "once",
                             )
                             .await;
                         state.status_msg = match res {
@@ -1040,7 +1053,7 @@ fn render_approvals_tab(frame: &mut Frame, area: Rect, state: &TuiState) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Pending Approvals (a approve, x decline) "),
+                .title(" Approvals · a once · s session (1h) · w always · x decline · c clear "),
         )
         .highlight_style(Style::default().bg(Color::DarkGray));
     frame.render_stateful_widget(list, area, &mut ls);
