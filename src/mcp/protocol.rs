@@ -175,13 +175,14 @@ async fn dispatch_mcp_tool(engine: &LinkEngine, name: &str, args: Value) -> Valu
                 Some(r) => r.to_string(),
                 None => return tool_error_result("Missing required 'requestId' parameter"),
             };
-            let resp: ResumeResponse = args
+            let Some(resp) = args
                 .get("response")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                .unwrap_or(ResumeResponse {
-                    action: "accept".to_string(),
-                    content: None,
-                });
+                .and_then(|v| serde_json::from_value::<ResumeResponse>(v.clone()).ok())
+            else {
+                return tool_error_result(
+                    "InvalidToolInput: an explicit resume response is required",
+                );
+            };
             engine.mcp_resume(&req_id, resp).await
         }
         other => Err(format!("Unknown MCP tool '{other}'")),

@@ -158,18 +158,16 @@ pub fn builtin_tools() -> Vec<DiscoveredTool> {
         tool(
             "apps.importMcp",
             "mutation",
-            "Import a remote HTTP or local stdio MCP server as a Link app so its tools appear under tools.<slug>.*.",
+            "Import a remote HTTP MCP server as a Link app so its tools appear under tools.<slug>.*.",
             json!({
                 "type": "object",
                 "properties": {
                     "name": { "type": "string" },
                     "slug": { "type": "string" },
                     "url": { "type": "string", "description": "Remote Streamable HTTP MCP URL" },
-                    "command": { "type": "string", "description": "Local stdio MCP command (alternative to url)" },
-                    "args": { "type": "array", "items": { "type": "string" } },
                     "headers": { "type": "object", "additionalProperties": { "type": "string" } }
                 },
-                "required": ["name"]
+                "required": ["name","url"]
             }),
         ),
         tool(

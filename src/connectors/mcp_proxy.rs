@@ -274,6 +274,7 @@ async fn stdio_mcp_request(
     params: Value,
 ) -> Result<Value, String> {
     let mut cmd = Command::new(command);
+    crate::gateway::sessions::child_env(&mut cmd);
     cmd.args(args)
         .envs(env)
         .kill_on_drop(true)

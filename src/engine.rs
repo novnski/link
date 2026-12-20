@@ -75,6 +75,7 @@ struct PendingRequest {
 
 enum CodeModeStep {
     Paused {
+        input: Value,
         request_id: String,
         status: String,
         app: String,
@@ -84,6 +85,52 @@ enum CodeModeStep {
         answer_tx: oneshot::Sender<ResumeResponse>,
     },
     Completed(Value),
+}
+
+#[derive(Default)]
+struct Finished(std::collections::VecDeque<(String, String)>);
+impl Finished {
+    fn insert(&mut self, id: String, reason: String) {
+        if self.0.len() >= 1000 {
+            self.0.pop_front();
+        }
+        self.0.push_back((id, reason));
+    }
+    fn get(&self, id: &str) -> Option<&String> {
+        self.0.iter().rev().find(|(k, _)| k == id).map(|(_, v)| v)
+    }
+}
+
+fn preview(mut v: Value) -> Value {
+    fn redact(v: &mut Value) {
+        match v {
+            Value::String(s) if s.contains("__link_secret_") => *s = "[REDACTED]".into(),
+            Value::Object(m) => {
+                for (k, value) in m {
+                    if matches!(
+                        k.to_ascii_lowercase().as_str(),
+                        "password"
+                            | "token"
+                            | "authorization"
+                            | "api_key"
+                            | "apikey"
+                            | "access_token"
+                            | "refresh_token"
+                            | "secret"
+                            | "client_secret"
+                    ) {
+                        *value = json!("[REDACTED]");
+                    } else {
+                        redact(value)
+                    }
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(redact),
+            _ => {}
+        }
+    }
+    redact(&mut v);
+    v
 }
 
 #[derive(Clone)]
@@ -101,7 +148,7 @@ pub struct LinkEngine {
     http_client: Arc<OnceLock<reqwest::Client>>,
     catalog_cache: Arc<RwLock<HashMap<String, CachedAppCatalog>>>,
     pending: Arc<Mutex<HashMap<String, PendingRequest>>>,
-    finished_requests: Arc<Mutex<HashMap<String, String>>>, // request_id -> reason ("answered"|"expired"|"ended")
+    finished_requests: Arc<Mutex<Finished>>, // request_id -> reason ("answered"|"expired"|"ended")
 }
 
 impl LinkEngine {
@@ -141,7 +188,7 @@ impl LinkEngine {
             http_client: Arc::new(OnceLock::new()),
             catalog_cache: Arc::new(RwLock::new(HashMap::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
-            finished_requests: Arc::new(Mutex::new(HashMap::new())),
+            finished_requests: Default::default(),
         };
         engine.ensure_builtin_app()?;
         engine.db.shrink_memory();
@@ -171,7 +218,7 @@ impl LinkEngine {
             http_client: Arc::new(OnceLock::new()),
             catalog_cache: Arc::new(RwLock::new(HashMap::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
-            finished_requests: Arc::new(Mutex::new(HashMap::new())),
+            finished_requests: Default::default(),
         };
         engine.ensure_builtin_app()?;
         engine.db.shrink_memory();
@@ -1482,7 +1529,7 @@ impl LinkEngine {
                         "invocation": {
                             "app": app_id,
                             "tool": tool_name,
-                            "input": input,
+                            "input": preview(input),
                             "owner": "local",
                             "accounts": { "app": {}, "user": {} }
                         }
@@ -1594,6 +1641,7 @@ impl LinkEngine {
         match tokio::time::timeout(Duration::from_millis(timeout_ms), step_rx.recv()).await {
             Ok(Some(CodeModeStep::Completed(payload))) => Ok(payload),
             Ok(Some(CodeModeStep::Paused {
+                input,
                 request_id,
                 status,
                 app,
@@ -1622,37 +1670,16 @@ impl LinkEngine {
                         busy: false,
                     },
                 );
-                if status == "approval-required" {
-                    Ok(json!({
-                        "status": "approval-required",
-                        "requestId": request_id,
-                        "expiresAt": expires_at,
-                        "elicitation": {
-                            "mode": "form",
-                            "message": message,
-                            "requestedSchema": { "type": "object", "properties": {} }
-                        },
-                        "invocation": {
-                            "app": app,
-                            "tool": tool,
-                            "input": {},
-                            "owner": "local",
-                            "accounts": { "app": {}, "user": {} }
-                        }
-                    }))
-                } else {
-                    Ok(json!({
-                        "status": "input-required",
-                        "requestId": request_id,
-                        "expiresAt": expires_at,
-                        "elicitation": {
-                            "mode": "form",
-                            "message": message,
-                            "requestedSchema": requested_schema,
-                        },
-                        "tool": { "app": app, "tool": tool }
-                    }))
-                }
+                Ok(format_pause_payload(
+                    &status,
+                    &request_id,
+                    expires_at,
+                    &app,
+                    &tool,
+                    &message,
+                    requested_schema,
+                    input,
+                ))
             }
             Ok(None) => Ok(json!({
                 "status": "completed",
@@ -1682,6 +1709,14 @@ impl LinkEngine {
         request_id: &str,
         response: ResumeResponse,
     ) -> Result<Value, String> {
+        if !matches!(response.action.as_str(), "accept" | "decline" | "cancel")
+            || response.content.as_ref().is_some_and(|v| !v.is_object())
+        {
+            return Err(
+                "InvalidToolInput: expected accept, decline or cancel with optional object content"
+                    .into(),
+            );
+        }
         self.prune_expired_pending();
 
         let extracted = {
@@ -1806,7 +1841,7 @@ impl LinkEngine {
                             &tool_name,
                             &message,
                             requested_schema,
-                            json!({}),
+                            Value::Null,
                         ))
                     }
                     Ok(ToolExecOutcome::ApprovalRequired { message }) => Ok(json!({
@@ -1842,6 +1877,7 @@ impl LinkEngine {
                 {
                     Ok(Some(CodeModeStep::Completed(payload))) => Ok(payload),
                     Ok(Some(CodeModeStep::Paused {
+                        input,
                         request_id: next_id,
                         status,
                         app,
@@ -1878,7 +1914,7 @@ impl LinkEngine {
                             &tool,
                             &message,
                             requested_schema,
-                            json!({}),
+                            input,
                         ))
                     }
                     _ => Ok(json!({
@@ -2499,24 +2535,19 @@ impl LinkEngine {
                     .get("headers")
                     .and_then(|v| serde_json::from_value(v.clone()).ok())
                     .unwrap_or_default();
-                let cfg = if let Some(url) = input.get("url").and_then(|v| v.as_str()) {
-                    McpConnectorConfig::Http {
-                        url: url.to_string(),
-                        headers,
-                        auth_account_requirement: None,
-                    }
-                } else if let Some(cmd) = input.get("command").and_then(|v| v.as_str()) {
-                    let args: Vec<String> = input
-                        .get("args")
-                        .and_then(|v| serde_json::from_value(v.clone()).ok())
-                        .unwrap_or_default();
-                    McpConnectorConfig::Stdio {
-                        command: cmd.to_string(),
-                        args,
-                        env: HashMap::new(),
-                    }
-                } else {
-                    return Err("InvalidToolInput: specify either 'url' or 'command'".to_string());
+                if input.get("command").is_some() || input.get("args").is_some() {
+                    return Err(
+                        "InvalidToolInput: register local stdio providers through the trusted CLI"
+                            .into(),
+                    );
+                }
+                let url = input["url"]
+                    .as_str()
+                    .ok_or("InvalidToolInput: missing url")?;
+                let cfg = McpConnectorConfig::Http {
+                    url: url.to_string(),
+                    headers,
+                    auth_account_requirement: None,
                 };
                 self.import_mcp_app(name, slug, cfg).await
             }
@@ -2701,6 +2732,7 @@ impl CodeModeBridge for EngineCodeModeBridge {
                 let req_id = new_approval_id();
                 let (ans_tx, ans_rx) = oneshot::channel();
                 let _ = self.step_tx.blocking_send(CodeModeStep::Paused {
+                    input: input.clone(),
                     request_id: req_id,
                     status: "approval-required".to_string(),
                     app: app_id,
@@ -2736,6 +2768,7 @@ impl CodeModeBridge for EngineCodeModeBridge {
                 let req_id = new_elicitation_id();
                 let (ans_tx, ans_rx) = oneshot::channel();
                 let _ = self.step_tx.blocking_send(CodeModeStep::Paused {
+                    input: input.clone(),
                     request_id: req_id,
                     status: "input-required".to_string(),
                     app: app_id,
@@ -2794,7 +2827,7 @@ fn format_pause_payload(
             "invocation": {
                 "app": app_id,
                 "tool": tool_name,
-                "input": input,
+                "input": preview(input),
                 "owner": "local",
                 "accounts": { "app": {}, "user": {} }
             }
