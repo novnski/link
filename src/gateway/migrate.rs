@@ -260,6 +260,7 @@ pub fn import(
                 scopes.insert_str(0, "offline_access ");
             }
             let g = Grant {
+                options: Default::default(),
                 issuer: text(16)?,
                 authorize: text(14)?,
                 token: text(15)?,

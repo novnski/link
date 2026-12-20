@@ -70,6 +70,15 @@ impl LinkEngine {
                     .map(String::as_str)
             })
             .ok_or("Missing method")?;
+        if provider.methods[method]["_kind"] == "oauth2"
+            && let Some(c) = self.script_provider(&app.slug, &provider.requirement)?
+        {
+            let data =
+                json!({"target":app.name,"oauth":c.address,"fields":[],"hosts":provider.hosts});
+            return Ok(
+                json!({"connectUrl":self.capability("connect",data)?,"expiresAt":now()+600000}),
+            );
+        }
         let fields = provider.methods[method]["fields"]["properties"]
             .as_object()
             .map(|p| p.keys().cloned().collect::<Vec<_>>())
@@ -232,6 +241,17 @@ pub async fn serve(e: LinkEngine, req: Request) -> Response {
             return page("<h1>Decision recorded</h1>".into());
         }
     } else {
+        if let Some(address) = d["oauth"].as_str() {
+            return if e
+                .auth_action("refresh", &json!({"address":address,"mode":"browser"}))
+                .await
+                .is_ok()
+            {
+                page("<h1>Continue sign-in in your browser</h1>".into())
+            } else {
+                StatusCode::BAD_REQUEST.into_response()
+            };
+        }
         let f = |k: &str| d[k].as_str().unwrap_or_default();
         if !e
             .db

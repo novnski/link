@@ -2,10 +2,9 @@
 use super::*;
 use chrono::{DateTime, SecondsFormat, Utc};
 use oauth2::{
-    AuthType, AuthUrl, AuthorizationCode, ClientId, CsrfToken, EndpointNotSet, EndpointSet,
-    PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, RefreshToken, RequestTokenError, Scope,
-    TokenResponse, TokenUrl,
-    basic::{BasicClient, BasicErrorResponseType, BasicTokenResponse, BasicTokenType},
+    AuthType, AuthUrl, ClientId, CsrfToken, EndpointNotSet, EndpointSet, PkceCodeChallenge,
+    PkceCodeVerifier, RedirectUrl, Scope, TokenResponse, TokenUrl,
+    basic::{BasicClient, BasicTokenResponse, BasicTokenType},
 };
 use std::{collections::HashMap, process::Stdio, sync::Mutex, time::Duration};
 use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
@@ -273,27 +272,7 @@ impl LinkEngine {
         self.finish(c, id, Ok((flow, Some(&p))))
     }
     async fn silent(&self, g: &Grant) -> Result<BasicTokenResponse> {
-        let t = RefreshToken::new(g.refresh.clone().ok_or("sign_in_required")?);
-        let client = client(g)?;
-        let mut req = client.exchange_refresh_token(&t);
-        if let Some(resource) = &g.resource {
-            req = req.add_extra_param("resource", resource);
-        }
-        let result = tokio::time::timeout(
-            Duration::from_secs(20),
-            req.request_async(&self.checked_http(&g.token).await?),
-        )
-        .await
-        .map_err(|_| "refresh_timeout")?;
-        match result {
-            Ok(response) => Ok(response),
-            Err(RequestTokenError::ServerResponse(e))
-                if e.error() == &BasicErrorResponseType::InvalidGrant =>
-            {
-                Err("sign_in_required".into())
-            }
-            Err(_) => Err("refresh_failed".into()),
-        }
+        self.exchange(g, None).await
     }
     fn flow_credentials(&self, c: &Connection) -> Result<PrivateConnection> {
         let mut private = self.secret_for(c)?;
@@ -344,8 +323,11 @@ impl LinkEngine {
                 .authorize_url(CsrfToken::new_random)
                 .set_pkce_challenge(challenge);
             if let Some(scopes) = &g.scope {
-                request = request
-                    .add_scopes(scopes.split_whitespace().map(|s| Scope::new(s.to_string())));
+                let value = scopes
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(g.setting("scopeSeparator").unwrap_or(" "));
+                request = request.add_scope(Scope::new(value));
             }
             if let Some(resource) = &g.resource {
                 request = request.add_extra_param("resource", resource);
@@ -450,7 +432,7 @@ impl LinkEngine {
         drop(guard);
         Ok(self.refresh_status(&self.latest(&c.address)?))
     }
-    pub(super) async fn ensure_token(&self, c: &Connection) -> Result<Connection> {
+    pub(crate) async fn ensure_token(&self, c: &Connection) -> Result<Connection> {
         if c.method.as_deref() != Some("oauth") {
             return Ok(c.clone());
         }
@@ -523,21 +505,9 @@ impl LinkEngine {
         if q.iter().any(|p| p.0 == "iss") && single("iss") != Some(g.issuer.as_str()) {
             return self.finish(&mut c, &id, Err("wrong_issuer".into()));
         }
-        let oauth = client(g)?;
-        let mut req = oauth
-            .exchange_code(AuthorizationCode::new(code.to_string()))
-            .set_pkce_verifier(verifier);
-        if let Some(resource) = &g.resource {
-            req = req.add_extra_param("resource", resource);
-        }
-        match tokio::time::timeout(
-            Duration::from_secs(20),
-            req.request_async(&self.checked_http(&g.token).await?),
-        )
-        .await
-        {
-            Ok(Ok(response)) => self.save_grant(&mut c, &id, p, response, "browser"),
-            _ => self.finish(&mut c, &id, Err("sign_in_failed".into())),
+        match self.exchange(g, Some((code, verifier.secret()))).await {
+            Ok(response) => self.save_grant(&mut c, &id, p, response, "browser"),
+            Err(_) => self.finish(&mut c, &id, Err("sign_in_failed".into())),
         }
     }
 }

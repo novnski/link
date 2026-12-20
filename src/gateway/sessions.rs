@@ -207,6 +207,21 @@ fn channel(
 }
 
 pub(crate) async fn response(mut resp: reqwest::Response, id: &Value) -> Result<Value> {
+    if resp.status().as_u16() == 403
+        && let Some(auth) = resp
+            .headers()
+            .get("www-authenticate")
+            .and_then(|v| v.to_str().ok())
+        && auth.contains("insufficient_scope")
+        && let Some((_, tail)) = auth.split_once("scope=\"")
+        && let Some((scope, _)) = tail.split_once('"')
+        && scope.len() <= 1024
+        && scope
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b" ._-:/".contains(&c))
+    {
+        return Err(format!("insufficient_scope:{scope}"));
+    }
     if resp.status().as_u16() == 401 {
         return Err("oauth_reauth_required".into());
     }

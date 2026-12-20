@@ -3,6 +3,7 @@ pub mod access;
 pub mod auth;
 mod manage;
 pub mod migrate;
+mod providers;
 pub mod routes;
 pub mod sessions;
 pub(crate) mod store;
@@ -45,6 +46,8 @@ pub struct Helper {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Grant {
+    #[serde(flatten)]
+    pub options: BTreeMap<String, Value>,
     pub issuer: String,
     pub authorize: String,
     pub token: String,
@@ -313,6 +316,9 @@ impl LinkEngine {
                 json!({"ok":false,"error":{"code":"mcp_tool_error","message":"The upstream tool reported an error.","details":data}})
             }
             Ok(data) => json!({"ok":true,"data":data}),
+            Err(message) if message.starts_with("insufficient_scope:") => {
+                self.missing_scope(&connection, &message[19..])?
+            }
             Err(message) => failure(&message),
         }))
     }

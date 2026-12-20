@@ -43,6 +43,7 @@ impl LinkEngine {
                     json!({"preview":true,"address":address,"tools":count,"confirm":address,"label":current.label}),
                 );
             }
+            let _ = self.revoke(&current).await;
             let mut db = self.db.lock();
             let tx = db.transaction().map_err(err)?;
             if tx
@@ -93,7 +94,8 @@ impl LinkEngine {
                     .await
                     .map_err(|_| "invalid_endpoint")?;
                 if oauth {
-                    let g: Grant = serde_json::from_value(input["oauth"].clone())
+                    config["oauth"] = self.oauth_setup(input["oauth"].clone()).await?;
+                    let g: Grant = serde_json::from_value(config["oauth"].clone())
                         .map_err(|_| "invalid_public_client")?;
                     auth::validate(&g)?;
                     if g.client.trim().is_empty()

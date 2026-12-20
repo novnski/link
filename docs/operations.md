@@ -181,3 +181,11 @@ For interactive clients, use `link mcp --elicitation-mode native` or `/mcp?elici
 Use `server/discover` to inspect supported versions. HTTP routing headers must agree with the JSON-RPC method and tool name. A `task` object in tools/call params starts a pollable call or execute job. Use `tasks/get`, `tasks/result` and `tasks/cancel` with the returned taskId. Jobs belong to the originating profile and expire after ten minutes. Cancellation cannot undo a write already delivered to a provider.
 
 Upstream MCP Apps resources use namespaced ui:// addresses. Link forwards their HTML to the client and excludes app-only operations from model discovery.
+
+## Provider-specific OAuth options
+
+Keep OAuth configuration in an owner-only connection file. Set `metadataUrl` to issuer metadata, `clientMetadataUrl` to the public CIMD document, and `resource` to the MCP endpoint. A configured `client` takes precedence. Without one, Link uses advertised client metadata support or an advertised registration endpoint. Confidential clients also set `clientSecret` and `tokenEndpointAuthMethod` to `client_secret_basic` or `client_secret_post`. These options live in the encrypted connection definition.
+
+Set `scopeSeparator`, `tokenRequestFormat` (form or json), `tokenResponsePath` (such as nested.access_token) and `revocationEndpoint` only as needed. Removal attempts revocation. On an insufficient-scope challenge, review the additional permission and start browser sign-in again. Link merges the requested scopes and leaves the retry to you.
+
+To bind a script, set `scriptApp` and `requirement` on the saved connection. The script provider's OAuth endpoints and allowed host must match the grant. Start sign-in through the saved connection in Link, `link auth refresh NAME --browser`, or the app's one-time connection page. The script receives an opaque access-token handle and never receives a refresh token.

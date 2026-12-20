@@ -1,6 +1,7 @@
 """Executable E2E. Isolated HOME, loopback authorization server, no real customer login."""
 
 import argparse
+import base64
 import http.client
 import http.server
 import json
@@ -53,7 +54,67 @@ class Provider(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def json_response(self, data):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(data).encode())
+
+    def do_GET(self):
+        self.json_response(
+            {
+                "issuer": issuer,
+                "authorization_endpoint": issuer + "/authorize",
+                "token_endpoint": issuer + "/advanced",
+                "client_id_metadata_document_supported": True,
+            }
+        )
+
     def do_POST(self):
+        if self.path == "/advanced":
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if (
+                body["resource"] != issuer + "/mcp"
+                or body["grant_type"] == "refresh_token"
+                and body.get("refresh_token") != issued["refresh_token"]
+            ):
+                self.send_error(400)
+                return
+            if (
+                self.headers.get("Authorization")
+                == "Basic "
+                + base64.b64encode(b"private-client:fixture-private-key").decode()
+            ):
+                method = "client_secret_basic"
+            elif body.get("client_secret") == "fixture-private-key":
+                method = "client_secret_post"
+            elif body.get("client_id") == "https://client.example.invalid/link.json":
+                method = "none"
+            else:
+                self.send_error(401)
+                return
+            advanced.append(method)
+            issued.update(
+                access_token=secrets.token_urlsafe(),
+                refresh_token=secrets.token_urlsafe(),
+            )
+            self.json_response(
+                {
+                    "nested": {"access_token": issued["access_token"]},
+                    "refresh_token": issued["refresh_token"],
+                    "token_type": "Bearer",
+                    "expires_in": 7200,
+                }
+            )
+            return
+        if self.path == "/revoke":
+            form = parse_qs(
+                self.rfile.read(int(self.headers["Content-Length"])).decode()
+            )
+            if form.get("token") == [issued["refresh_token"]]:
+                advanced.append("revoked")
+            self.json_response({})
+            return
         if self.path == "/mcp":
             message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if self.headers.get("Authorization") != "Bearer " + issued["access_token"]:
@@ -61,6 +122,15 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 return
             method = message["method"]
             if method == "tools/call":
+                if escalation.is_set():
+                    escalation.clear()
+                    self.send_response(403)
+                    self.send_header(
+                        "WWW-Authenticate",
+                        'Bearer error="insufficient_scope", scope="admin"',
+                    )
+                    self.end_headers()
+                    return
                 seen.append(message["params"]["name"])
             result = {
                 "initialize": {"protocolVersion": "2025-11-25", "capabilities": {}},
@@ -236,6 +306,8 @@ port = free()
 token = secrets.token_urlsafe(32)
 rejection = threading.Event()
 expanded = threading.Event()
+escalation = threading.Event()
+advanced = []
 calls = []
 seen = []
 issued = {
@@ -753,6 +825,112 @@ with tempfile.TemporaryDirectory(prefix="executor-private-fixture-") as tmp:
         )
 
         address = "tools.test_mcp.user.default"
+        # Modern public and confidential client paths use only the local provider.
+        modern = {
+            "transport": "http",
+            "endpoint": issuer + "/mcp",
+            "oauth": {
+                "issuer": issuer,
+                "metadataUrl": issuer + "/metadata",
+                "clientMetadataUrl": "https://client.example.invalid/link.json",
+                "scope": "read write",
+                "scopeSeparator": ",",
+                "redirect": redirect,
+                "resource": issuer + "/mcp",
+                "tokenRequestFormat": "json",
+                "tokenResponsePath": "nested.access_token",
+                "revocationEndpoint": issuer + "/revoke",
+            },
+        }
+        for variant in ("none", "client_secret_basic", "client_secret_post"):
+            slug = "modern"
+            config = {
+                **modern,
+                "oauth": {**modern["oauth"], "tokenEndpointAuthMethod": variant},
+            }
+            if variant != "none":
+                config["oauth"].update(
+                    client="private-client", clientSecret="fixture-private-key"
+                )
+            else:
+                config.update(scriptApp="scripted", requirement="example")
+            require(
+                manage({"action": "add", "slug": slug, "config": config})["ok"],
+                "55 register " + variant,
+            )
+            if variant == "none":
+                source = """
+import {defineApp,defineProvider,oauth2,query,object,router} from "apps";
+const p=defineProvider({name:"Modern",hosts:["127.0.0.1"],auth:{oauth:oauth2({authorizationUrl:"ISSUER/authorize",tokenUrl:"ISSUER/advanced"})}});
+export default defineApp({user:{accounts:{example:p}}},{tools:router({
+test:query({input:object({})},async(ctx)=>ctx.user.accounts.example.fields.access_token.startsWith("__link_secret"))
+})});
+""".replace("ISSUER", issuer)
+                endpoint(
+                    "POST",
+                    "/v1/apps",
+                    {
+                        "name": "Scripted",
+                        "files": [{"path": "index.ts", "content": source}],
+                    },
+                )
+                setup = cli(
+                    "call",
+                    "tools.link.accounts.createConnectLink",
+                    "--input",
+                    json.dumps({"app": "scripted", "requirement": "example"}),
+                )
+                require("/connect/" in str(setup), "55 script connection link")
+            cli("auth", "refresh", slug, "--browser", "--json")
+            q = browser()
+            require(
+                q["scope"] == ["read,write"] and q["resource"] == [issuer + "/mcp"],
+                "55 separator and resource " + variant,
+            )
+            if variant == "none":
+                require(
+                    q["client_id"] == [config["oauth"]["clientMetadataUrl"]], "55 CIMD"
+                )
+            require(
+                respond(state=q["state"][0], code="example-code", iss=issuer).endswith(
+                    "connected"
+                ),
+                "55 nested exchange " + variant,
+            )
+            require(advanced[-1] == variant, "55 token authentication " + variant)
+            if variant == "none":
+                require(
+                    cli("call", "tools.scripted.test")["execution"]["value"]["value"]
+                    is True,
+                    "55 script handle",
+                )
+            old_refresh = issued["refresh_token"]
+            cli("auth", "refresh", slug, "--silent", "--json")
+            require(
+                issued["refresh_token"] != old_refresh, "55 refresh rotation " + variant
+            )
+            cli("refresh", slug)
+            escalation.set()
+            result = cli("call", "tools.modern.user.default.ping")
+            require(
+                "insufficient_scope" in str(result) and "admin" in str(result),
+                "55 incremental challenge " + variant,
+            )
+            cli("auth", "refresh", slug, "--browser", "--json")
+            q = browser()
+            require(
+                set(q["scope"][0].split(",")) == {"read", "write", "admin"},
+                "55 cumulative scope " + variant,
+            )
+            require(
+                respond(state=q["state"][0], code="example-code", iss=issuer).endswith(
+                    "connected"
+                ),
+                "55 upgrade " + variant,
+            )
+            cli("connection", "remove", slug, "--confirm", "tools.modern.user.default")
+            require(advanced[-1] == "revoked", "55 revocation " + variant)
+
         if args.terminal_helper:
             stop()
             data = sqlite3.connect(folder / "data.db")

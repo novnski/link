@@ -2675,7 +2675,7 @@ impl LinkEngine {
             .map_err(|e| format!("InvalidToolInput: {e}"))?;
 
         let (secrets, app_accounts_json, user_accounts_json) =
-            self.build_account_context(app, &manifest.providers)?;
+            self.build_account_context(app, &manifest.providers).await?;
 
         let files = self
             .db
@@ -2729,8 +2729,9 @@ impl LinkEngine {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("App '{}' not found", schedule.app_id))?;
         let manifest = self.load_app_manifest(&app).await?;
-        let (secrets, app_accounts_json, user_accounts_json) =
-            self.build_account_context(&app, &manifest.providers)?;
+        let (secrets, app_accounts_json, user_accounts_json) = self
+            .build_account_context(&app, &manifest.providers)
+            .await?;
         let files = self
             .db
             .get_active_source_files(&app)
@@ -2763,7 +2764,7 @@ impl LinkEngine {
         }
     }
 
-    fn build_account_context(
+    async fn build_account_context(
         &self,
         app: &AppRecord,
         providers: &[DiscoveredProvider],
@@ -2782,6 +2783,50 @@ impl LinkEngine {
                 .filter(|l| l.scope == prov.scope && l.requirement == prov.requirement)
                 .collect();
 
+            if matching_links.is_empty()
+                && let Some((method, options)) = prov
+                    .methods
+                    .as_object()
+                    .and_then(|methods| methods.iter().find(|(_, v)| v["_kind"] == "oauth2"))
+                && let Some(c) = self.script_provider(&app.slug, &prov.requirement)?
+            {
+                let live = self.ensure_token(&c).await?;
+                let private = self.secret_for(&live)?;
+                let grant = private
+                    .grant
+                    .ok_or("Sign in to the linked OAuth connection")?;
+                if options["tokenUrl"] != grant.token
+                    || options["authorizationUrl"] != grant.authorize
+                {
+                    return Err("OAuth provider binding changed".into());
+                }
+                let endpoint =
+                    url::Url::parse(grant.resource.as_deref().ok_or("Missing resource")?)
+                        .map_err(|_| "Invalid resource")?;
+                let host = endpoint.host_str().ok_or("Invalid resource host")?;
+                if !crate::crypto::host_matches_any(host, &prov.hosts) {
+                    return Err("NetworkRefused: OAuth host mismatch".into());
+                }
+                let handle = secrets.register(
+                    private
+                        .values
+                        .get("token")
+                        .ok_or("Sign in required")?
+                        .clone(),
+                    prov.name.clone(),
+                    vec![host.into()],
+                );
+                let mut fields = json!({"access_token":handle});
+                secrets.bind(&mut fields, &options["placements"])?;
+                let account = json!({"id":c.address,"label":c.label,"method":method,"provider":prov.provider_id,"fields":fields});
+                let map = if prov.scope == "app" {
+                    &mut app_map
+                } else {
+                    &mut user_map
+                };
+                map.insert(prov.requirement.clone(), account);
+                continue;
+            }
             if matching_links.is_empty() && !prov.many {
                 return Err(format!(
                     "AccountRequired: app '{}' requires a linked {} account for '{}'. Link one via `link accounts add` + `link accounts link`.",

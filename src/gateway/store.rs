@@ -191,7 +191,7 @@ impl LinkEngine {
             .map(|s| serde_json::from_str(&s.map_err(err)?).map_err(err))
             .collect()
     }
-    pub(super) fn secret_for(&self, c: &Connection) -> Result<PrivateConnection> {
+    pub(crate) fn secret_for(&self, c: &Connection) -> Result<PrivateConnection> {
         let data: Vec<u8> = self
             .db
             .lock()
