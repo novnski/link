@@ -4,7 +4,7 @@ The application is Link. The only installed command is `mlink`. The Rust package
 
 ## What users install
 
-These commands apply once the corresponding packages are published. Check [GitHub Releases](https://github.com/novnski/link/releases) for the available versions. Until then, use the [source build](../README.md#install--build).
+Check [GitHub Releases](https://github.com/novnski/link/releases) for available versions or [build from source](../README.md#install--build).
 
 | Channel | Install or run |
 | --- | --- |

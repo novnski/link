@@ -1,8 +1,8 @@
 [package]
 name = "link"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
-description = "Ultra-fast, sub-10MB Rust port of Executor — everything your agent needs, drivable as code"
+description = "A local MCP gateway for tools, APIs and TypeScript apps"
 license = "MIT"
 homepage = "https://github.com/novnski/link#readme"
 repository = "https://github.com/novnski/link"

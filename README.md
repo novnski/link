@@ -1,51 +1,112 @@
-# Link
+<p align="center">
+  <a href="https://github.com/novnski/link"><img src="https://raw.githubusercontent.com/novnski/link/main/assets/link.png" width="108" height="108" alt="Link Router"></a>
+</p>
 
-**One local gateway for apps, tools and agents.**
+<h1 align="center">Link</h1>
 
-Link runs JavaScript and TypeScript apps, MCP providers over HTTP and stdio, OpenAPI 3.x specs and GraphQL APIs. Use the CLI, the terminal UI or the optional [GPUI desktop app](desktop/README.md) to work with the same service. The Rust gateway runs without a desktop process or a separate database server.
+<p align="center"><strong>One MCP gateway for your tools and APIs.</strong></p>
 
-[Build](#install--build) · [Manage connections](#2-manage-connections) · [Migrate a profile](docs/operations.md) · [Contribute](CONTRIBUTING.md)
+<p align="center">
+  <a href="https://github.com/novnski/link/actions/workflows/ci.yml"><img alt="Build and test status" src="https://img.shields.io/github/actions/workflow/status/novnski/link/ci.yml?branch=main&amp;label=CI&amp;logo=githubactions&amp;logoColor=white&amp;labelColor=24272b"></a>
+  <a href="https://github.com/novnski/link/releases/latest"><img alt="Latest GitHub release" src="https://img.shields.io/github/v/release/novnski/link?logo=github&amp;label=release&amp;labelColor=24272b&amp;color=59616a"></a>
+  <a href="https://www.npmjs.com/package/@novnski/link"><img alt="npm version" src="https://img.shields.io/npm/v/%40novnski%2Flink?logo=npm&amp;logoColor=white&amp;label=npm&amp;labelColor=24272b&amp;color=59616a"></a>
+  <a href="https://github.com/novnski/homebrew-tap"><img alt="Homebrew tap" src="https://img.shields.io/badge/Homebrew-tap-59616a?logo=homebrew&amp;logoColor=white&amp;labelColor=24272b"></a>
+  <a href="https://github.com/novnski/link/blob/main/LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/novnski/link?label=license&amp;labelColor=24272b&amp;color=59616a"></a>
+</p>
 
-## Performance & Memory
+<p align="center">
+  <a href="#install--build">Install</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#cli-reference">CLI</a> ·
+  <a href="#performance--memory">Benchmarks</a> ·
+  <a href="https://github.com/novnski/link/blob/main/docs/operations.md">Docs</a>
+</p>
 
-The release build on macOS ARM64 measured about 4.5 MiB for the stripped CLI and gateway binary. The gateway's physical footprint was about 3.5 MiB just after startup and 8 MiB after a mixed workload. RSS includes shared pages and was about 16 MiB after load. These numbers exclude downstream processes.
+Connect your agent to Link once. Add MCP servers, OpenAPI specs, GraphQL APIs, or your own TypeScript tools as you go. Link handles discovery, credentials, and approvals across clients.
 
-The optional [GPUI desktop](desktop/README.md) exits when its last window closes. On macOS ARM64 its measured physical footprint peaked at **13.68 MB** across twelve signed package launches and **15.25 MB** during a longer 3,000-tool interaction run. These are process measurements on one machine. The [desktop memory check](desktop/bench/README.md) enforces a 20,000,000-byte peak budget in the test and reports RSS separately.
+The local gateway, CLI, and terminal UI run from one Rust executable, `mlink`. The [macOS desktop app](desktop/README.md) is optional.
 
-In the [repeatable loopback check](tests/README.md), four clients made 1,000 searches over 300 synthetic tools. Half used code mode. One release run measured 1.20 ms median and 1.98 ms p95, with a 1.63 ms first lookup. Results depend on hardware, profile and provider latency.
+## Install & build
 
-Link keeps a bounded index of public tool metadata and reads full schemas on demand. The gateway uses short-lived QuickJS runtimes, a small SQLite page cache, lazy HTTP initialization and expiring upstream sessions.
+**Homebrew** · macOS and Linux
 
-## Install & Build
+```sh
+brew install novnski/tap/link
+```
 
-Link installs one command, `mlink`. It leaves the system `link` utility alone. Existing profiles keep using `~/.link`, the `LINK_*` variables and the `tools.link` namespace. If you used the old CLI, follow the [upgrade steps](docs/operations.md#upgrade-the-cli) to update saved commands.
+**npm** · Node.js 22+ · macOS, Linux, Windows
 
-Build from source until the first [public release](https://github.com/novnski/link/releases). The [release guide](docs/releases.md) covers npm, npx, Homebrew and standalone installs.
+```sh
+npm install -g @novnski/link
+```
 
-Use current stable Rust and a C toolchain. The desktop builds separately.
+Try it without a global install using `npx @novnski/link --version`.
+
+**Shell installer** · macOS and Linux
+
+```sh
+curl -fsSL https://github.com/novnski/link/releases/latest/download/link-installer.sh | sh
+```
+
+[Download native binaries and checksums](https://github.com/novnski/link/releases/latest) for Apple Silicon and Intel Macs, glibc Linux on ARM64 and x64, and Windows x64.
+
+<details>
+<summary><strong>Build from source</strong></summary>
+
+Use stable Rust and a C toolchain. The desktop builds separately.
 
 ```sh
 git clone https://github.com/novnski/link.git
 cd link
 cargo build --locked --release
 ./target/release/mlink --version
+export PATH="$PWD/target/release:$PATH"
 ```
 
-The examples assume `mlink` is on your PATH. For a fresh checkout, run `export PATH="$PWD/target/release:$PATH"` in the current shell.
+</details>
 
-## Quick Start
+<details>
+<summary><strong>Upgrade an existing installation</strong></summary>
+
+Use `brew upgrade novnski/tap/link` or reinstall with `npm install -g @novnski/link@latest`. Stop the service first on Windows. Restart the gateway after updating.
+
+Moving from the old `link` executable? Your profile stays in `~/.link`. Follow the [upgrade guide](docs/operations.md#upgrade-the-cli) to update saved commands and macOS login jobs.
+
+</details>
+
+## Quick start
+
+Run an isolated JavaScript expression to check your installation. Look for `"value":42` in the result.
+
+```sh
+mlink --standalone execute --code 'return 6 * 7'
+```
 
 ### 1. Connect your MCP client
+
+Start the gateway and check the address it reports.
 
 ```sh
 mlink service start --port 4312
 mlink service status
-mlink mcp
 ```
 
-Use `mlink mcp` as the stdio client command. It proxies to the running service. Use `mlink --standalone mcp` for explicit in-process operation on an isolated profile.
+For clients that use `mcpServers`, add the following entry to your configuration. The client launches `mlink mcp` and connects to your running gateway.
 
-For HTTP, point the client at `http://127.0.0.1:4312/mcp` with a bearer credential from the profile's private `gateway.token` file. Keep the token in the client's protected configuration. See [operations and recovery](docs/operations.md) before importing a profile or configuring a login service.
+```json
+{
+  "mcpServers": {
+    "link": {
+      "command": "mlink",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+For Codex or Cursor, preview the configuration change with `mlink connect --client codex,cursor --dry-run`. Remove `--dry-run` to save and verify it.
+
+For Streamable HTTP, use `http://127.0.0.1:4312/mcp` and store the bearer token from your profile's private `gateway.token` file in the client's protected configuration. See [operations and recovery](docs/operations.md).
 
 ### 2. Manage connections
 
@@ -53,16 +114,15 @@ For HTTP, point the client at `http://127.0.0.1:4312/mcp` with a bearer credenti
 mlink connections
 mlink auth status
 mlink tui
-mlink desktop    # macOS, after installing Link.app
 ```
 
-**Connections** opens by default when saved profiles exist. Press **6** to return to it. Use **/** to filter, **← / →** to switch panes and **Enter** to inspect a tool. Press **p** to set access, **f** to refresh discovery, **a** to renew, **b** for browser sign-in or **x** to cancel a pending login. The other tabs cover apps, code execution, accounts, approvals and activity. Press **?** for help.
+Open **Connections** with `6`. Use `/` to filter, the arrow keys to switch panes, and Enter to inspect a tool. Press `p` to set access or `?` for all shortcuts.
 
-The desktop and terminal show the same effective access rules and last successful renewal. The connection browser currently covers saved gateway profiles. Native app imports appear in **Apps & Tools** and `mlink apps list`.
+On macOS, `mlink desktop` opens the separately installed Link.app. The desktop and terminal share the gateway's access rules and sign-in state. Native app imports appear in **Apps & Tools** and `mlink apps list`.
 
-### 3. Build & deploy a TypeScript app
+### 3. Build a TypeScript tool
 
-Save `hello/index.ts`:
+Save this example as `hello/index.ts`.
 
 ```ts
 import { defineApp, router, query, object, string } from "apps";
@@ -72,7 +132,10 @@ export default defineApp(
   {
     tools: router({
       greet: query(
-        { description: "Greet someone by name", input: object({ name: string().default("world") }) },
+        {
+          description: "Greet someone by name",
+          input: object({ name: string().default("world") }),
+        },
         async (_ctx, { name }) => ({ message: `Hello, ${name}!` }),
       ),
     }),
@@ -80,7 +143,7 @@ export default defineApp(
 );
 ```
 
-Deploy and run it:
+Deploy the app, find the tool, then call it directly or from JavaScript.
 
 ```sh
 mlink apps create --name Hello --files ./hello
@@ -106,57 +169,62 @@ mlink apps import-openapi --name Petstore --spec-url https://petstore3.swagger.i
 mlink apps import-graphql --name Countries --endpoint https://countries.trevorblades.com/graphql
 ```
 
-### 5. Host-locked downstream credentials (AES-256-GCM)
+### 5. Restrict where credentials can be sent
 
-Declare a provider with `hosts: ["api.github.com"]`. App code only receives an opaque handle (`__link_secret_...`). Link substitutes the real decrypted secret in Rust **only** on requests targeting an allowed host, refuses any other host with `NetworkRefused`, and redacts echoed secrets in responses.
+Declare a provider with `hosts: ["api.github.com"]`. The app receives an opaque handle. Link stores credentials using AES-256-GCM and substitutes the secret only when a request targets an allowed host. It refuses other destinations with `NetworkRefused` and redacts echoed secrets in responses.
 
 ```sh
 mlink accounts add --provider prv_... --label "Example" --fields-file /path/to/private-fields.json --host api.github.com
 mlink accounts link --app github --requirement github --account acc_...
 ```
 
-## MCP Tools
+## MCP tools
 
-Link exposes 6 core MCP tools over Streamable HTTP (`/mcp`) and stdio (`mlink mcp`), supporting protocol versions `2026-07-28`, `2025-11-25`, `2025-06-18`, and `2025-03-26`:
+Agents use the same six tools over stdio and Streamable HTTP. Link supports protocol versions `2026-07-28`, `2025-11-25`, `2025-06-18`, and `2025-03-26`.
 
-- `skills` — list/read built-in (`link`, `code-mode`, `app-authoring`) and app-shipped skills
-- `search` — ranked search across tool paths, descriptions, inputs, and account labels with namespace filter & pagination
-- `describe` — full descriptions, TypeScript signatures, and fuzzy suggestions for missing paths
-- `call` — direct calls with schema validation and defaults. Batches run up to four independent calls concurrently and return results in input order. Resume each paused item separately with its own `requestId`.
-- `execute` — sandboxed QuickJS code mode (`tools.<slug>.<tool>`, `tools.search`, `tools.search.describe`, `console.log`, native MCP media/resource block extraction, mid-program pause/resume)
-- `resume` — continue paused `apr_...` / `elc_...` executions with `accept`, `decline`, or `cancel`
+| Tool | Purpose |
+| --- | --- |
+| `skills` | Read built-in guides and instructions shipped by installed apps. |
+| `search` | Find tools by path, description, input, or account label. |
+| `describe` | Load full schemas and TypeScript signatures for selected tools. |
+| `call` | Validate inputs and run a tool or a batch of calls, up to four at a time. |
+| `execute` | Combine tools in sandboxed JavaScript with `tools.search` and `tools.<app>.<tool>`. |
+| `resume` | Continue a paused call after approval or a request for input. |
 
-## CLI Reference
+## CLI reference
 
-```
-mlink [tui]                    Interactive Ratatui TUI (default on TTY)
-mlink serve                    Run foreground MCP + HTTP server (local or remote)
-mlink service start|stop|restart|status
-mlink service install|uninstall  macOS login service
-mlink desktop                    Open the local GPUI app
-mlink connections                Saved connection inventory
-mlink auth status|refresh|cancel  Inspect or renew credentials
-mlink refresh <connection>       Rediscover tools
-mlink access <target> [action]   Inspect or change access
-mlink mcp                      Stdio MCP server (standalone or proxy to daemon)
-mlink search [query]           Search tools
-mlink describe <paths...>      Inspect full tool TypeScript signatures
-mlink call [path]              Call one or more tools directly
-mlink execute --code|--file    Run a JS code-mode program
-mlink resume <request-id>      Resume a paused approval/elicitation
-mlink skills                   List or read skills
-mlink apps list|get|create|source|commit|deploy|rollback|history|copy|delete
-mlink apps import-mcp|import-openapi|import-graphql
-mlink accounts list|add|link|unlink|delete
-mlink approvals list|decide
-mlink activity                 Inspect recent tool call history
-mlink schedules                List app background schedules
-mlink status                   Server status, live RAM/RSS, app & tool counts
-```
+| Task | Commands |
+| --- | --- |
+| Open a UI | `mlink tui` · `mlink desktop` |
+| Manage the gateway | `mlink service start` · `stop` · `restart` · `status` |
+| Configure a macOS login job | `mlink service install` · `mlink service uninstall` |
+| Run in the foreground | `mlink serve` · `mlink --standalone mcp` |
+| Configure clients | `mlink clients` · `mlink connect` · `mlink disconnect` |
+| Inspect connections | `mlink connections` · `mlink auth status` · `mlink refresh <connection>` |
+| Discover tools | `mlink search [query]` · `mlink describe <paths...>` · `mlink skills` |
+| Run tools | `mlink call <path>` · `mlink execute --file <path>` · `mlink resume <id>` |
+| Manage apps and accounts | `mlink apps` · `mlink accounts` · `mlink keys` |
+| Review access | `mlink access <target>` · `mlink approvals list` · `mlink activity` |
+| Inspect the service | `mlink status` · `mlink schedules` |
+
+Use `mlink --help` or append `--help` to any command for all options.
+
+## Performance & memory
+
+| Measurement | Observed result |
+| --- | --- |
+| Stripped CLI and gateway on Apple Silicon | About 4.5 MiB in the benchmark build |
+| Gateway physical footprint | About 3.5 MiB at startup and 8 MiB after a mixed workload |
+| Loopback search latency | 1.20 ms median · 1.98 ms p95 · 1.63 ms first lookup |
+| Optional macOS desktop peak | 13.68 MB across 12 launches · 15.25 MB during a 3,000-tool run |
+
+The [loopback benchmark](tests/README.md) used four clients, 1,000 searches, and 300 synthetic tools. Half the requests used code mode. Physical footprint excludes downstream processes. RSS includes shared pages and reached about 16 MiB after load. The [desktop check](desktop/bench/README.md) reports the desktop process separately. Results vary by machine, profile, and workload.
+
+Link keeps a bounded tool index, loads schemas on demand, and uses short-lived QuickJS runtimes, a small SQLite page cache, and expiring upstream sessions.
 
 ## Configuration
 
-Flags override environment variables:
+Command-line flags take precedence over environment variables.
 
 - `LINK_DATA_DIR` (default: `~/.link`)
 - `LINK_BIND` (alias `LINK_HOST_BIND`, default: `127.0.0.1`)
@@ -166,7 +234,7 @@ Flags override environment variables:
 - `LINK_ALLOW_PRIVATE_HOSTS` (comma-separated exact hosts or IPs for deliberate private HTTP connections, empty by default)
 - `LINK_ACTIVITY=off` (disable local call history, set by the macOS login service)
 - `LINK_APPROVALS` (alias `LINK_APPROVAL_MODE`, `model` | `automatic`, default: `model`)
-- `LINK_ENCRYPTION_KEY` (64 hex chars; auto-generated in `keys.json` if omitted)
+- `LINK_ENCRYPTION_KEY` (64 hex characters for an explicit key, see [key storage](docs/operations.md#client-access-and-profile-keys))
 - `LINK_MCP_MAX_TOOL_CALLS` (default: `100`)
 - `LINK_MCP_TIMEOUT_MS` (default: `300000`)
 - `LINK_JS_MEMORY_MB` (default: `8`)
