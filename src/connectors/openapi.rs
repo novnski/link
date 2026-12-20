@@ -1,0 +1,371 @@
+use crate::connectors::OpenApiConnectorConfig;
+use crate::runtime::DiscoveredTool;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone)]
+pub struct OpenApiOperation {
+    pub tool_name: String,
+    pub method: String,
+    pub path_template: String,
+    pub tool: DiscoveredTool,
+}
+
+/// Parse an OpenAPI 3.x (JSON or YAML) string into canonical JSON + inferred base URL.
+pub fn parse_openapi_spec(raw: &str, base_url_override: Option<&str>) -> Result<(String, String), String> {
+    let spec: Value = if raw.trim_start().starts_with('{') {
+        serde_json::from_str(raw).map_err(|e| format!("Invalid OpenAPI JSON: {e}"))?
+    } else {
+        serde_yaml::from_str(raw).map_err(|e| format!("Invalid OpenAPI YAML: {e}"))?
+    };
+
+    let inferred_base = base_url_override
+        .map(String::from)
+        .or_else(|| {
+            spec.get("servers")
+                .and_then(|s| s.as_array())
+                .and_then(|a| a.first())
+                .and_then(|s| s.get("url"))
+                .and_then(|u| u.as_str())
+                .map(String::from)
+        })
+        .unwrap_or_default();
+
+    if inferred_base.is_empty() {
+        return Err("OpenAPI spec has no servers[0].url; pass --base-url explicitly".to_string());
+    }
+
+    let canonical = serde_json::to_string(&spec).map_err(|e| e.to_string())?;
+    Ok((inferred_base.trim_end_matches('/').to_string(), canonical))
+}
+
+/// Extract all operations from an OpenAPI 3.x spec as Link tools.
+/// Matches Executor's convention: `path`, `query`, `headers`, and `body` sub-objects.
+pub fn extract_openapi_operations(spec_json: &str) -> Result<Vec<OpenApiOperation>, String> {
+    let spec: Value = serde_json::from_str(spec_json).map_err(|e| e.to_string())?;
+    let Some(paths) = spec.get("paths").and_then(|p| p.as_object()) else {
+        return Ok(Vec::new());
+    };
+
+    let mut ops = Vec::new();
+    let methods = ["get", "post", "put", "patch", "delete", "head"];
+
+    for (path_tpl, path_item) in paths {
+        let Some(item_obj) = path_item.as_object() else {
+            continue;
+        };
+        let path_level_params = item_obj
+            .get("parameters")
+            .and_then(|p| p.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        for method in methods {
+            let Some(op_obj) = item_obj.get(method).and_then(|v| v.as_object()) else {
+                continue;
+            };
+
+            let tool_name = op_obj
+                .get("operationId")
+                .and_then(|v| v.as_str())
+                .map(sanitize_op_name)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| fallback_op_name(method, path_tpl));
+
+            let summary = op_obj
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let desc = op_obj
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let description = if !summary.is_empty() && !desc.is_empty() && summary != desc {
+                format!("{summary}\n{desc}")
+            } else if !summary.is_empty() {
+                summary.to_string()
+            } else if !desc.is_empty() {
+                desc.to_string()
+            } else {
+                format!("{} {}", method.to_ascii_uppercase(), path_tpl)
+            };
+
+            let mut all_params = path_level_params.clone();
+            if let Some(op_params) = op_obj.get("parameters").and_then(|p| p.as_array()) {
+                all_params.extend(op_params.iter().cloned());
+            }
+
+            let mut path_props = Map::new();
+            let mut path_req = Vec::new();
+            let mut query_props = Map::new();
+            let mut query_req = Vec::new();
+            let mut header_props = Map::new();
+            let mut header_req = Vec::new();
+
+            for raw_param in &all_params {
+                let param = resolve_ref(&spec, raw_param);
+                let Some(p_name) = param.get("name").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let p_in = param.get("in").and_then(|v| v.as_str()).unwrap_or("query");
+                let required = param.get("required").and_then(|v| v.as_bool()).unwrap_or(false);
+                let mut schema = param
+                    .get("schema")
+                    .map(|s| inline_refs(&spec, s, 0))
+                    .unwrap_or_else(|| json!({ "type": "string" }));
+                if let Some(d) = param.get("description").and_then(|v| v.as_str()) {
+                    if let Some(m) = schema.as_object_mut() {
+                        m.entry("description").or_insert_with(|| Value::String(d.to_string()));
+                    }
+                }
+                match p_in {
+                    "path" => {
+                        path_props.insert(p_name.to_string(), schema);
+                        path_req.push(Value::String(p_name.to_string()));
+                    }
+                    "query" => {
+                        query_props.insert(p_name.to_string(), schema);
+                        if required {
+                            query_req.push(Value::String(p_name.to_string()));
+                        }
+                    }
+                    "header" => {
+                        header_props.insert(p_name.to_string(), schema);
+                        if required {
+                            header_req.push(Value::String(p_name.to_string()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            let mut root_props = Map::new();
+            let mut root_req = Vec::new();
+
+            if !path_props.is_empty() {
+                root_props.insert(
+                    "path".to_string(),
+                    json!({
+                        "type": "object",
+                        "properties": path_props,
+                        "required": path_req,
+                    }),
+                );
+                root_req.push(Value::String("path".to_string()));
+            }
+            if !query_props.is_empty() {
+                let mut q_obj = json!({
+                    "type": "object",
+                    "properties": query_props,
+                });
+                if !query_req.is_empty() {
+                    q_obj["required"] = Value::Array(query_req.clone());
+                    root_req.push(Value::String("query".to_string()));
+                }
+                root_props.insert("query".to_string(), q_obj);
+            }
+            if !header_props.is_empty() {
+                let mut h_obj = json!({
+                    "type": "object",
+                    "properties": header_props,
+                });
+                if !header_req.is_empty() {
+                    h_obj["required"] = Value::Array(header_req.clone());
+                    root_req.push(Value::String("headers".to_string()));
+                }
+                root_props.insert("headers".to_string(), h_obj);
+            }
+
+            if let Some(req_body) = op_obj.get("requestBody") {
+                let rb = resolve_ref(&spec, req_body);
+                if let Some(schema) = rb
+                    .get("content")
+                    .and_then(|c| c.get("application/json"))
+                    .and_then(|j| j.get("schema"))
+                {
+                    root_props.insert("body".to_string(), inline_refs(&spec, schema, 0));
+                    if rb.get("required").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        root_req.push(Value::String("body".to_string()));
+                    }
+                }
+            }
+
+            let mut input_schema = json!({
+                "type": "object",
+                "properties": root_props,
+            });
+            if !root_req.is_empty() {
+                input_schema["required"] = Value::Array(root_req);
+            }
+
+            let is_read = matches!(method, "get" | "head");
+            let tool = DiscoveredTool {
+                name: tool_name.clone(),
+                kind: if is_read { "query" } else { "mutation" }.to_string(),
+                description,
+                input_schema,
+                output_schema: None,
+                has_approval: false,
+                approval_static: None,
+                annotations: json!({
+                    "readOnlyHint": is_read,
+                    "destructiveHint": method == "delete",
+                }),
+            };
+
+            ops.push(OpenApiOperation {
+                tool_name,
+                method: method.to_ascii_uppercase(),
+                path_template: path_tpl.clone(),
+                tool,
+            });
+        }
+    }
+
+    Ok(ops)
+}
+
+/// Execute an OpenAPI operation with path/query/header/body substitution and auth credentials.
+pub async fn call_openapi_tool(
+    http: &reqwest::Client,
+    cfg: &OpenApiConnectorConfig,
+    extra_headers: &HashMap<String, String>,
+    tool_name: &str,
+    input: Value,
+) -> Result<Value, String> {
+    let ops = extract_openapi_operations(&cfg.spec_json)?;
+    let op = ops
+        .into_iter()
+        .find(|o| o.tool_name == tool_name)
+        .ok_or_else(|| format!("UnknownTool: OpenAPI operation '{tool_name}' not found"))?;
+
+    let mut path_str = op.path_template.clone();
+    if let Some(path_obj) = input.get("path").and_then(|v| v.as_object()) {
+        for (k, v) in path_obj {
+            let val = value_to_param_str(v);
+            path_str = path_str.replace(&format!("{{{k}}}"), &val);
+        }
+    }
+
+    let mut full_url = format!("{}{}", cfg.base_url.trim_end_matches('/'), path_str);
+    if let Some(query_obj) = input.get("query").and_then(|v| v.as_object()) {
+        let mut pairs = Vec::new();
+        for (k, v) in query_obj {
+            if !v.is_null() {
+                pairs.push((k.clone(), value_to_param_str(v)));
+            }
+        }
+        if !pairs.is_empty() {
+            if let Ok(mut parsed) = url::Url::parse(&full_url) {
+                {
+                    let mut qp = parsed.query_pairs_mut();
+                    for (k, v) in pairs {
+                        qp.append_pair(&k, &v);
+                    }
+                }
+                full_url = parsed.to_string();
+            }
+        }
+    }
+
+    let method = reqwest::Method::from_bytes(op.method.as_bytes()).unwrap_or(reqwest::Method::GET);
+    let mut req = http.request(method, &full_url);
+
+    for (k, v) in &cfg.default_headers {
+        req = req.header(k, v);
+    }
+    for (k, v) in extra_headers {
+        req = req.header(k, v);
+    }
+    if let Some(h_obj) = input.get("headers").and_then(|v| v.as_object()) {
+        for (k, v) in h_obj {
+            req = req.header(k, value_to_param_str(v));
+        }
+    }
+    if let Some(body) = input.get("body") {
+        req = req.json(body);
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("OpenAPI request failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    let body_val = serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text));
+
+    if status >= 400 {
+        return Err(format!("HTTP {status}: {body_val}"));
+    }
+    Ok(body_val)
+}
+
+fn resolve_ref<'a>(spec: &'a Value, node: &'a Value) -> &'a Value {
+    if let Some(r) = node.get("$ref").and_then(|v| v.as_str()) {
+        if let Some(ptr) = r.strip_prefix('#') {
+            if let Some(found) = spec.pointer(ptr) {
+                return found;
+            }
+        }
+    }
+    node
+}
+
+fn inline_refs(spec: &Value, node: &Value, depth: usize) -> Value {
+    if depth > 5 {
+        return json!({});
+    }
+    let resolved = resolve_ref(spec, node);
+    match resolved {
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (k, v) in map {
+                if k == "$ref" {
+                    continue;
+                }
+                out.insert(k.clone(), inline_refs(spec, v, depth + 1));
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(|v| inline_refs(spec, v, depth + 1)).collect()),
+        other => other.clone(),
+    }
+}
+
+fn sanitize_op_name(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    out.trim_matches('_').to_string()
+}
+
+fn fallback_op_name(method: &str, path: &str) -> String {
+    let parts: Vec<String> = path
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let clean = p.trim_matches(|c| c == '{' || c == '}');
+            sanitize_op_name(clean)
+        })
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.is_empty() {
+        method.to_string()
+    } else {
+        format!("{}_{}", method, parts.join("_"))
+    }
+}
+
+fn value_to_param_str(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        other => other.to_string(),
+    }
+}

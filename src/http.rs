@@ -1,0 +1,615 @@
+use crate::connectors::McpConnectorConfig;
+use crate::db::SourceFile;
+use crate::engine::{LinkEngine, ResumeResponse};
+use crate::mcp::protocol::handle_mcp_payload;
+use crate::scheduler::spawn_scheduler;
+use axum::{
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::IntoResponse,
+    routing::{delete, get, post},
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use tokio::net::TcpListener;
+use tower_http::cors::CorsLayer;
+
+pub fn build_router(engine: LinkEngine) -> Router {
+    Router::new()
+        .route("/health", get(health_handler))
+        .route("/mcp", post(mcp_post_handler).get(mcp_get_handler))
+        // Core REST API (zero-auth, clean MCP/CLI control plane)
+        .route("/v1/status", get(status_handler))
+        .route("/v1/skills", get(skills_handler).post(skills_post_handler))
+        .route("/v1/tools/search", post(tools_search_handler))
+        .route("/v1/tools/describe", post(tools_describe_handler))
+        .route("/v1/tools/call", post(tools_call_handler))
+        .route("/v1/tools/execute", post(tools_execute_handler))
+        .route("/v1/tools/resume", post(tools_resume_handler))
+        .route("/v1/apps", get(apps_list_handler).post(apps_create_handler))
+        .route("/v1/apps/{app}", get(apps_get_handler).delete(apps_delete_handler))
+        .route("/v1/apps/{app}/source", get(apps_source_handler))
+        .route("/v1/apps/{app}/commits", post(apps_commit_handler))
+        .route("/v1/apps/{app}/deploy", post(apps_deploy_handler))
+        .route("/v1/apps/{app}/rollback", post(apps_rollback_handler))
+        .route("/v1/apps/{app}/history", get(apps_history_handler))
+        .route("/v1/apps/{app}/copy", post(apps_copy_handler))
+        .route("/v1/apps/import/mcp", post(apps_import_mcp_handler))
+        .route("/v1/apps/import/openapi", post(apps_import_openapi_handler))
+        .route("/v1/apps/import/graphql", post(apps_import_graphql_handler))
+        .route("/v1/accounts", get(accounts_list_handler).post(accounts_add_handler))
+        .route("/v1/accounts/{account}", delete(accounts_delete_handler))
+        .route("/v1/accounts/link", post(accounts_link_handler))
+        .route("/v1/accounts/unlink", post(accounts_unlink_handler))
+        .route("/v1/approvals", get(approvals_list_handler))
+        .route("/v1/approvals/{request_id}", post(approvals_decide_handler))
+        .route("/v1/activity", get(activity_list_handler))
+        .route("/v1/schedules", get(schedules_list_handler))
+        .layer(CorsLayer::permissive())
+        .with_state(engine)
+}
+
+pub async fn serve(engine: LinkEngine) -> Result<(), String> {
+    let addr: SocketAddr = format!("{}:{}", engine.config.host, engine.config.port)
+        .parse()
+        .map_err(|e| format!("Invalid bind address: {e}"))?;
+
+    let listener = TcpListener::bind(addr)
+        .await
+        .map_err(|e| format!("Failed to bind {addr}: {e}"))?;
+
+    spawn_scheduler(engine.clone());
+
+    let app = build_router(engine);
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .map_err(|e| format!("HTTP server error: {e}"))
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+}
+
+async fn health_handler(State(engine): State<LinkEngine>) -> impl IntoResponse {
+    Json(engine.status_snapshot().await)
+}
+
+async fn status_handler(State(engine): State<LinkEngine>) -> impl IntoResponse {
+    Json(engine.status_snapshot().await)
+}
+
+async fn mcp_get_handler() -> impl IntoResponse {
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        Json(json!({ "error": "Use POST /mcp with JSON-RPC 2.0 payload" })),
+    )
+}
+
+async fn mcp_post_handler(
+    State(engine): State<LinkEngine>,
+    Json(payload): Json<Value>,
+) -> impl IntoResponse {
+    match handle_mcp_payload(&engine, payload).await {
+        Some(resp) => (StatusCode::OK, Json(resp)).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SkillsQuery {
+    app: Option<String>,
+    name: Option<String>,
+    file: Option<String>,
+}
+
+async fn skills_handler(
+    State(engine): State<LinkEngine>,
+    Query(q): Query<SkillsQuery>,
+) -> impl IntoResponse {
+    let mut args = json!({});
+    if let Some(a) = q.app {
+        args["app"] = Value::String(a);
+    }
+    if let Some(n) = q.name {
+        args["name"] = Value::String(n);
+    }
+    if let Some(f) = q.file {
+        args["file"] = Value::String(f);
+    }
+    to_api_response(engine.mcp_skills(args).await)
+}
+
+async fn skills_post_handler(
+    State(engine): State<LinkEngine>,
+    Json(args): Json<Value>,
+) -> impl IntoResponse {
+    to_api_response(engine.mcp_skills(args).await)
+}
+
+async fn tools_search_handler(
+    State(engine): State<LinkEngine>,
+    Json(args): Json<Value>,
+) -> impl IntoResponse {
+    to_api_response(engine.mcp_search(args).await)
+}
+
+#[derive(Deserialize)]
+struct DescribeReq {
+    paths: Vec<String>,
+}
+
+async fn tools_describe_handler(
+    State(engine): State<LinkEngine>,
+    Json(req): Json<DescribeReq>,
+) -> impl IntoResponse {
+    to_api_response(engine.mcp_describe(req.paths).await)
+}
+
+async fn tools_call_handler(
+    State(engine): State<LinkEngine>,
+    Json(args): Json<Value>,
+) -> impl IntoResponse {
+    to_api_response(engine.mcp_call(args).await)
+}
+
+#[derive(Deserialize)]
+struct ExecuteReq {
+    code: String,
+}
+
+async fn tools_execute_handler(
+    State(engine): State<LinkEngine>,
+    Json(req): Json<ExecuteReq>,
+) -> impl IntoResponse {
+    to_api_response(engine.mcp_execute(req.code).await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResumeReq {
+    request_id: String,
+    response: ResumeResponse,
+}
+
+async fn tools_resume_handler(
+    State(engine): State<LinkEngine>,
+    Json(req): Json<ResumeReq>,
+) -> impl IntoResponse {
+    to_api_response(engine.mcp_resume(&req.request_id, req.response).await)
+}
+
+async fn apps_list_handler(State(engine): State<LinkEngine>) -> impl IntoResponse {
+    match engine.db.list_apps() {
+        Ok(apps) => (StatusCode::OK, Json(json!({ "apps": apps }))).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct CreateAppReq {
+    name: String,
+    slug: Option<String>,
+    files: Vec<SourceFile>,
+    #[serde(default = "default_true")]
+    deploy: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn apps_create_handler(
+    State(engine): State<LinkEngine>,
+    Json(req): Json<CreateAppReq>,
+) -> impl IntoResponse {
+    to_api_response(
+        engine
+            .create_app(&req.name, req.slug.as_deref(), req.files, req.deploy)
+            .await,
+    )
+}
+
+async fn apps_get_handler(
+    State(engine): State<LinkEngine>,
+    Path(app_id): Path<String>,
+) -> impl IntoResponse {
+    match engine.db.get_app(&app_id) {
+        Ok(Some(app)) => {
+            let links = engine.db.list_account_links(&app.id).unwrap_or_default();
+            let manifest = engine.load_app_manifest(&app).await.ok();
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "app": app,
+                    "links": links,
+                    "tools": manifest.as_ref().map(|m| &m.tools),
+                    "providers": manifest.as_ref().map(|m| &m.providers),
+                })),
+            )
+                .into_response()
+        }
+        Ok(None) => err_resp(StatusCode::NOT_FOUND, &format!("App '{app_id}' not found")),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+async fn apps_delete_handler(
+    State(engine): State<LinkEngine>,
+    Path(app_id): Path<String>,
+) -> impl IntoResponse {
+    to_api_response(engine.delete_app(&app_id).await)
+}
+
+async fn apps_source_handler(
+    State(engine): State<LinkEngine>,
+    Path(app_id): Path<String>,
+) -> impl IntoResponse {
+    match engine.db.get_app(&app_id) {
+        Ok(Some(app)) => {
+            let files = engine.db.get_active_source_files(&app).unwrap_or_default();
+            (
+                StatusCode::OK,
+                Json(json!({ "app": app.id, "commit": app.head_commit, "files": files })),
+            )
+                .into_response()
+        }
+        Ok(None) => err_resp(StatusCode::NOT_FOUND, &format!("App '{app_id}' not found")),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct CommitReq {
+    files: Vec<SourceFile>,
+    #[serde(default = "default_commit_msg")]
+    message: String,
+    expected: Option<String>,
+}
+
+fn default_commit_msg() -> String {
+    "Update source".to_string()
+}
+
+async fn apps_commit_handler(
+    State(engine): State<LinkEngine>,
+    Path(app_id): Path<String>,
+    Json(req): Json<CommitReq>,
+) -> impl IntoResponse {
+    to_api_response(
+        engine
+            .commit_app(&app_id, req.files, &req.message, req.expected.as_deref())
+            .await,
+    )
+}
+
+#[derive(Deserialize)]
+struct DeployReq {
+    commit: Option<String>,
+    files: Option<Vec<SourceFile>>,
+    message: Option<String>,
+}
+
+async fn apps_deploy_handler(
+    State(engine): State<LinkEngine>,
+    Path(app_id): Path<String>,
+    Json(req): Json<DeployReq>,
+) -> impl IntoResponse {
+    to_api_response(
+        engine
+            .deploy_app(&app_id, req.commit.as_deref(), req.files, req.message.as_deref())
+            .await,
+    )
+}
+
+#[derive(Deserialize)]
+struct RollbackReq {
+    deployment: String,
+}
+
+async fn apps_rollback_handler(
+    State(engine): State<LinkEngine>,
+    Path(app_id): Path<String>,
+    Json(req): Json<RollbackReq>,
+) -> impl IntoResponse {
+    to_api_response(engine.rollback_app(&app_id, &req.deployment).await)
+}
+
+async fn apps_history_handler(
+    State(engine): State<LinkEngine>,
+    Path(app_id): Path<String>,
+) -> impl IntoResponse {
+    match engine.db.get_app(&app_id) {
+        Ok(Some(app)) => {
+            let commits = engine.db.list_commits(&app.id, 30).unwrap_or_default();
+            let deployments = engine.db.list_deployments(&app.id).unwrap_or_default();
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "app": app.id,
+                    "activeDeployment": app.active_deployment,
+                    "commits": commits,
+                    "deployments": deployments,
+                })),
+            )
+                .into_response()
+        }
+        Ok(None) => err_resp(StatusCode::NOT_FOUND, &format!("App '{app_id}' not found")),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct CopyReq {
+    name: String,
+}
+
+async fn apps_copy_handler(
+    State(engine): State<LinkEngine>,
+    Path(app_id): Path<String>,
+    Json(req): Json<CopyReq>,
+) -> impl IntoResponse {
+    to_api_response(engine.copy_app(&app_id, &req.name).await)
+}
+
+#[derive(Deserialize)]
+struct ImportMcpReq {
+    name: String,
+    slug: Option<String>,
+    url: Option<String>,
+    command: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    headers: HashMap<String, String>,
+    #[serde(default)]
+    env: HashMap<String, String>,
+}
+
+async fn apps_import_mcp_handler(
+    State(engine): State<LinkEngine>,
+    Json(req): Json<ImportMcpReq>,
+) -> impl IntoResponse {
+    let cfg = if let Some(url) = req.url {
+        McpConnectorConfig::Http {
+            url,
+            headers: req.headers,
+            auth_account_requirement: None,
+        }
+    } else if let Some(command) = req.command {
+        McpConnectorConfig::Stdio {
+            command,
+            args: req.args,
+            env: req.env,
+        }
+    } else {
+        return err_resp(StatusCode::BAD_REQUEST, "Specify either 'url' or 'command'");
+    };
+    to_api_response(
+        engine
+            .import_mcp_app(&req.name, req.slug.as_deref(), cfg)
+            .await,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportOpenApiReq {
+    name: String,
+    slug: Option<String>,
+    spec: Option<String>,
+    spec_url: Option<String>,
+    base_url: Option<String>,
+    #[serde(default)]
+    headers: HashMap<String, String>,
+}
+
+async fn apps_import_openapi_handler(
+    State(engine): State<LinkEngine>,
+    Json(req): Json<ImportOpenApiReq>,
+) -> impl IntoResponse {
+    let raw = if let Some(s) = req.spec {
+        s
+    } else if let Some(url) = req.spec_url {
+        match engine.http.get(&url).send().await {
+            Ok(r) => match r.text().await {
+                Ok(t) => t,
+                Err(e) => return err_resp(StatusCode::BAD_GATEWAY, &e.to_string()),
+            },
+            Err(e) => return err_resp(StatusCode::BAD_GATEWAY, &e.to_string()),
+        }
+    } else {
+        return err_resp(StatusCode::BAD_REQUEST, "Provide either 'spec' or 'specUrl'");
+    };
+    to_api_response(
+        engine
+            .import_openapi_app(
+                &req.name,
+                req.slug.as_deref(),
+                &raw,
+                req.base_url.as_deref(),
+                req.headers,
+            )
+            .await,
+    )
+}
+
+#[derive(Deserialize)]
+struct ImportGraphQlReq {
+    name: String,
+    slug: Option<String>,
+    endpoint: String,
+    #[serde(default)]
+    headers: HashMap<String, String>,
+}
+
+async fn apps_import_graphql_handler(
+    State(engine): State<LinkEngine>,
+    Json(req): Json<ImportGraphQlReq>,
+) -> impl IntoResponse {
+    to_api_response(
+        engine
+            .import_graphql_app(&req.name, req.slug.as_deref(), &req.endpoint, req.headers)
+            .await,
+    )
+}
+
+#[derive(Deserialize)]
+struct AccountsQuery {
+    provider: Option<String>,
+}
+
+async fn accounts_list_handler(
+    State(engine): State<LinkEngine>,
+    Query(q): Query<AccountsQuery>,
+) -> impl IntoResponse {
+    match engine.list_accounts_redacted(q.provider.as_deref()) {
+        Ok(accounts) => (StatusCode::OK, Json(json!({ "accounts": accounts }))).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+#[derive(Deserialize)]
+struct AddAccountReq {
+    provider: String,
+    #[serde(default = "default_method")]
+    method: String,
+    label: String,
+    fields: Value,
+    hosts: Option<Vec<String>>,
+}
+
+fn default_method() -> String {
+    "apiKey".to_string()
+}
+
+async fn accounts_add_handler(
+    State(engine): State<LinkEngine>,
+    Json(req): Json<AddAccountReq>,
+) -> impl IntoResponse {
+    to_api_response(
+        engine
+            .add_account(&req.provider, &req.method, &req.label, req.fields, req.hosts)
+            .await,
+    )
+}
+
+async fn accounts_delete_handler(
+    State(engine): State<LinkEngine>,
+    Path(acc_id): Path<String>,
+) -> impl IntoResponse {
+    match engine.db.delete_account(&acc_id) {
+        Ok(()) => (StatusCode::OK, Json(json!({ "deleted": acc_id }))).into_response(),
+        Err(e) => err_resp(StatusCode::NOT_FOUND, &e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct LinkAccountReq {
+    app: String,
+    #[serde(default = "default_scope")]
+    scope: String,
+    requirement: String,
+    account: String,
+}
+
+fn default_scope() -> String {
+    "user".to_string()
+}
+
+async fn accounts_link_handler(
+    State(engine): State<LinkEngine>,
+    Json(req): Json<LinkAccountReq>,
+) -> impl IntoResponse {
+    to_api_response(
+        engine
+            .link_account_to_app(&req.app, &req.scope, &req.requirement, &req.account)
+            .await,
+    )
+}
+
+async fn accounts_unlink_handler(
+    State(engine): State<LinkEngine>,
+    Json(req): Json<LinkAccountReq>,
+) -> impl IntoResponse {
+    to_api_response(
+        engine
+            .unlink_account_from_app(&req.app, &req.scope, &req.requirement, &req.account)
+            .await,
+    )
+}
+
+async fn approvals_list_handler(State(engine): State<LinkEngine>) -> impl IntoResponse {
+    Json(json!({ "pending": engine.list_pending_approvals() }))
+}
+
+async fn approvals_decide_handler(
+    State(engine): State<LinkEngine>,
+    Path(request_id): Path<String>,
+    Json(resp): Json<ResumeResponse>,
+) -> impl IntoResponse {
+    to_api_response(engine.mcp_resume(&request_id, resp).await)
+}
+
+#[derive(Deserialize)]
+struct LimitQuery {
+    limit: Option<usize>,
+}
+
+async fn activity_list_handler(
+    State(engine): State<LinkEngine>,
+    Query(q): Query<LimitQuery>,
+) -> impl IntoResponse {
+    let limit = q.limit.unwrap_or(50).min(500);
+    match engine.db.list_tool_calls(limit) {
+        Ok(calls) => (StatusCode::OK, Json(json!({ "calls": calls }))).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+async fn schedules_list_handler(State(engine): State<LinkEngine>) -> impl IntoResponse {
+    match engine.db.list_schedules(None) {
+        Ok(schedules) => (StatusCode::OK, Json(json!({ "schedules": schedules }))).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+fn to_api_response(res: Result<Value, String>) -> axum::response::Response {
+    match res {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => {
+            let status = if e.contains("not found") {
+                StatusCode::NOT_FOUND
+            } else if e.contains("Conflict") {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            err_resp(status, &e)
+        }
+    }
+}
+
+fn err_resp(status: StatusCode, msg: &str) -> axum::response::Response {
+    (status, Json(json!({ "error": { "message": msg } }))).into_response()
+}

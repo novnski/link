@@ -1,0 +1,462 @@
+use crate::builtin::skills::MCP_INSTRUCTIONS;
+use crate::engine::{LinkEngine, ResumeResponse};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
+    "2026-07-28",
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+];
+
+/// Handle a single JSON-RPC 2.0 request or batch for the MCP endpoint.
+/// Returns `None` for pure notifications (no `id`).
+pub async fn handle_mcp_payload(engine: &LinkEngine, payload: Value) -> Option<Value> {
+    match payload {
+        Value::Array(batch) => {
+            let mut responses = Vec::new();
+            for item in batch {
+                if let Some(resp) = handle_single(engine, item).await {
+                    responses.push(resp);
+                }
+            }
+            if responses.is_empty() {
+                None
+            } else {
+                Some(Value::Array(responses))
+            }
+        }
+        single => handle_single(engine, single).await,
+    }
+}
+
+async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
+    let id = req.get("id").cloned();
+    let method = match req.get("method").and_then(|v| v.as_str()) {
+        Some(m) => m,
+        None => {
+            return id.map(|id| rpc_error(id, -32600, "Invalid Request: missing method"));
+        }
+    };
+    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+    // Notifications (no id) require no response
+    if id.is_none() || method.starts_with("notifications/") {
+        return None;
+    }
+    let id = id.unwrap();
+
+    match method {
+        "initialize" => {
+            let requested = params
+                .get("protocolVersion")
+                .and_then(|v| v.as_str())
+                .unwrap_or("2025-11-25");
+            let negotiated = if SUPPORTED_PROTOCOL_VERSIONS.contains(&requested) {
+                requested
+            } else {
+                "2025-11-25"
+            };
+            Some(rpc_ok(
+                id,
+                json!({
+                    "protocolVersion": negotiated,
+                    "capabilities": {
+                        "tools": { "listChanged": true },
+                        "resources": { "subscribe": false, "listChanged": true },
+                        "logging": {},
+                        "completions": {}
+                    },
+                    "serverInfo": {
+                        "name": "Link",
+                        "version": env!("CARGO_PKG_VERSION")
+                    },
+                    "instructions": MCP_INSTRUCTIONS
+                }),
+            ))
+        }
+        "ping" => Some(rpc_ok(id, json!({}))),
+        "logging/setLevel" => Some(rpc_ok(id, json!({}))),
+        "completion/complete" => Some(rpc_ok(
+            id,
+            json!({ "completion": { "values": [], "hasMore": false } }),
+        )),
+        "tools/list" => Some(rpc_ok(id, json!({ "tools": mcp_tool_definitions() }))),
+        "tools/call" => {
+            let tool_name = match params.get("name").and_then(|v| v.as_str()) {
+                Some(n) => n,
+                None => return Some(rpc_error(id, -32602, "Missing tool 'name'")),
+            };
+            let arguments = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let result = dispatch_mcp_tool(engine, tool_name, arguments).await;
+            Some(rpc_ok(id, result))
+        }
+        "resources/list" => {
+            let skills_val = engine.mcp_skills(json!({})).await.unwrap_or_else(|_| json!({}));
+            let mut resources = Vec::new();
+            if let Some(arr) = skills_val.get("skills").and_then(|v| v.as_array()) {
+                for s in arr {
+                    let slug = s["app"]["slug"].as_str().unwrap_or("link");
+                    let name = s["name"].as_str().unwrap_or_default();
+                    let desc = s["description"].as_str().unwrap_or_default();
+                    resources.push(json!({
+                        "uri": format!("skill://{slug}/{name}"),
+                        "name": format!("{slug}/{name}"),
+                        "description": desc,
+                        "mimeType": "text/markdown"
+                    }));
+                }
+            }
+            Some(rpc_ok(id, json!({ "resources": resources })))
+        }
+        "resources/read" => {
+            let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or_default();
+            if let Some(rest) = uri.strip_prefix("skill://") {
+                if let Some((slug, name)) = rest.split_once('/') {
+                    match engine
+                        .mcp_skills(json!({ "app": slug, "name": name }))
+                        .await
+                    {
+                        Ok(val) => {
+                            let content = val["content"].as_str().unwrap_or_default();
+                            return Some(rpc_ok(
+                                id,
+                                json!({
+                                    "contents": [{
+                                        "uri": uri,
+                                        "mimeType": "text/markdown",
+                                        "text": content
+                                    }]
+                                }),
+                            ));
+                        }
+                        Err(e) => return Some(rpc_error(id, -32002, &e)),
+                    }
+                }
+            }
+            Some(rpc_error(id, -32002, &format!("Resource not found: {uri}")))
+        }
+        other => Some(rpc_error(id, -32601, &format!("Method not found: {other}"))),
+    }
+}
+
+async fn dispatch_mcp_tool(engine: &LinkEngine, name: &str, args: Value) -> Value {
+    let res = match name {
+        "skills" => engine.mcp_skills(args).await,
+        "search" => engine.mcp_search(args).await,
+        "describe" => {
+            let paths: Vec<String> = args
+                .get("paths")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            engine.mcp_describe(paths).await
+        }
+        "call" => engine.mcp_call(args).await,
+        "execute" => {
+            let code = match args.get("code").and_then(|v| v.as_str()) {
+                Some(c) => c.to_string(),
+                None => return tool_error_result("Missing required 'code' string parameter"),
+            };
+            engine.mcp_execute(code).await
+        }
+        "resume" => {
+            let req_id = match args.get("requestId").and_then(|v| v.as_str()) {
+                Some(r) => r.to_string(),
+                None => return tool_error_result("Missing required 'requestId' parameter"),
+            };
+            let resp: ResumeResponse = args
+                .get("response")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or(ResumeResponse {
+                    action: "accept".to_string(),
+                    content: None,
+                });
+            engine.mcp_resume(&req_id, resp).await
+        }
+        other => Err(format!("Unknown MCP tool '{other}'")),
+    };
+
+    match res {
+        Ok(val) => format_mcp_tool_success(val),
+        Err(msg) => tool_error_result(&msg),
+    }
+}
+
+/// Format an MCP tool result with native media/resource block extraction (1:1 Executor spec).
+fn format_mcp_tool_success(mut value: Value) -> Value {
+    let mut media_blocks: Vec<Value> = Vec::new();
+    let mut dedup: HashMap<String, usize> = HashMap::new();
+    extract_media_blocks(&mut value, &mut media_blocks, &mut dedup);
+
+    let text_json = serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string());
+    let mut content = Vec::with_capacity(1 + media_blocks.len());
+    content.push(json!({ "type": "text", "text": text_json }));
+    content.extend(media_blocks);
+
+    json!({
+        "content": content,
+        "structuredContent": value,
+        "isError": false
+    })
+}
+
+fn tool_error_result(msg: &str) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": msg }],
+        "isError": true
+    })
+}
+
+/// Recursively extract MCP `image`, `audio`, and `resource` (blob) blocks out of JSON
+/// into top-level content blocks, replacing them in-place with `{ ..., contentIndex }` (1-based).
+fn extract_media_blocks(
+    node: &mut Value,
+    blocks: &mut Vec<Value>,
+    dedup: &mut HashMap<String, usize>,
+) {
+    match node {
+        Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                extract_media_blocks(item, blocks, dedup);
+            }
+        }
+        Value::Object(map) => {
+            if let Some(ty) = map.get("type").and_then(|v| v.as_str()) {
+                if (ty == "image" || ty == "audio")
+                    && map.get("mimeType").and_then(|v| v.as_str()).is_some()
+                    && map.get("data").and_then(|v| v.as_str()).is_some()
+                {
+                    let mime = map["mimeType"].as_str().unwrap().to_string();
+                    let data = map["data"].as_str().unwrap().to_string();
+                    let key = format!("{ty}:{mime}:{data}");
+                    let idx = if let Some(&existing) = dedup.get(&key) {
+                        existing
+                    } else {
+                        let new_idx = blocks.len() + 1;
+                        blocks.push(json!({ "type": ty, "mimeType": mime, "data": data }));
+                        dedup.insert(key, new_idx);
+                        new_idx
+                    };
+                    let mut replacement = Map::new();
+                    replacement.insert("type".into(), Value::String(ty.to_string()));
+                    replacement.insert("mimeType".into(), Value::String(mime));
+                    replacement.insert("contentIndex".into(), Value::from(idx));
+                    *map = replacement;
+                    return;
+                }
+                if ty == "resource" {
+                    if let Some(res_obj) = map.get("resource").and_then(|v| v.as_object()) {
+                        if let (Some(uri), Some(blob)) = (
+                            res_obj.get("uri").and_then(|v| v.as_str()),
+                            res_obj.get("blob").and_then(|v| v.as_str()),
+                        ) {
+                            let mime = res_obj
+                                .get("mimeType")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("application/octet-stream");
+                            let key = format!("res:{uri}:{mime}:{blob}");
+                            let idx = if let Some(&existing) = dedup.get(&key) {
+                                existing
+                            } else {
+                                let new_idx = blocks.len() + 1;
+                                blocks.push(json!({
+                                    "type": "resource",
+                                    "resource": { "uri": uri, "mimeType": mime, "blob": blob }
+                                }));
+                                dedup.insert(key, new_idx);
+                                new_idx
+                            };
+                            let mut replacement = Map::new();
+                            replacement.insert("type".into(), Value::String("resource".into()));
+                            replacement.insert(
+                                "resource".into(),
+                                json!({ "uri": uri, "mimeType": mime }),
+                            );
+                            replacement.insert("contentIndex".into(), Value::from(idx));
+                            *map = replacement;
+                            return;
+                        }
+                    }
+                }
+            }
+            for (_, v) in map.iter_mut() {
+                extract_media_blocks(v, blocks, dedup);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn mcp_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "skills",
+            "description": "Read instructions that apps ship. Pass {} to list every visible skill, { app } to list one app's skills, { app, name } to read SKILL.md, and optional file to read a reference file.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "app": { "type": "string", "description": "App slug (e.g. 'link' or 'executor'). Omit to list every skill." },
+                    "name": { "type": "string", "description": "Skill name to read (requires app)." },
+                    "file": { "type": "string", "description": "Reference file inside the skill (requires app and name)." },
+                    "version": { "type": "string" },
+                    "revision": { "type": "string" }
+                }
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            }
+        }),
+        json!({
+            "name": "search",
+            "description": "Find Link app tools by words in their paths, descriptions and labels. Returns exact paths, one-line descriptions and input types, with each app and its linked accounts listed once. Omit query to list a namespace.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Words matched against tool paths, descriptions, input names, and app/account labels." },
+                    "namespace": { "type": "string", "description": "App slug, such as 'github', or a sub-namespace such as 'link.apps'." },
+                    "limit": { "type": "integer", "minimum": 1, "description": "Most items to return (default 10)." },
+                    "offset": { "type": "integer", "minimum": 0, "description": "Matches to skip from a previous page's next.offset." }
+                }
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": true
+            }
+        }),
+        json!({
+            "name": "describe",
+            "description": "Read the whole description and TypeScript signature, with input and output types, of tools at exact paths from search. Unknown paths are listed in missing with closest matches.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "minItems": 1,
+                        "maxItems": 20,
+                        "description": "Exact tool paths from search (at most 20)."
+                    }
+                },
+                "required": ["paths"]
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": true
+            }
+        }),
+        json!({
+            "name": "call",
+            "description": "Call Link app tools directly by exact path from search. Pass one { path, input } as calls, or an array of independent calls to run them. If approval-required or input-required is returned, show it to the user and call resume.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "calls": {
+                        "oneOf": [
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "path": { "type": "string", "description": "Exact path from search, e.g. tools.link.apps.list" },
+                                    "input": { "description": "Tool input matching its schema." }
+                                },
+                                "required": ["path"]
+                            },
+                            {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "path": { "type": "string" },
+                                        "input": {}
+                                    },
+                                    "required": ["path"]
+                                }
+                            }
+                        ]
+                    }
+                },
+                "required": ["calls"]
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": true
+            }
+        }),
+        json!({
+            "name": "execute",
+            "description": "Run a JavaScript program over Link apps where app tools are async functions under tools.<slug>.<tool>(input), plus tools.search and tools.search.describe. Return only the data you need. If approval-required or input-required is returned, call resume with the requestId.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "code": { "type": "string", "description": "JavaScript program body (supports top-level await and return)." }
+                },
+                "required": ["code"]
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": true
+            }
+        }),
+        json!({
+            "name": "resume",
+            "description": "Continue a paused call or execute program using its pending requestId (apr_... or elc_...) and the user's response: { action: 'accept', content?: {...} }, { action: 'decline' }, or { action: 'cancel' }.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "requestId": { "type": "string", "description": "Pending request ID (apr_... or elc_...)." },
+                    "response": {
+                        "type": "object",
+                        "properties": {
+                            "action": { "type": "string", "enum": ["accept", "decline", "cancel"] },
+                            "content": { "type": "object", "description": "Form fields for accept." }
+                        },
+                        "required": ["action"]
+                    }
+                },
+                "required": ["requestId", "response"]
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": true
+            }
+        }),
+    ]
+}
+
+fn rpc_ok(id: Value, result: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result
+    })
+}
+
+fn rpc_error(id: Value, code: i64, message: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": code, "message": message }
+    })
+}

@@ -1,0 +1,1115 @@
+use crate::crypto::SecretHandleRegistry;
+use crate::db::{execute_app_sql, Database, SourceFile};
+use crate::ids::provider_id_from_normalized;
+use crate::ts_strip::bundle_app_source;
+use rquickjs::{Context, Function, Runtime, Value as JsValue};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+const APPS_SDK_JS: &str = include_str!("apps_sdk.js");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredTool {
+    pub name: String,
+    pub kind: String, // "query" | "mutation"
+    pub description: String,
+    pub input_schema: Value,
+    pub output_schema: Option<Value>,
+    pub has_approval: bool,
+    pub approval_static: Option<Value>,
+    pub annotations: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredRouter {
+    pub path: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub instructions: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredProvider {
+    pub requirement: String,
+    pub scope: String, // "app" | "user"
+    pub many: bool,
+    pub provider_id: String,
+    pub name: String,
+    pub hosts: Vec<String>,
+    pub methods: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredSkill {
+    pub name: String,
+    pub description: String,
+    pub content: String,
+    pub files: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredSchedule {
+    pub name: String,
+    pub scope: String,
+    pub kind: String, // "cron" | "interval"
+    pub spec: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppManifest {
+    pub tools: Vec<DiscoveredTool>,
+    pub routers: Vec<DiscoveredRouter>,
+    pub providers: Vec<DiscoveredProvider>,
+    pub skills: Vec<DiscoveredSkill>,
+    pub schedules: Vec<DiscoveredSchedule>,
+}
+
+/// Evaluate a TypeScript/JavaScript app's source files in an ephemeral QuickJS runtime
+/// to extract its full manifest (tools, routers, provider requirements, skills, schedules).
+/// The QuickJS runtime is dropped immediately when this function returns -> 0 bytes idle RSS.
+pub fn evaluate_app_source(
+    files: &[SourceFile],
+    memory_limit_bytes: usize,
+) -> Result<AppManifest, String> {
+    let bundled = bundle_app_source(files)?;
+    let rt = Runtime::new().map_err(|e| format!("QuickJS runtime init failed: {e}"))?;
+    rt.set_memory_limit(memory_limit_bytes);
+    rt.set_max_stack_size(512 * 1024);
+
+    let ctx = Context::full(&rt).map_err(|e| format!("QuickJS context init failed: {e}"))?;
+    let manifest_json: String = ctx.with(|ctx| -> Result<String, String> {
+        eval_script::<()>(&ctx, APPS_SDK_JS, "apps_sdk.js")?;
+
+        // Evaluate bundled app into global `__app_def`
+        let assign_src = format!("globalThis.__app_def = {bundled};");
+        eval_script::<()>(&ctx, &assign_src, "index.ts")?;
+
+        let introspect_js = r#"
+(function() {
+  const app = globalThis.__app_def;
+  if (!app || app._kind !== "app") {
+    throw new Error("Default export must be created with defineApp(requirements, definition)");
+  }
+
+  // Collect providers from requirements
+  const providers = [];
+  function collectScope(scopeName, scopeObj) {
+    if (!scopeObj || !scopeObj.accounts) return;
+    for (const [reqName, entry] of Object.entries(scopeObj.accounts)) {
+      const many = entry && entry._kind === "provider_many";
+      const prov = many ? entry.provider : entry;
+      if (!prov || prov._kind !== "provider") continue;
+      // Normalized definition excluding hosts & setup help (guide / clientGuide)
+      const normMethods = {};
+      for (const [mKey, mVal] of Object.entries(prov.auth || {})) {
+        normMethods[mKey] = {
+          kind: mVal._kind,
+          label: mVal.label,
+          scopes: mVal.scopes || undefined,
+          fields: mVal.fields || undefined,
+        };
+      }
+      providers.push({
+        requirement: reqName,
+        scope: scopeName,
+        many,
+        name: prov.name || reqName,
+        hosts: Array.isArray(prov.hosts) ? prov.hosts : [],
+        methods: prov.auth || {},
+        normalizedForId: JSON.stringify({ name: prov.name || reqName, auth: normMethods }),
+      });
+    }
+  }
+  collectScope("app", app.requirements && app.requirements.app);
+  collectScope("user", app.requirements && app.requirements.user);
+
+  let def = app.definition;
+  if (typeof def === "function") {
+    // Sync factory invocation during static introspection (pass empty stub context)
+    const stubCtx = { app: { accounts: {} }, user: { accounts: {} } };
+    const maybe = def(stubCtx);
+    if (maybe && typeof maybe.then !== "function") {
+      def = maybe;
+    } else {
+      def = {};
+    }
+  }
+  def = def || {};
+
+  // Flatten tools & routers synchronously for introspection
+  const tools = [];
+  const routers = [];
+  function walk(node, prefix) {
+    if (!node) return;
+    if (node._kind === "operation") {
+      tools.push({
+        name: prefix,
+        kind: node.opKind || "query",
+        description: node.description || "",
+        inputSchema: node.input || { type: "object", properties: {} },
+        outputSchema: node.output || null,
+        hasApproval: Boolean(node.approval),
+        approvalStatic: (typeof node.approval === "object" || typeof node.approval === "boolean" || typeof node.approval === "string") ? node.approval : null,
+        annotations: node.annotations || {},
+      });
+      return;
+    }
+    if (node._kind === "router") {
+      if (node.title || node.description || node.instructions) {
+        routers.push({
+          path: prefix,
+          title: node.title || null,
+          description: node.description || null,
+          instructions: node.instructions || null,
+        });
+      }
+      for (const [k, v] of Object.entries(node.children || {})) {
+        walk(v, prefix ? `${prefix}.${k}` : k);
+      }
+      return;
+    }
+    if (typeof node === "object" && !Array.isArray(node) && !node._kind) {
+      for (const [k, v] of Object.entries(node)) {
+        walk(v, prefix ? `${prefix}.${k}` : k);
+      }
+    }
+  }
+  walk(def.tools, "");
+
+  // Collect skills
+  const skills = [];
+  if (Array.isArray(def.skills)) {
+    for (const s of def.skills) {
+      if (!s || !s.name) continue;
+      const filesMap = {};
+      if (s.files && typeof s.files === "object") {
+        for (const [fk, fv] of Object.entries(s.files)) {
+          filesMap[fk] = String(fv);
+        }
+      }
+      skills.push({
+        name: String(s.name),
+        description: String(s.description || ""),
+        content: String(s.content || ""),
+        files: filesMap,
+      });
+    }
+  }
+
+  // Collect schedules
+  const schedules = [];
+  if (def.schedules && typeof def.schedules === "object") {
+    for (const [sName, sDef] of Object.entries(def.schedules)) {
+      if (sDef && sDef._kind === "schedule") {
+        schedules.push({
+          name: sName,
+          scope: sDef.scope || "app",
+          kind: sDef.scheduleKind || "interval",
+          spec: String(sDef.spec || "3600"),
+        });
+      }
+    }
+  }
+
+  return JSON.stringify({ tools, routers, providers, skills, schedules });
+})()
+"#;
+        let val: String = eval_script(&ctx, introspect_js, "introspect.js")?;
+        Ok(val)
+    })?;
+
+    // Explicitly run GC and drop before returning
+    rt.run_gc();
+    drop(ctx);
+    drop(rt);
+
+    let raw: Value = serde_json::from_str(&manifest_json)
+        .map_err(|e| format!("Failed to parse app manifest: {e}"))?;
+
+    let tools: Vec<DiscoveredTool> =
+        serde_json::from_value(raw["tools"].clone()).unwrap_or_default();
+    let routers: Vec<DiscoveredRouter> =
+        serde_json::from_value(raw["routers"].clone()).unwrap_or_default();
+    let skills: Vec<DiscoveredSkill> =
+        serde_json::from_value(raw["skills"].clone()).unwrap_or_default();
+    let schedules: Vec<DiscoveredSchedule> =
+        serde_json::from_value(raw["schedules"].clone()).unwrap_or_default();
+
+    let mut providers = Vec::new();
+    if let Some(arr) = raw["providers"].as_array() {
+        for p in arr {
+            let norm = p["normalizedForId"].as_str().unwrap_or("{}");
+            let provider_id = provider_id_from_normalized(norm);
+            providers.push(DiscoveredProvider {
+                requirement: p["requirement"].as_str().unwrap_or_default().to_string(),
+                scope: p["scope"].as_str().unwrap_or("user").to_string(),
+                many: p["many"].as_bool().unwrap_or(false),
+                provider_id,
+                name: p["name"].as_str().unwrap_or_default().to_string(),
+                hosts: p["hosts"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                methods: p["methods"].clone(),
+            });
+        }
+    }
+
+    Ok(AppManifest {
+        tools,
+        routers,
+        providers,
+        skills,
+        schedules,
+    })
+}
+
+/// Runtime context supplied to an app tool execution.
+pub struct AppToolContext {
+    pub app_id: String,
+    pub db: Database,
+    pub app_db_dir: PathBuf,
+    pub http: reqwest::Client,
+    pub tokio_handle: tokio::runtime::Handle,
+    pub secrets: SecretHandleRegistry,
+    pub app_accounts_json: Value,
+    pub user_accounts_json: Value,
+    pub approval_approved: bool,
+    pub elicitation_answer: Option<Value>,
+}
+
+#[derive(Debug, Clone)]
+pub enum ToolExecOutcome {
+    Completed(Value),
+    ApprovalRequired {
+        message: String,
+    },
+    InputRequired {
+        message: String,
+        requested_schema: Value,
+    },
+}
+
+/// Execute a single tool (or schedule handler) inside an ephemeral QuickJS runtime.
+pub fn execute_app_tool(
+    files: &[SourceFile],
+    tool_name: &str,
+    input: Value,
+    is_schedule: bool,
+    app_ctx: Arc<AppToolContext>,
+    memory_limit_bytes: usize,
+) -> Result<ToolExecOutcome, String> {
+    let bundled = bundle_app_source(files)?;
+    let rt = Runtime::new().map_err(|e| format!("QuickJS runtime init failed: {e}"))?;
+    rt.set_memory_limit(memory_limit_bytes);
+    rt.set_max_stack_size(512 * 1024);
+
+    let ctx = Context::full(&rt).map_err(|e| format!("QuickJS context init failed: {e}"))?;
+
+    let result_json: String = ctx.with(|ctx| -> Result<String, String> {
+        let globals = ctx.globals();
+
+        // 1. Register __host_fetch (enforces provider hosts & injects secret handles!)
+        {
+            let ac = app_ctx.clone();
+            let fetch_fn = Function::new(ctx.clone(), move |req_json: String| -> String {
+                let parsed: Value = match serde_json::from_str(&req_json) {
+                    Ok(v) => v,
+                    Err(e) => return json!({ "error": format!("Invalid fetch args: {e}") }).to_string(),
+                };
+                let url_raw = parsed["url"].as_str().unwrap_or_default();
+                let method = parsed["method"].as_str().unwrap_or("GET").to_ascii_uppercase();
+                let headers_map = parsed["headers"].as_object();
+                let body_raw = parsed["body"].as_str();
+
+                // Parse URL to get host before resolving handles (handles might be in URL path/query)
+                let parsed_url = match url::Url::parse(url_raw) {
+                    Ok(u) => u,
+                    Err(e) => return json!({ "error": format!("Invalid URL '{url_raw}': {e}") }).to_string(),
+                };
+                let target_host = match parsed_url.host_str() {
+                    Some(h) => h.to_string(),
+                    None => return json!({ "error": "URL has no host" }).to_string(),
+                };
+
+                // Resolve secret handles in URL, headers, and body with host enforcement
+                let resolved_url = match ac.secrets.resolve_for_host(&method, &target_host, url_raw) {
+                    Ok(u) => u,
+                    Err(e) => return json!({ "error": e, "networkRefused": true }).to_string(),
+                };
+
+                let mut resolved_headers = Vec::new();
+                if let Some(hm) = headers_map {
+                    for (k, v) in hm {
+                        let val_str = v.as_str().unwrap_or_default();
+                        match ac.secrets.resolve_for_host(&method, &target_host, val_str) {
+                            Ok(rv) => resolved_headers.push((k.clone(), rv)),
+                            Err(e) => return json!({ "error": e, "networkRefused": true }).to_string(),
+                        }
+                    }
+                }
+
+                let resolved_body = if let Some(b) = body_raw {
+                    match ac.secrets.resolve_for_host(&method, &target_host, b) {
+                        Ok(rb) => Some(rb),
+                        Err(e) => return json!({ "error": e, "networkRefused": true }).to_string(),
+                    }
+                } else {
+                    None
+                };
+
+                let http = ac.http.clone();
+                let secrets = ac.secrets.clone();
+                let res = ac.tokio_handle.block_on(async move {
+                    let req_method = reqwest::Method::from_bytes(method.as_bytes())
+                        .unwrap_or(reqwest::Method::GET);
+                    let mut req = http.request(req_method, &resolved_url);
+                    for (k, v) in resolved_headers {
+                        req = req.header(&k, &v);
+                    }
+                    if let Some(b) = resolved_body {
+                        req = req.body(b);
+                    }
+                    let resp = req.send().await.map_err(|e| e.to_string())?;
+                    let status = resp.status().as_u16();
+                    let mut resp_headers = serde_json::Map::new();
+                    for (k, v) in resp.headers() {
+                        if let Ok(vs) = v.to_str() {
+                            resp_headers.insert(
+                                k.as_str().to_ascii_lowercase(),
+                                Value::String(secrets.redact_response(vs)),
+                            );
+                        }
+                    }
+                    let text = resp.text().await.map_err(|e| e.to_string())?;
+                    let redacted_text = secrets.redact_response(&text);
+                    Ok::<Value, String>(json!({
+                        "status": status,
+                        "ok": (200..300).contains(&status),
+                        "headers": resp_headers,
+                        "body": redacted_text,
+                    }))
+                });
+
+                match res {
+                    Ok(v) => v.to_string(),
+                    Err(e) => json!({ "error": ac.secrets.scrub_output(&e) }).to_string(),
+                }
+            })
+            .map_err(|e| e.to_string())?;
+            globals.set("__host_fetch", fetch_fn).map_err(|e| e.to_string())?;
+        }
+
+        // 2. Register __host_sql (isolated per-app SQLite)
+        {
+            let ac = app_ctx.clone();
+            let sql_fn = Function::new(ctx.clone(), move |req_json: String| -> String {
+                let parsed: Value = match serde_json::from_str(&req_json) {
+                    Ok(v) => v,
+                    Err(e) => return json!({ "error": e.to_string() }).to_string(),
+                };
+                let query = parsed["query"].as_str().unwrap_or_default();
+                let params_arr = parsed["params"].as_array().cloned().unwrap_or_default();
+                let read_only = parsed["readOnly"].as_bool().unwrap_or(false);
+                match execute_app_sql(&ac.app_db_dir, &ac.app_id, query, &params_arr, read_only) {
+                    Ok(rows) => json!({ "rows": rows }).to_string(),
+                    Err(e) => json!({ "error": e }).to_string(),
+                }
+            })
+            .map_err(|e| e.to_string())?;
+            globals.set("__host_sql", sql_fn).map_err(|e| e.to_string())?;
+        }
+
+        // 3. Register __host_cache (app KV cache)
+        {
+            let ac = app_ctx.clone();
+            let cache_fn = Function::new(ctx.clone(), move |req_json: String| -> String {
+                let parsed: Value = match serde_json::from_str(&req_json) {
+                    Ok(v) => v,
+                    Err(e) => return json!({ "error": e.to_string() }).to_string(),
+                };
+                let op = parsed["op"].as_str().unwrap_or_default();
+                let key = parsed["key"].as_str().unwrap_or_default();
+                match op {
+                    "get" => match ac.db.cache_get(&ac.app_id, key) {
+                        Ok(Some(v)) => json!({ "found": true, "value": v }).to_string(),
+                        Ok(None) => json!({ "found": false }).to_string(),
+                        Err(e) => json!({ "error": e.to_string() }).to_string(),
+                    },
+                    "set" => {
+                        let ttl = parsed["ttlSeconds"].as_i64();
+                        match ac.db.cache_set(&ac.app_id, key, &parsed["value"], ttl) {
+                            Ok(()) => json!({ "ok": true }).to_string(),
+                            Err(e) => json!({ "error": e.to_string() }).to_string(),
+                        }
+                    }
+                    "delete" => match ac.db.cache_delete(&ac.app_id, key) {
+                        Ok(()) => json!({ "ok": true }).to_string(),
+                        Err(e) => json!({ "error": e.to_string() }).to_string(),
+                    },
+                    _ => json!({ "error": "unknown cache op" }).to_string(),
+                }
+            })
+            .map_err(|e| e.to_string())?;
+            globals.set("__host_cache", cache_fn).map_err(|e| e.to_string())?;
+        }
+
+        eval_script::<()>(&ctx, APPS_SDK_JS, "apps_sdk.js")?;
+        let assign_src = format!("globalThis.__app_def = {bundled};");
+        eval_script::<()>(&ctx, &assign_src, "index.ts")?;
+
+        let runner_js = format!(
+            r#"
+globalThis.__exec_done = false;
+globalThis.__exec_result = null;
+globalThis.__exec_error = null;
+
+(async function() {{
+  const app = globalThis.__app_def;
+  const input = {input_json};
+  const targetName = {target_name};
+  const isSchedule = {is_schedule};
+  const approvalApproved = {approval_approved};
+  const elicitationAnswer = {elicitation_answer};
+
+  function makeFetch() {{
+    return async function(url, init = {{}}) {{
+      const method = (init && init.method) ? String(init.method) : "GET";
+      const headers = {{}};
+      if (init && init.headers) {{
+        if (typeof init.headers.forEach === "function") {{
+          init.headers.forEach((v, k) => {{ headers[k] = String(v); }});
+        }} else {{
+          for (const [k, v] of Object.entries(init.headers)) {{
+            if (v !== undefined && v !== null) headers[k] = String(v);
+          }}
+        }}
+      }}
+      let body = null;
+      if (init && init.body !== undefined && init.body !== null) {{
+        body = typeof init.body === "string" ? init.body : JSON.stringify(init.body);
+      }}
+      const raw = __host_fetch(JSON.stringify({{ url: String(url), method, headers, body }}));
+      const res = JSON.parse(raw);
+      if (res.error) {{
+        if (res.networkRefused) throw new __apps_sdk.NetworkRefused(res.error);
+        throw new Error(res.error);
+      }}
+      return {{
+        status: res.status,
+        ok: res.ok,
+        headers: {{
+          get(name) {{ return res.headers[String(name).toLowerCase()] ?? null; }},
+          entries() {{ return Object.entries(res.headers); }},
+        }},
+        async text() {{ return res.body; }},
+        async json() {{ return JSON.parse(res.body); }},
+      }};
+    }};
+  }}
+
+  function makeSql(readOnly) {{
+    const exec = async (query, params = []) => {{
+      const raw = __host_sql(JSON.stringify({{ query, params, readOnly }}));
+      const res = JSON.parse(raw);
+      if (res.error) throw new Error(res.error);
+      return res.rows || [];
+    }};
+    const fn = async function(strings, ...values) {{
+      if (typeof strings === "string") return exec(strings, values[0] || []);
+      let q = "";
+      for (let i = 0; i < strings.length; i++) {{
+        q += strings[i];
+        if (i < values.length) q += "?";
+      }}
+      return exec(q, values);
+    }};
+    fn.query = exec;
+    fn.exec = exec;
+    return fn;
+  }}
+
+  const cache = {{
+    async get(key, opts) {{
+      const res = JSON.parse(__host_cache(JSON.stringify({{ op: "get", key: String(key) }})));
+      if (res.found) return res.value;
+      if (opts && typeof opts.load === "function") {{
+        const val = await opts.load();
+        await cache.set(key, val, opts.ttlSeconds);
+        return val;
+      }}
+      return undefined;
+    }},
+    async set(key, value, ttlSeconds) {{
+      __host_cache(JSON.stringify({{ op: "set", key: String(key), value, ttlSeconds }}));
+    }},
+    async delete(key) {{
+      __host_cache(JSON.stringify({{ op: "delete", key: String(key) }}));
+    }},
+  }};
+
+  const makeCtx = (readOnly) => ({{
+    fetch: makeFetch(),
+    sql: makeSql(readOnly),
+    cache,
+    app: {{ accounts: {app_accounts} }},
+    user: {{ accounts: {user_accounts} }},
+    async elicit(req) {{
+      if (elicitationAnswer !== null) return elicitationAnswer;
+      const err = new Error("__LINK_ELICIT__");
+      err._elicit = req;
+      throw err;
+    }},
+    async emit(_event, _payload) {{ return {{ ok: true }}; }},
+  }});
+
+  // Also wire global fetch to host fetch for convenience
+  globalThis.fetch = makeFetch();
+
+  let def = app.definition;
+  if (typeof def === "function") {{
+    def = await def(makeCtx(true));
+  }}
+  def = def || {{}};
+
+  if (isSchedule) {{
+    const sch = def.schedules && def.schedules[targetName];
+    if (!sch || typeof sch.run !== "function") {{
+      throw new Error(`Schedule '${{targetName}}' not found`);
+    }}
+    const value = await sch.run(makeCtx(false));
+    return {{ kind: "completed", value: value === undefined ? null : value }};
+  }}
+
+  const outTools = [];
+  const outRouters = [];
+  const outHandlers = {{}};
+  await __apps_sdk.__collectTools(def.tools, "", outTools, outRouters, outHandlers, makeCtx(true));
+
+  const op = outHandlers[targetName];
+  if (!op || typeof op.run !== "function") {{
+    throw new Error(`Tool '${{targetName}}' not found in app`);
+  }}
+
+  // Evaluate approval requirement if not yet approved
+  if (op.approval && !approvalApproved) {{
+    let decision = op.approval;
+    if (typeof decision === "function") {{
+      decision = await decision(makeCtx(true), input);
+    }}
+    if (decision === true) {{
+      return {{ kind: "approval", message: `Approve call to ${{targetName}}?` }};
+    }}
+    if (typeof decision === "string") {{
+      return {{ kind: "approval", message: decision }};
+    }}
+    if (decision && typeof decision === "object") {{
+      if (decision.required !== false && decision.approved !== true) {{
+        return {{
+          kind: "approval",
+          message: decision.message || decision.reason || `Approve call to ${{targetName}}?`,
+        }};
+      }}
+    }}
+  }}
+
+  const readOnly = op.opKind === "query";
+  const value = await op.run(makeCtx(readOnly), input);
+  return {{ kind: "completed", value: value === undefined ? null : value }};
+}})().then(
+  (res) => {{ globalThis.__exec_result = JSON.stringify(res); globalThis.__exec_done = true; }},
+  (err) => {{
+    if (err && err._elicit) {{
+      globalThis.__exec_result = JSON.stringify({{
+        kind: "elicit",
+        message: String(err._elicit.message || "Input required"),
+        requestedSchema: err._elicit.requestedSchema || {{ type: "object", properties: {{}} }},
+      }});
+      globalThis.__exec_done = true;
+    }} else {{
+      globalThis.__exec_error = (err && err.stack) ? `${{err.name || "Error"}}: ${{err.message}}` : String(err);
+      globalThis.__exec_done = true;
+    }}
+  }}
+);
+"#,
+            input_json = serde_json::to_string(&input).unwrap(),
+            target_name = serde_json::to_string(tool_name).unwrap(),
+            is_schedule = if is_schedule { "true" } else { "false" },
+            approval_approved = if app_ctx.approval_approved { "true" } else { "false" },
+            elicitation_answer = match &app_ctx.elicitation_answer {
+                Some(v) => serde_json::to_string(v).unwrap(),
+                None => "null".to_string(),
+            },
+            app_accounts = serde_json::to_string(&app_ctx.app_accounts_json).unwrap(),
+            user_accounts = serde_json::to_string(&app_ctx.user_accounts_json).unwrap(),
+        );
+
+        eval_script::<()>(&ctx, &runner_js, "runner.js")?;
+
+        // Drain QuickJS promise microtask job queue until done
+        while ctx.execute_pending_job() {}
+
+        let err_val: JsValue = globals.get("__exec_error").map_err(|e| e.to_string())?;
+        if let Some(s) = err_val.as_string() {
+            let msg = s.to_string().unwrap_or_else(|_| "Execution error".to_string());
+            return Err(app_ctx.secrets.scrub_output(&msg));
+        }
+
+        let res_val: JsValue = globals.get("__exec_result").map_err(|e| e.to_string())?;
+        if let Some(s) = res_val.as_string() {
+            let text = s.to_string().unwrap_or_else(|_| "{}".to_string());
+            return Ok(app_ctx.secrets.scrub_output(&text));
+        }
+
+        Err("Tool execution did not settle (unresolved async promise)".to_string())
+    })?;
+
+    rt.run_gc();
+    drop(ctx);
+    drop(rt);
+
+    let parsed: Value = serde_json::from_str(&result_json)
+        .map_err(|e| format!("Invalid tool execution output: {e}"))?;
+
+    match parsed["kind"].as_str() {
+        Some("completed") => Ok(ToolExecOutcome::Completed(parsed["value"].clone())),
+        Some("approval") => Ok(ToolExecOutcome::ApprovalRequired {
+            message: parsed["message"]
+                .as_str()
+                .unwrap_or("Approval required")
+                .to_string(),
+        }),
+        Some("elicit") => Ok(ToolExecOutcome::InputRequired {
+            message: parsed["message"]
+                .as_str()
+                .unwrap_or("Input required")
+                .to_string(),
+            requested_schema: parsed["requestedSchema"].clone(),
+        }),
+        _ => Ok(ToolExecOutcome::Completed(parsed)),
+    }
+}
+
+/// Callback bridge for MCP `execute` code-mode programs.
+pub trait CodeModeBridge: Send + Sync + 'static {
+    fn search(&self, args: Value) -> Result<Value, String>;
+    fn describe(&self, paths: Vec<String>) -> Result<Value, String>;
+    fn call_tool(&self, path: &str, input: Value) -> Result<Value, String>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordedToolCall {
+    pub name: String,
+    pub outcome: String, // "success" | "failure" | "interrupted" | "awaiting-approval"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeModeResult {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Value>,
+    pub logs: Vec<String>,
+    pub tool_calls: Vec<RecordedToolCall>,
+}
+
+/// Execute an agent's JavaScript program inside a sandboxed ephemeral QuickJS runtime
+/// with `tools.<slug>.<tool>(input)`, `tools.search(...)`, `tools.search.describe(...)`,
+/// and captured `console.log`. Enforces tool call limits and memory limits.
+pub fn execute_code_mode(
+    code: &str,
+    bridge: Arc<dyn CodeModeBridge>,
+    max_tool_calls: usize,
+    memory_limit_bytes: usize,
+) -> CodeModeResult {
+    if code.len() > 65_536 {
+        return CodeModeResult {
+            ok: false,
+            value: None,
+            error: Some(json!({
+                "kind": "ExecutionFailure",
+                "message": "Program source exceeds 65,536 characters limit"
+            })),
+            logs: Vec::new(),
+            tool_calls: Vec::new(),
+        };
+    }
+
+    let logs = Arc::new(Mutex::new(Vec::<String>::new()));
+    let tool_calls = Arc::new(Mutex::new(Vec::<RecordedToolCall>::new()));
+    let call_count = Arc::new(Mutex::new(0usize));
+
+    let rt = match Runtime::new() {
+        Ok(r) => r,
+        Err(e) => {
+            return CodeModeResult {
+                ok: false,
+                value: None,
+                error: Some(json!({ "kind": "ExecutionFailure", "message": e.to_string() })),
+                logs: Vec::new(),
+                tool_calls: Vec::new(),
+            };
+        }
+    };
+    rt.set_memory_limit(memory_limit_bytes);
+    rt.set_max_stack_size(512 * 1024);
+
+    let ctx = match Context::full(&rt) {
+        Ok(c) => c,
+        Err(e) => {
+            return CodeModeResult {
+                ok: false,
+                value: None,
+                error: Some(json!({ "kind": "ExecutionFailure", "message": e.to_string() })),
+                logs: Vec::new(),
+                tool_calls: Vec::new(),
+            };
+        }
+    };
+
+    let outcome = ctx.with(|ctx| -> Result<Value, (String, String)> {
+        let globals = ctx.globals();
+
+        // Host console logger
+        {
+            let logs_ref = logs.clone();
+            let log_fn = Function::new(ctx.clone(), move |msg: String| {
+                if let Ok(mut g) = logs_ref.lock() {
+                    if g.len() < 500 {
+                        g.push(msg);
+                    }
+                }
+            })
+            .map_err(|e| ("ExecutionFailure".to_string(), e.to_string()))?;
+            globals
+                .set("__cm_log", log_fn)
+                .map_err(|e| ("ExecutionFailure".to_string(), e.to_string()))?;
+        }
+
+        // Host search
+        {
+            let br = bridge.clone();
+            let search_fn = Function::new(ctx.clone(), move |args_json: String| -> String {
+                let args: Value = serde_json::from_str(&args_json).unwrap_or_else(|_| json!({}));
+                match br.search(args) {
+                    Ok(v) => json!({ "ok": true, "value": v }).to_string(),
+                    Err(e) => json!({ "ok": false, "error": e }).to_string(),
+                }
+            })
+            .map_err(|e| ("ExecutionFailure".to_string(), e.to_string()))?;
+            globals
+                .set("__cm_search", search_fn)
+                .map_err(|e| ("ExecutionFailure".to_string(), e.to_string()))?;
+        }
+
+        // Host describe
+        {
+            let br = bridge.clone();
+            let desc_fn = Function::new(ctx.clone(), move |args_json: String| -> String {
+                let args: Value = serde_json::from_str(&args_json).unwrap_or_else(|_| json!({}));
+                let paths: Vec<String> = args["paths"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                match br.describe(paths) {
+                    Ok(v) => json!({ "ok": true, "value": v }).to_string(),
+                    Err(e) => json!({ "ok": false, "error": e }).to_string(),
+                }
+            })
+            .map_err(|e| ("ExecutionFailure".to_string(), e.to_string()))?;
+            globals
+                .set("__cm_describe", desc_fn)
+                .map_err(|e| ("ExecutionFailure".to_string(), e.to_string()))?;
+        }
+
+        // Host tool call
+        {
+            let br = bridge.clone();
+            let calls_ref = tool_calls.clone();
+            let count_ref = call_count.clone();
+            let call_fn = Function::new(
+                ctx.clone(),
+                move |path: String, input_json: String| -> String {
+                    {
+                        let mut c = count_ref.lock().unwrap();
+                        if *c >= max_tool_calls {
+                            return json!({
+                                "ok": false,
+                                "kind": "ToolCallLimitExceeded",
+                                "error": format!("Tool call limit of {max_tool_calls} exceeded")
+                            })
+                            .to_string();
+                        }
+                        *c += 1;
+                    }
+
+                    let input: Value =
+                        serde_json::from_str(&input_json).unwrap_or_else(|_| json!({}));
+                    let start = Instant::now();
+                    let res = br.call_tool(&path, input);
+                    let duration_ms = start.elapsed().as_millis() as u64;
+
+                    match res {
+                        Ok(val) => {
+                            let is_mcp_err =
+                                val.get("isError").and_then(|v| v.as_bool()) == Some(true);
+                            calls_ref.lock().unwrap().push(RecordedToolCall {
+                                name: path,
+                                outcome: if is_mcp_err {
+                                    "failure".to_string()
+                                } else {
+                                    "success".to_string()
+                                },
+                                duration_ms: Some(duration_ms),
+                                reference: None,
+                            });
+                            json!({ "ok": true, "value": val }).to_string()
+                        }
+                        Err(e) => {
+                            let outcome_str = if e.contains("interrupted") {
+                                "interrupted"
+                            } else {
+                                "failure"
+                            };
+                            calls_ref.lock().unwrap().push(RecordedToolCall {
+                                name: path,
+                                outcome: outcome_str.to_string(),
+                                duration_ms: Some(duration_ms),
+                                reference: None,
+                            });
+                            let kind = if e.starts_with("UnknownTool:") {
+                                "UnknownTool"
+                            } else if e.starts_with("InvalidToolInput:") {
+                                "InvalidToolInput"
+                            } else {
+                                "ToolFailure"
+                            };
+                            json!({ "ok": false, "kind": kind, "error": e }).to_string()
+                        }
+                    }
+                },
+            )
+            .map_err(|e| ("ExecutionFailure".to_string(), e.to_string()))?;
+            globals
+                .set("__cm_call", call_fn)
+                .map_err(|e| ("ExecutionFailure".to_string(), e.to_string()))?;
+        }
+
+        // Build sandboxed environment matching Executor's code-mode contract
+        let sandbox_setup = r#"
+const console = {
+  log(...args) { __cm_log(args.map(a => typeof a === "string" ? a : JSON.stringify(a)).join(" ")); },
+  warn(...args) { __cm_log("[warn] " + args.map(a => typeof a === "string" ? a : JSON.stringify(a)).join(" ")); },
+  error(...args) { __cm_log("[error] " + args.map(a => typeof a === "string" ? a : JSON.stringify(a)).join(" ")); },
+  info(...args) { __cm_log(args.map(a => typeof a === "string" ? a : JSON.stringify(a)).join(" ")); },
+};
+
+function __makeToolProxy(prefix) {
+  const fn = async function(input = {}) {
+    const raw = __cm_call(prefix, JSON.stringify(input === undefined ? {} : input));
+    const res = JSON.parse(raw);
+    if (!res.ok) {
+      const err = new Error(res.error || "Tool call failed");
+      err._kind = res.kind || "ToolFailure";
+      throw err;
+    }
+    return res.value;
+  };
+  return new Proxy(fn, {
+    get(_target, prop) {
+      if (typeof prop !== "string") return undefined;
+      if (prop === "then" || prop === "catch" || prop === "finally") return undefined;
+      const next = prefix ? `${prefix}.${prop}` : prop;
+      return __makeToolProxy(next);
+    }
+  });
+}
+
+const __searchFn = async function(opts = {}) {
+  const raw = __cm_search(JSON.stringify(opts || {}));
+  const res = JSON.parse(raw);
+  if (!res.ok) throw new Error(res.error || "Search failed");
+  return res.value;
+};
+__searchFn.describe = async function(opts = {}) {
+  const raw = __cm_describe(JSON.stringify(opts || {}));
+  const res = JSON.parse(raw);
+  if (!res.ok) throw new Error(res.error || "Describe failed");
+  return res.value;
+};
+
+const tools = new Proxy({}, {
+  get(_target, prop) {
+    if (prop === "search") return __searchFn;
+    if (typeof prop !== "string") return undefined;
+    return __makeToolProxy(`tools.${prop}`);
+  }
+});
+
+globalThis.__cm_done = false;
+globalThis.__cm_value = null;
+globalThis.__cm_err = null;
+globalThis.__cm_err_kind = null;
+"#;
+
+        eval_script::<()>(&ctx, sandbox_setup, "codemode_env.js")
+            .map_err(|e| ("ExecutionFailure".to_string(), e))?;
+
+        let wrapped = format!(
+            "(async function(tools, console) {{\n{code}\n}})(tools, console).then(\n\
+             (v) => {{ globalThis.__cm_value = JSON.stringify(v === undefined ? null : v); globalThis.__cm_done = true; }},\n\
+             (e) => {{ globalThis.__cm_err = e && e.message ? String(e.message) : String(e); globalThis.__cm_err_kind = (e && e._kind) ? String(e._kind) : (e && e.name === 'SyntaxError' ? 'ParseError' : 'ExecutionFailure'); globalThis.__cm_done = true; }}\n\
+             );"
+        );
+
+        if let Err(e) = eval_script::<()>(&ctx, &wrapped, "program.js") {
+            let kind = if e.contains("SyntaxError") || e.contains("expecting") {
+                "ParseError"
+            } else {
+                "ExecutionFailure"
+            };
+            return Err((kind.to_string(), e));
+        }
+
+        while ctx.execute_pending_job() {}
+
+        let err_val: JsValue = globals
+            .get("__cm_err")
+            .map_err(|e| ("ExecutionFailure".to_string(), e.to_string()))?;
+        if let Some(s) = err_val.as_string() {
+            let msg = s.to_string().unwrap_or_else(|_| "Execution error".to_string());
+            let kind_val: JsValue = globals
+                .get("__cm_err_kind")
+                .map_err(|e| ("ExecutionFailure".to_string(), e.to_string()))?;
+            let kind = kind_val
+                .as_string()
+                .and_then(|ks| ks.to_string().ok())
+                .unwrap_or_else(|| "ExecutionFailure".to_string());
+            return Err((kind, msg));
+        }
+
+        let val: JsValue = globals
+            .get("__cm_value")
+            .map_err(|e| ("ExecutionFailure".to_string(), e.to_string()))?;
+        if let Some(s) = val.as_string() {
+            let txt = s.to_string().unwrap_or_else(|_| "null".to_string());
+            let parsed: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+            return Ok(parsed);
+        }
+
+        Ok(Value::Null)
+    });
+
+    rt.run_gc();
+    drop(ctx);
+    drop(rt);
+
+    let captured_logs = logs.lock().unwrap().clone();
+    let captured_calls = tool_calls.lock().unwrap().clone();
+
+    match outcome {
+        Ok(val) => CodeModeResult {
+            ok: true,
+            value: Some(val),
+            error: None,
+            logs: captured_logs,
+            tool_calls: captured_calls,
+        },
+        Err((kind, message)) => CodeModeResult {
+            ok: false,
+            value: None,
+            error: Some(json!({
+                "kind": kind,
+                "message": message,
+            })),
+            logs: captured_logs,
+            tool_calls: captured_calls,
+        },
+    }
+}
+
+fn eval_script<'js, T: rquickjs::FromJs<'js>>(
+    ctx: &rquickjs::Ctx<'js>,
+    code: &str,
+    _filename: &str,
+) -> Result<T, String> {
+    ctx.eval::<T, _>(code).map_err(|e| {
+        let caught = ctx.catch();
+        if let Some(exc) = caught.as_exception() {
+            let msg = exc.message().unwrap_or_default();
+            let stack = exc.stack().unwrap_or_default();
+            if !msg.is_empty() {
+                if !stack.is_empty() {
+                    return format!("{msg}\n{stack}");
+                }
+                return msg;
+            }
+        }
+        format!("JS error: {e}")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evaluates_ts_app_manifest() {
+        let files = vec![SourceFile {
+            path: "index.ts".into(),
+            content: r#"
+import { defineApp, router, query, mutation, object, string } from "apps";
+
+export default defineApp(
+  {},
+  {
+    tools: router({
+      greet: query(
+        { description: "Greet someone by name", input: object({ name: string().default("world") }) },
+        async (_ctx, { name }) => ({ message: `Hello, ${name}!` }),
+      ),
+      ping: mutation(
+        { description: "Ping", input: object({}), approval: true },
+        async () => ({ pong: true }),
+      ),
+    }),
+  },
+);
+"#
+            .into(),
+        }];
+
+        let manifest = evaluate_app_source(&files, 8 * 1024 * 1024).unwrap();
+        assert_eq!(manifest.tools.len(), 2);
+        assert_eq!(manifest.tools[0].name, "greet");
+        assert_eq!(manifest.tools[0].kind, "query");
+        assert_eq!(manifest.tools[1].name, "ping");
+        assert!(manifest.tools[1].has_approval);
+    }
+}

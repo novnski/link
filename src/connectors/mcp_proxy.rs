@@ -1,0 +1,348 @@
+use crate::connectors::McpConnectorConfig;
+use crate::runtime::DiscoveredTool;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+
+/// Discover tools from a remote HTTP or local stdio MCP server.
+pub async fn discover_mcp_tools(
+    http: &reqwest::Client,
+    cfg: &McpConnectorConfig,
+    extra_headers: &HashMap<String, String>,
+) -> Result<Vec<DiscoveredTool>, String> {
+    let raw_tools = match cfg {
+        McpConnectorConfig::Http { url, headers, .. } => {
+            let mut merged = headers.clone();
+            for (k, v) in extra_headers {
+                merged.insert(k.clone(), v.clone());
+            }
+            let session_id = http_mcp_initialize(http, url, &merged).await?;
+            let resp = http_mcp_rpc(
+                http,
+                url,
+                &merged,
+                session_id.as_deref(),
+                "tools/list",
+                json!({}),
+            )
+            .await?;
+            resp["tools"].as_array().cloned().unwrap_or_default()
+        }
+        McpConnectorConfig::Stdio { command, args, env } => {
+            stdio_mcp_request(command, args, env, "tools/list", json!({}))
+                .await?
+                .get("tools")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default()
+        }
+    };
+
+    let mut out = Vec::with_capacity(raw_tools.len());
+    for t in raw_tools {
+        let name = t["name"].as_str().unwrap_or_default().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let description = t["description"].as_str().unwrap_or_default().to_string();
+        let input_schema = t
+            .get("inputSchema")
+            .cloned()
+            .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+        let output_schema = t.get("outputSchema").cloned();
+        let annotations = t.get("annotations").cloned().unwrap_or_else(|| json!({}));
+        let read_only = annotations["readOnlyHint"].as_bool().unwrap_or(false);
+        out.push(DiscoveredTool {
+            name,
+            kind: if read_only { "query" } else { "mutation" }.to_string(),
+            description,
+            input_schema,
+            output_schema,
+            has_approval: false,
+            approval_static: None,
+            annotations,
+        });
+    }
+    Ok(out)
+}
+
+/// Invoke a tool on a remote HTTP or local stdio MCP server.
+pub async fn call_mcp_tool(
+    http: &reqwest::Client,
+    cfg: &McpConnectorConfig,
+    extra_headers: &HashMap<String, String>,
+    tool_name: &str,
+    input: Value,
+) -> Result<Value, String> {
+    let params = json!({
+        "name": tool_name,
+        "arguments": input,
+    });
+    match cfg {
+        McpConnectorConfig::Http { url, headers, .. } => {
+            let mut merged = headers.clone();
+            for (k, v) in extra_headers {
+                merged.insert(k.clone(), v.clone());
+            }
+            let session_id = http_mcp_initialize(http, url, &merged).await?;
+            http_mcp_rpc(
+                http,
+                url,
+                &merged,
+                session_id.as_deref(),
+                "tools/call",
+                params,
+            )
+            .await
+        }
+        McpConnectorConfig::Stdio { command, args, env } => {
+            stdio_mcp_request(command, args, env, "tools/call", params).await
+        }
+    }
+}
+
+async fn http_mcp_initialize(
+    http: &reqwest::Client,
+    url: &str,
+    headers: &HashMap<String, String>,
+) -> Result<Option<String>, String> {
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": { "name": "link", "version": env!("CARGO_PKG_VERSION") }
+        }
+    });
+
+    let mut req = http
+        .post(url)
+        .header("Accept", "application/json, text/event-stream")
+        .header("Content-Type", "application/json");
+    for (k, v) in headers {
+        req = req.header(k, v);
+    }
+
+    let resp = req
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("MCP HTTP initialize failed: {e}"))?;
+
+    let status = resp.status();
+    let session_id = resp
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("MCP HTTP initialize read failed: {e}"))?;
+
+    if !status.is_success() {
+        return Err(format!("MCP HTTP initialize returned {status}: {text}"));
+    }
+
+    let _ = parse_jsonrpc_or_sse(&text)?;
+
+    // Send notifications/initialized best-effort
+    let mut notif = http
+        .post(url)
+        .header("Accept", "application/json, text/event-stream")
+        .header("Content-Type", "application/json");
+    if let Some(ref sid) = session_id {
+        notif = notif.header("mcp-session-id", sid);
+    }
+    for (k, v) in headers {
+        notif = notif.header(k, v);
+    }
+    let _ = notif
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        }))
+        .send()
+        .await;
+
+    Ok(session_id)
+}
+
+async fn http_mcp_rpc(
+    http: &reqwest::Client,
+    url: &str,
+    headers: &HashMap<String, String>,
+    session_id: Option<&str>,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": method,
+        "params": params,
+    });
+
+    let mut req = http
+        .post(url)
+        .header("Accept", "application/json, text/event-stream")
+        .header("Content-Type", "application/json");
+    if let Some(sid) = session_id {
+        req = req.header("mcp-session-id", sid);
+    }
+    for (k, v) in headers {
+        req = req.header(k, v);
+    }
+
+    let resp = req
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("MCP HTTP {method} failed: {e}"))?;
+
+    let status = resp.status();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("MCP HTTP {method} read failed: {e}"))?;
+
+    if !status.is_success() {
+        return Err(format!("MCP HTTP {method} returned {status}: {text}"));
+    }
+
+    let rpc = parse_jsonrpc_or_sse(&text)?;
+    if let Some(err) = rpc.get("error") {
+        return Err(format!("MCP remote error: {err}"));
+    }
+    Ok(rpc.get("result").cloned().unwrap_or(Value::Null))
+}
+
+fn parse_jsonrpc_or_sse(text: &str) -> Result<Value, String> {
+    let trimmed = text.trim();
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        return serde_json::from_str(trimmed)
+            .map_err(|e| format!("Invalid JSON-RPC response: {e}"));
+    }
+    // Parse SSE `data: {...}` events, taking the last JSON-RPC message with an `id` or `result`/`error`
+    let mut last_msg: Option<Value> = None;
+    for line in trimmed.lines() {
+        if let Some(data) = line.strip_prefix("data:") {
+            let d = data.trim();
+            if d.is_empty() || d == "[DONE]" {
+                continue;
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(d) {
+                if v.get("result").is_some() || v.get("error").is_some() {
+                    return Ok(v);
+                }
+                last_msg = Some(v);
+            }
+        }
+    }
+    last_msg.ok_or_else(|| format!("Unexpected non-JSON MCP response: {}", &trimmed[..trimmed.len().min(200)]))
+}
+
+async fn stdio_mcp_request(
+    command: &str,
+    args: &[String],
+    env: &HashMap<String, String>,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    let mut cmd = Command::new(command);
+    cmd.args(args)
+        .envs(env)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn stdio MCP server '{command}': {e}"))?;
+
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "Failed to capture stdio MCP stdin".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Failed to capture stdio MCP stdout".to_string())?;
+    let mut reader = BufReader::new(stdout).lines();
+
+    // 1. initialize
+    let init_msg = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": { "name": "link", "version": env!("CARGO_PKG_VERSION") }
+        }
+    });
+    stdin
+        .write_all(format!("{init_msg}\n").as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    stdin.flush().await.map_err(|e| e.to_string())?;
+
+    let _init_resp = read_jsonrpc_by_id(&mut reader, 1).await?;
+
+    // 2. notifications/initialized
+    let notif = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    stdin
+        .write_all(format!("{notif}\n").as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // 3. actual request
+    let req_msg = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": method,
+        "params": params,
+    });
+    stdin
+        .write_all(format!("{req_msg}\n").as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    stdin.flush().await.map_err(|e| e.to_string())?;
+
+    let resp = read_jsonrpc_by_id(&mut reader, 2).await?;
+    let _ = child.kill().await;
+
+    if let Some(err) = resp.get("error") {
+        return Err(format!("Stdio MCP error: {err}"));
+    }
+    Ok(resp.get("result").cloned().unwrap_or(Value::Null))
+}
+
+async fn read_jsonrpc_by_id(
+    lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    expected_id: i64,
+) -> Result<Value, String> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let next = tokio::time::timeout_at(deadline, lines.next_line())
+            .await
+            .map_err(|_| "Timed out waiting for stdio MCP response".to_string())?
+            .map_err(|e| format!("Stdio MCP read error: {e}"))?;
+        let Some(line) = next else {
+            return Err("Stdio MCP process closed stdout before responding".to_string());
+        };
+        let t = line.trim();
+        if t.is_empty() || !t.starts_with('{') {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(t) {
+            if v.get("id").and_then(|id| id.as_i64()) == Some(expected_id) {
+                return Ok(v);
+            }
+        }
+    }
+}

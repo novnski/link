@@ -1,0 +1,1284 @@
+pub mod daemon;
+
+use crate::config::{ApprovalMode, Config};
+use crate::connectors::McpConnectorConfig;
+use crate::db::SourceFile;
+use crate::engine::{LinkEngine, ResumeResponse};
+use crate::http;
+use crate::mcp::stdio;
+use crate::tui;
+use clap::{Parser, Subcommand};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{IsTerminal, Read};
+use std::path::{Path, PathBuf};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "link",
+    version,
+    about = "Ultra-fast, sub-10MB Rust port of Executor — everything your agent needs, drivable as code",
+    long_about = "Link runs TypeScript/JavaScript apps, remote MCP proxies, OpenAPI specs, and GraphQL APIs behind one MCP endpoint (/mcp or stdio) with encrypted downstream credentials and sub-10MB RAM."
+)]
+pub struct Cli {
+    /// Connect to a running Link server URL instead of operating locally
+    #[arg(long, global = true, env = "LINK_SERVER")]
+    pub server: Option<String>,
+
+    /// Data directory (SQLite DB, keys.json, app DBs)
+    #[arg(long, global = true, env = "LINK_DATA_DIR")]
+    pub data_dir: Option<PathBuf>,
+
+    /// Run directly in-process without contacting a background daemon
+    #[arg(long, global = true, default_value_t = false)]
+    pub standalone: bool,
+
+    #[command(subcommand)]
+    pub command: Option<Commands>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Commands {
+    /// Open the interactive keyboard TUI dashboard
+    #[command(alias = "ui")]
+    Tui,
+
+    /// Run the Link MCP + HTTP server in the foreground (local or server deployment)
+    Serve {
+        /// Bind host (use 0.0.0.0 for remote/server deployments)
+        #[arg(long, default_value = "127.0.0.1", env = "LINK_BIND")]
+        bind: String,
+        /// Listen port
+        #[arg(long, default_value_t = 4312, env = "LINK_PORT")]
+        port: u16,
+        /// Approval handling mode: model or automatic
+        #[arg(long, default_value = "model", env = "LINK_APPROVALS")]
+        approvals: ApprovalMode,
+    },
+
+    /// Manage the background Link daemon
+    Service {
+        #[command(subcommand)]
+        action: ServiceAction,
+    },
+
+    /// Serve MCP over stdio (for Claude Code, Codex, Cursor, etc.)
+    Mcp,
+
+    /// Search tools across all apps (prints JSON)
+    Search {
+        /// Query words to match tool paths, descriptions, inputs, and labels
+        query: Option<String>,
+        /// Filter by app slug or sub-namespace (e.g. github or link.apps)
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Maximum items to return (default 10)
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Pagination offset from a previous page's next.offset
+        #[arg(long)]
+        offset: Option<usize>,
+    },
+
+    /// Show full descriptions and TypeScript signatures for exact tool paths
+    Describe {
+        /// Exact tool paths from `link search` (1..=20)
+        #[arg(required = true)]
+        paths: Vec<String>,
+    },
+
+    /// Call one tool (or a JSON array of calls) directly
+    Call {
+        /// Exact tool path (e.g. tools.link.apps.list). Omit when passing an array of calls via --input-file
+        path: Option<String>,
+        /// JSON input object (default: {})
+        #[arg(long)]
+        input: Option<String>,
+        /// Read input JSON from a file, or '-' for stdin
+        #[arg(long)]
+        input_file: Option<String>,
+    },
+
+    /// Execute a JavaScript code-mode program over your Link apps
+    Execute {
+        /// JavaScript program body
+        #[arg(long)]
+        code: Option<String>,
+        /// Read JavaScript program from a file, or '-' for stdin
+        #[arg(long)]
+        file: Option<String>,
+    },
+
+    /// Continue a paused approval or input request (apr_... or elc_...)
+    Resume {
+        /// Pending requestId
+        request_id: String,
+        /// Decision: accept, decline, or cancel
+        #[arg(long, default_value = "accept")]
+        action: String,
+        /// Optional JSON form fields for accept
+        #[arg(long)]
+        content: Option<String>,
+        /// Read form fields JSON from file or '-' for stdin
+        #[arg(long)]
+        content_file: Option<String>,
+    },
+
+    /// List or read skills shipped by Link and installed apps
+    Skills {
+        /// App slug (e.g. link or executor)
+        #[arg(long)]
+        app: Option<String>,
+        /// Skill name (requires --app)
+        #[arg(long)]
+        name: Option<String>,
+        /// Specific reference file inside the skill (requires --app and --name)
+        #[arg(long)]
+        file: Option<String>,
+    },
+
+    /// Create, deploy, inspect, rollback, copy, delete, and import apps
+    Apps {
+        #[command(subcommand)]
+        action: AppsAction,
+    },
+
+    /// Manage encrypted downstream service accounts and app account links
+    Accounts {
+        #[command(subcommand)]
+        action: AccountsAction,
+    },
+
+    /// List or decide pending approvals/elicitations
+    Approvals {
+        #[command(subcommand)]
+        action: ApprovalsAction,
+    },
+
+    /// Show recent tool call activity
+    Activity {
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+    },
+
+    /// List app background schedules
+    Schedules {
+        #[arg(long)]
+        app: Option<String>,
+    },
+
+    /// Show Link status, live RSS memory usage, and counts
+    Status,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ServiceAction {
+    /// Start the background daemon
+    Start {
+        #[arg(long, default_value = "127.0.0.1")]
+        bind: String,
+        #[arg(long, default_value_t = 4312)]
+        port: u16,
+        #[arg(long, default_value = "model")]
+        approvals: ApprovalMode,
+    },
+    /// Stop the background daemon
+    Stop,
+    /// Restart the background daemon
+    Restart {
+        #[arg(long, default_value = "127.0.0.1")]
+        bind: String,
+        #[arg(long, default_value_t = 4312)]
+        port: u16,
+        #[arg(long, default_value = "model")]
+        approvals: ApprovalMode,
+    },
+    /// Show background daemon status
+    Status,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AppsAction {
+    /// List all apps
+    List,
+    /// Get details for one app
+    Get {
+        #[arg(long)]
+        app: String,
+    },
+    /// Create a TypeScript/JavaScript app from a directory or JSON file
+    Create {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        slug: Option<String>,
+        /// Directory of source files or JSON file of [{path, content}]
+        #[arg(long)]
+        files: PathBuf,
+        /// Skip immediate deploy (create undeployed app)
+        #[arg(long, default_value_t = false)]
+        no_deploy: bool,
+    },
+    /// Print or export an app's working source files
+    Source {
+        #[arg(long)]
+        app: String,
+        /// Optional directory to write source files into
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Save a new source snapshot commit without deploying
+    Commit {
+        #[arg(long)]
+        app: String,
+        #[arg(long)]
+        files: PathBuf,
+        #[arg(long, default_value = "Update source")]
+        message: String,
+        #[arg(long)]
+        expected: Option<String>,
+    },
+    /// Build and activate a commit or source directory
+    Deploy {
+        #[arg(long)]
+        app: String,
+        #[arg(long)]
+        commit: Option<String>,
+        #[arg(long)]
+        files: Option<PathBuf>,
+        #[arg(long, default_value = "Deploy")]
+        message: String,
+    },
+    /// Activate a previous deployment ID (dpl_...)
+    Rollback {
+        #[arg(long)]
+        app: String,
+        #[arg(long)]
+        deployment: String,
+    },
+    /// List commit and deployment history
+    History {
+        #[arg(long)]
+        app: String,
+    },
+    /// Copy an app into a new independent app
+    Copy {
+        #[arg(long)]
+        app: String,
+        #[arg(long)]
+        name: String,
+    },
+    /// Delete an app
+    Delete {
+        #[arg(long)]
+        app: String,
+    },
+    /// Import a remote HTTP or local stdio MCP server as an app
+    ImportMcp {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        slug: Option<String>,
+        /// Remote Streamable HTTP MCP URL
+        #[arg(long)]
+        url: Option<String>,
+        /// Local stdio MCP command
+        #[arg(long)]
+        command: Option<String>,
+        /// Arguments for stdio MCP command
+        #[arg(long = "arg")]
+        args: Vec<String>,
+        /// Custom headers in 'Key: Value' format (repeatable)
+        #[arg(long = "header")]
+        headers: Vec<String>,
+    },
+    /// Import an OpenAPI 3.x spec (JSON/YAML file or URL) as an app
+    ImportOpenapi {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        slug: Option<String>,
+        /// Path to local OpenAPI JSON/YAML file
+        #[arg(long)]
+        spec_file: Option<PathBuf>,
+        /// URL to fetch OpenAPI JSON/YAML spec
+        #[arg(long)]
+        spec_url: Option<String>,
+        /// Override base URL (servers[0].url)
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Default headers in 'Key: Value' format (repeatable)
+        #[arg(long = "header")]
+        headers: Vec<String>,
+    },
+    /// Introspect and import a GraphQL endpoint as an app
+    ImportGraphql {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        slug: Option<String>,
+        #[arg(long)]
+        endpoint: String,
+        #[arg(long = "header")]
+        headers: Vec<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AccountsAction {
+    /// List saved encrypted accounts (credentials are never printed)
+    List {
+        #[arg(long)]
+        provider: Option<String>,
+    },
+    /// Save an encrypted downstream service account
+    Add {
+        /// Provider ID (prv_...) or custom name
+        #[arg(long)]
+        provider: String,
+        #[arg(long, default_value = "apiKey")]
+        method: String,
+        #[arg(long)]
+        label: String,
+        /// Credentials JSON object (or use --fields-file -)
+        #[arg(long)]
+        fields: Option<String>,
+        /// Read credentials JSON from file or '-' for stdin
+        #[arg(long)]
+        fields_file: Option<String>,
+        /// Allowed host patterns (repeatable, e.g. --host api.github.com)
+        #[arg(long = "host")]
+        hosts: Vec<String>,
+    },
+    /// Link a saved account to an app requirement slot
+    Link {
+        #[arg(long)]
+        app: String,
+        #[arg(long, default_value = "user")]
+        scope: String,
+        #[arg(long)]
+        requirement: String,
+        #[arg(long)]
+        account: String,
+    },
+    /// Unlink an account from an app requirement slot
+    Unlink {
+        #[arg(long)]
+        app: String,
+        #[arg(long, default_value = "user")]
+        scope: String,
+        #[arg(long)]
+        requirement: String,
+        #[arg(long)]
+        account: String,
+    },
+    /// Delete a saved account
+    Delete {
+        #[arg(long)]
+        account: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ApprovalsAction {
+    /// List pending approvals and input requests
+    List,
+    /// Answer a pending approval or elicitation
+    Decide {
+        request_id: String,
+        /// accept, decline, or cancel
+        action: String,
+        #[arg(long)]
+        content: Option<String>,
+    },
+}
+
+pub async fn run(cli: Cli) -> Result<(), String> {
+    let mut config = Config::load();
+    if let Some(dir) = cli.data_dir {
+        config.data_dir = dir;
+    }
+
+    // Default command when invoked as bare `link`
+    let command = match cli.command {
+        Some(c) => c,
+        None => {
+            if std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
+                Commands::Tui
+            } else {
+                Commands::Status
+            }
+        }
+    };
+
+    // Handle commands that manage the server/daemon/TUI directly
+    match command {
+        Commands::Serve {
+            bind,
+            port,
+            approvals,
+        } => {
+            config.host = bind;
+            config.port = port;
+            config.approval_mode = approvals;
+            let engine = LinkEngine::open(config.clone())?;
+            eprintln!(
+                "link v{} listening on http://{}:{} (MCP: http://{}:{}/mcp, approvals: {:?})",
+                env!("CARGO_PKG_VERSION"),
+                config.host,
+                config.port,
+                config.host,
+                config.port,
+                config.approval_mode
+            );
+            return http::serve(engine).await;
+        }
+        Commands::Service { action } => {
+            let out = match action {
+                ServiceAction::Start {
+                    bind,
+                    port,
+                    approvals,
+                } => {
+                    config.host = bind;
+                    config.port = port;
+                    config.approval_mode = approvals;
+                    daemon::start_daemon(&config).await?
+                }
+                ServiceAction::Stop => daemon::stop_daemon(&config).await?,
+                ServiceAction::Restart {
+                    bind,
+                    port,
+                    approvals,
+                } => {
+                    config.host = bind;
+                    config.port = port;
+                    config.approval_mode = approvals;
+                    let _ = daemon::stop_daemon(&config).await;
+                    daemon::start_daemon(&config).await?
+                }
+                ServiceAction::Status => daemon::daemon_status(&config).await,
+            };
+            print_json(&out);
+            return Ok(());
+        }
+        Commands::Mcp => {
+            if let Some(ref srv) = cli.server {
+                return stdio::run_stdio_proxy(srv).await;
+            }
+            if !cli.standalone {
+                if let Some(url) = daemon::read_service_url(&config) {
+                    if daemon::probe_running_daemon(&config).await.is_some() {
+                        return stdio::run_stdio_proxy(&url).await;
+                    }
+                }
+            }
+            let engine = LinkEngine::open(config)?;
+            return stdio::run_stdio_server(engine).await;
+        }
+        Commands::Tui => {
+            let engine = LinkEngine::open(config)?;
+            return tui::run_tui(engine).await;
+        }
+        other => {
+            // If `--server` is explicitly passed (or a background daemon is running and not `--standalone`),
+            // route over HTTP so stateful operations like pending approvals work against the live daemon!
+            let remote_url = if let Some(srv) = cli.server {
+                Some(srv)
+            } else if !cli.standalone {
+                if daemon::probe_running_daemon(&config).await.is_some() {
+                    Some(daemon::read_service_url(&config).unwrap_or_else(|| config.base_url()))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let out = if let Some(url) = remote_url {
+                dispatch_remote(&url, other).await?
+            } else {
+                let engine = LinkEngine::open(config)?;
+                dispatch_local(&engine, other).await?
+            };
+            print_json(&out);
+            Ok(())
+        }
+    }
+}
+
+async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, String> {
+    match cmd {
+        Commands::Search {
+            query,
+            namespace,
+            limit,
+            offset,
+        } => {
+            let mut args = json!({});
+            if let Some(q) = query {
+                args["query"] = Value::String(q);
+            }
+            if let Some(ns) = namespace {
+                args["namespace"] = Value::String(ns);
+            }
+            if let Some(l) = limit {
+                args["limit"] = Value::from(l);
+            }
+            if let Some(o) = offset {
+                args["offset"] = Value::from(o);
+            }
+            engine.mcp_search(args).await
+        }
+        Commands::Describe { paths } => engine.mcp_describe(paths).await,
+        Commands::Call {
+            path,
+            input,
+            input_file,
+        } => {
+            let payload = read_json_input(input.as_deref(), input_file.as_deref())?;
+            let calls = if let Some(p) = path {
+                json!({ "path": p, "input": payload })
+            } else {
+                payload
+            };
+            engine.mcp_call(json!({ "calls": calls })).await
+        }
+        Commands::Execute { code, file } => {
+            let program = read_text_source(code.as_deref(), file.as_deref())?;
+            engine.mcp_execute(program).await
+        }
+        Commands::Resume {
+            request_id,
+            action,
+            content,
+            content_file,
+        } => {
+            let content_val = if content.is_some() || content_file.is_some() {
+                Some(read_json_input(
+                    content.as_deref(),
+                    content_file.as_deref(),
+                )?)
+            } else {
+                None
+            };
+            engine
+                .mcp_resume(
+                    &request_id,
+                    ResumeResponse {
+                        action,
+                        content: content_val,
+                    },
+                )
+                .await
+        }
+        Commands::Skills { app, name, file } => {
+            let mut args = json!({});
+            if let Some(a) = app {
+                args["app"] = Value::String(a);
+            }
+            if let Some(n) = name {
+                args["name"] = Value::String(n);
+            }
+            if let Some(f) = file {
+                args["file"] = Value::String(f);
+            }
+            engine.mcp_skills(args).await
+        }
+        Commands::Apps { action } => match action {
+            AppsAction::List => Ok(json!({
+                "apps": engine.db.list_apps().map_err(|e| e.to_string())?
+            })),
+            AppsAction::Get { app } => {
+                let rec = engine
+                    .db
+                    .get_app(&app)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("App '{app}' not found"))?;
+                let links = engine.db.list_account_links(&rec.id).unwrap_or_default();
+                let manifest = engine.load_app_manifest(&rec).await.ok();
+                Ok(json!({
+                    "app": rec,
+                    "links": links,
+                    "tools": manifest.as_ref().map(|m| &m.tools),
+                    "providers": manifest.as_ref().map(|m| &m.providers),
+                }))
+            }
+            AppsAction::Create {
+                name,
+                slug,
+                files,
+                no_deploy,
+            } => {
+                let src = load_source_files(&files)?;
+                engine
+                    .create_app(&name, slug.as_deref(), src, !no_deploy)
+                    .await
+            }
+            AppsAction::Source { app, out } => {
+                let rec = engine
+                    .db
+                    .get_app(&app)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("App '{app}' not found"))?;
+                let files = engine
+                    .db
+                    .get_active_source_files(&rec)
+                    .map_err(|e| e.to_string())?;
+                if let Some(out_dir) = out {
+                    write_source_dir(&out_dir, &files)?;
+                    Ok(json!({
+                        "app": rec.id,
+                        "commit": rec.head_commit,
+                        "writtenTo": out_dir,
+                        "filesCount": files.len(),
+                    }))
+                } else {
+                    Ok(json!({
+                        "app": rec.id,
+                        "commit": rec.head_commit,
+                        "files": files,
+                    }))
+                }
+            }
+            AppsAction::Commit {
+                app,
+                files,
+                message,
+                expected,
+            } => {
+                let src = load_source_files(&files)?;
+                engine
+                    .commit_app(&app, src, &message, expected.as_deref())
+                    .await
+            }
+            AppsAction::Deploy {
+                app,
+                commit,
+                files,
+                message,
+            } => {
+                let src = files.as_deref().map(load_source_files).transpose()?;
+                engine
+                    .deploy_app(&app, commit.as_deref(), src, Some(&message))
+                    .await
+            }
+            AppsAction::Rollback { app, deployment } => engine.rollback_app(&app, &deployment).await,
+            AppsAction::History { app } => {
+                let rec = engine
+                    .db
+                    .get_app(&app)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("App '{app}' not found"))?;
+                let commits = engine.db.list_commits(&rec.id, 30).unwrap_or_default();
+                let deployments = engine.db.list_deployments(&rec.id).unwrap_or_default();
+                Ok(json!({
+                    "app": rec.id,
+                    "activeDeployment": rec.active_deployment,
+                    "commits": commits,
+                    "deployments": deployments,
+                }))
+            }
+            AppsAction::Copy { app, name } => engine.copy_app(&app, &name).await,
+            AppsAction::Delete { app } => engine.delete_app(&app).await,
+            AppsAction::ImportMcp {
+                name,
+                slug,
+                url,
+                command,
+                args,
+                headers,
+            } => {
+                let hdrs = parse_headers(&headers)?;
+                let cfg = if let Some(u) = url {
+                    McpConnectorConfig::Http {
+                        url: u,
+                        headers: hdrs,
+                        auth_account_requirement: None,
+                    }
+                } else if let Some(c) = command {
+                    McpConnectorConfig::Stdio {
+                        command: c,
+                        args,
+                        env: HashMap::new(),
+                    }
+                } else {
+                    return Err("Specify either --url or --command".to_string());
+                };
+                engine.import_mcp_app(&name, slug.as_deref(), cfg).await
+            }
+            AppsAction::ImportOpenapi {
+                name,
+                slug,
+                spec_file,
+                spec_url,
+                base_url,
+                headers,
+            } => {
+                let hdrs = parse_headers(&headers)?;
+                let raw = if let Some(path) = spec_file {
+                    std::fs::read_to_string(&path)
+                        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?
+                } else if let Some(u) = spec_url {
+                    engine
+                        .http
+                        .get(&u)
+                        .send()
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .text()
+                        .await
+                        .map_err(|e| e.to_string())?
+                } else {
+                    return Err("Provide either --spec-file or --spec-url".to_string());
+                };
+                engine
+                    .import_openapi_app(&name, slug.as_deref(), &raw, base_url.as_deref(), hdrs)
+                    .await
+            }
+            AppsAction::ImportGraphql {
+                name,
+                slug,
+                endpoint,
+                headers,
+            } => {
+                let hdrs = parse_headers(&headers)?;
+                engine
+                    .import_graphql_app(&name, slug.as_deref(), &endpoint, hdrs)
+                    .await
+            }
+        },
+        Commands::Accounts { action } => match action {
+            AccountsAction::List { provider } => Ok(json!({
+                "accounts": engine.list_accounts_redacted(provider.as_deref())?
+            })),
+            AccountsAction::Add {
+                provider,
+                method,
+                label,
+                fields,
+                fields_file,
+                hosts,
+            } => {
+                let fields_val =
+                    read_json_input(fields.as_deref(), fields_file.as_deref())?;
+                let hosts_opt = if hosts.is_empty() { None } else { Some(hosts) };
+                engine
+                    .add_account(&provider, &method, &label, fields_val, hosts_opt)
+                    .await
+            }
+            AccountsAction::Link {
+                app,
+                scope,
+                requirement,
+                account,
+            } => {
+                engine
+                    .link_account_to_app(&app, &scope, &requirement, &account)
+                    .await
+            }
+            AccountsAction::Unlink {
+                app,
+                scope,
+                requirement,
+                account,
+            } => {
+                engine
+                    .unlink_account_from_app(&app, &scope, &requirement, &account)
+                    .await
+            }
+            AccountsAction::Delete { account } => {
+                engine.db.delete_account(&account).map_err(|e| e.to_string())?;
+                Ok(json!({ "deleted": account }))
+            }
+        },
+        Commands::Approvals { action } => match action {
+            ApprovalsAction::List => Ok(json!({ "pending": engine.list_pending_approvals() })),
+            ApprovalsAction::Decide {
+                request_id,
+                action,
+                content,
+            } => {
+                let content_val = content
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()
+                    .map_err(|e| format!("Invalid --content JSON: {e}"))?;
+                engine
+                    .mcp_resume(
+                        &request_id,
+                        ResumeResponse {
+                            action,
+                            content: content_val,
+                        },
+                    )
+                    .await
+            }
+        },
+        Commands::Activity { limit } => Ok(json!({
+            "calls": engine.db.list_tool_calls(limit).map_err(|e| e.to_string())?
+        })),
+        Commands::Schedules { app } => Ok(json!({
+            "schedules": engine.db.list_schedules(app.as_deref()).map_err(|e| e.to_string())?
+        })),
+        Commands::Status => Ok(engine.status_snapshot().await),
+        _ => unreachable!(),
+    }
+}
+
+async fn dispatch_remote(base_url: &str, cmd: Commands) -> Result<Value, String> {
+    let base = base_url.trim_end_matches('/');
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(320))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let resp = match cmd {
+        Commands::Status => http.get(format!("{base}/v1/status")).send().await,
+        Commands::Activity { limit } => {
+            http.get(format!("{base}/v1/activity?limit={limit}"))
+                .send()
+                .await
+        }
+        Commands::Schedules { .. } => http.get(format!("{base}/v1/schedules")).send().await,
+        Commands::Skills { app, name, file } => {
+            let mut body = json!({});
+            if let Some(a) = app {
+                body["app"] = Value::String(a);
+            }
+            if let Some(n) = name {
+                body["name"] = Value::String(n);
+            }
+            if let Some(f) = file {
+                body["file"] = Value::String(f);
+            }
+            http.post(format!("{base}/v1/skills")).json(&body).send().await
+        }
+        Commands::Search {
+            query,
+            namespace,
+            limit,
+            offset,
+        } => {
+            let mut body = json!({});
+            if let Some(q) = query {
+                body["query"] = Value::String(q);
+            }
+            if let Some(ns) = namespace {
+                body["namespace"] = Value::String(ns);
+            }
+            if let Some(l) = limit {
+                body["limit"] = Value::from(l);
+            }
+            if let Some(o) = offset {
+                body["offset"] = Value::from(o);
+            }
+            http.post(format!("{base}/v1/tools/search"))
+                .json(&body)
+                .send()
+                .await
+        }
+        Commands::Describe { paths } => {
+            http.post(format!("{base}/v1/tools/describe"))
+                .json(&json!({ "paths": paths }))
+                .send()
+                .await
+        }
+        Commands::Call {
+            path,
+            input,
+            input_file,
+        } => {
+            let payload = read_json_input(input.as_deref(), input_file.as_deref())?;
+            let calls = if let Some(p) = path {
+                json!({ "path": p, "input": payload })
+            } else {
+                payload
+            };
+            http.post(format!("{base}/v1/tools/call"))
+                .json(&json!({ "calls": calls }))
+                .send()
+                .await
+        }
+        Commands::Execute { code, file } => {
+            let program = read_text_source(code.as_deref(), file.as_deref())?;
+            http.post(format!("{base}/v1/tools/execute"))
+                .json(&json!({ "code": program }))
+                .send()
+                .await
+        }
+        Commands::Resume {
+            request_id,
+            action,
+            content,
+            content_file,
+        } => {
+            let content_val = if content.is_some() || content_file.is_some() {
+                Some(read_json_input(
+                    content.as_deref(),
+                    content_file.as_deref(),
+                )?)
+            } else {
+                None
+            };
+            http.post(format!("{base}/v1/tools/resume"))
+                .json(&json!({
+                    "requestId": request_id,
+                    "response": { "action": action, "content": content_val }
+                }))
+                .send()
+                .await
+        }
+        Commands::Approvals { action } => match action {
+            ApprovalsAction::List => http.get(format!("{base}/v1/approvals")).send().await,
+            ApprovalsAction::Decide {
+                request_id,
+                action,
+                content,
+            } => {
+                let content_val: Option<Value> = content
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()
+                    .map_err(|e| format!("Invalid --content JSON: {e}"))?;
+                http.post(format!("{base}/v1/approvals/{request_id}"))
+                    .json(&json!({ "action": action, "content": content_val }))
+                    .send()
+                    .await
+            }
+        },
+        Commands::Apps { action } => match action {
+            AppsAction::List => http.get(format!("{base}/v1/apps")).send().await,
+            AppsAction::Get { app } => http.get(format!("{base}/v1/apps/{app}")).send().await,
+            AppsAction::Create {
+                name,
+                slug,
+                files,
+                no_deploy,
+            } => {
+                let src = load_source_files(&files)?;
+                http.post(format!("{base}/v1/apps"))
+                    .json(&json!({ "name": name, "slug": slug, "files": src, "deploy": !no_deploy }))
+                    .send()
+                    .await
+            }
+            AppsAction::Source { app, out } => {
+                let r = http
+                    .get(format!("{base}/v1/apps/{app}/source"))
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let val: Value = r.json().await.map_err(|e| e.to_string())?;
+                if let Some(out_dir) = out {
+                    let files: Vec<SourceFile> =
+                        serde_json::from_value(val["files"].clone()).unwrap_or_default();
+                    write_source_dir(&out_dir, &files)?;
+                    return Ok(json!({ "writtenTo": out_dir, "filesCount": files.len() }));
+                }
+                return Ok(val);
+            }
+            AppsAction::Commit {
+                app,
+                files,
+                message,
+                expected,
+            } => {
+                let src = load_source_files(&files)?;
+                http.post(format!("{base}/v1/apps/{app}/commits"))
+                    .json(&json!({ "files": src, "message": message, "expected": expected }))
+                    .send()
+                    .await
+            }
+            AppsAction::Deploy {
+                app,
+                commit,
+                files,
+                message,
+            } => {
+                let src = files.as_deref().map(load_source_files).transpose()?;
+                http.post(format!("{base}/v1/apps/{app}/deploy"))
+                    .json(&json!({ "commit": commit, "files": src, "message": message }))
+                    .send()
+                    .await
+            }
+            AppsAction::Rollback { app, deployment } => {
+                http.post(format!("{base}/v1/apps/{app}/rollback"))
+                    .json(&json!({ "deployment": deployment }))
+                    .send()
+                    .await
+            }
+            AppsAction::History { app } => {
+                http.get(format!("{base}/v1/apps/{app}/history"))
+                    .send()
+                    .await
+            }
+            AppsAction::Copy { app, name } => {
+                http.post(format!("{base}/v1/apps/{app}/copy"))
+                    .json(&json!({ "name": name }))
+                    .send()
+                    .await
+            }
+            AppsAction::Delete { app } => {
+                http.delete(format!("{base}/v1/apps/{app}")).send().await
+            }
+            AppsAction::ImportMcp {
+                name,
+                slug,
+                url,
+                command,
+                args,
+                headers,
+            } => {
+                let hdrs = parse_headers(&headers)?;
+                http.post(format!("{base}/v1/apps/import/mcp"))
+                    .json(&json!({
+                        "name": name, "slug": slug, "url": url, "command": command, "args": args, "headers": hdrs
+                    }))
+                    .send()
+                    .await
+            }
+            AppsAction::ImportOpenapi {
+                name,
+                slug,
+                spec_file,
+                spec_url,
+                base_url,
+                headers,
+            } => {
+                let hdrs = parse_headers(&headers)?;
+                let spec = spec_file
+                    .as_deref()
+                    .map(|p| std::fs::read_to_string(p).map_err(|e| e.to_string()))
+                    .transpose()?;
+                http.post(format!("{base}/v1/apps/import/openapi"))
+                    .json(&json!({
+                        "name": name, "slug": slug, "spec": spec, "specUrl": spec_url, "baseUrl": base_url, "headers": hdrs
+                    }))
+                    .send()
+                    .await
+            }
+            AppsAction::ImportGraphql {
+                name,
+                slug,
+                endpoint,
+                headers,
+            } => {
+                let hdrs = parse_headers(&headers)?;
+                http.post(format!("{base}/v1/apps/import/graphql"))
+                    .json(&json!({
+                        "name": name, "slug": slug, "endpoint": endpoint, "headers": hdrs
+                    }))
+                    .send()
+                    .await
+            }
+        },
+        Commands::Accounts { action } => match action {
+            AccountsAction::List { provider } => {
+                let url = match provider {
+                    Some(p) => format!("{base}/v1/accounts?provider={p}"),
+                    None => format!("{base}/v1/accounts"),
+                };
+                http.get(url).send().await
+            }
+            AccountsAction::Add {
+                provider,
+                method,
+                label,
+                fields,
+                fields_file,
+                hosts,
+            } => {
+                let fields_val =
+                    read_json_input(fields.as_deref(), fields_file.as_deref())?;
+                let hosts_opt = if hosts.is_empty() { None } else { Some(hosts) };
+                http.post(format!("{base}/v1/accounts"))
+                    .json(&json!({
+                        "provider": provider, "method": method, "label": label, "fields": fields_val, "hosts": hosts_opt
+                    }))
+                    .send()
+                    .await
+            }
+            AccountsAction::Link {
+                app,
+                scope,
+                requirement,
+                account,
+            } => {
+                http.post(format!("{base}/v1/accounts/link"))
+                    .json(&json!({ "app": app, "scope": scope, "requirement": requirement, "account": account }))
+                    .send()
+                    .await
+            }
+            AccountsAction::Unlink {
+                app,
+                scope,
+                requirement,
+                account,
+            } => {
+                http.post(format!("{base}/v1/accounts/unlink"))
+                    .json(&json!({ "app": app, "scope": scope, "requirement": requirement, "account": account }))
+                    .send()
+                    .await
+            }
+            AccountsAction::Delete { account } => {
+                http.delete(format!("{base}/v1/accounts/{account}"))
+                    .send()
+                    .await
+            }
+        },
+        _ => unreachable!(),
+    }
+    .map_err(|e| format!("Request to {base} failed: {e}"))?;
+
+    let status = resp.status();
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid JSON response from {base}: {e}"))?;
+    if !status.is_success() {
+        let msg = val["error"]["message"]
+            .as_str()
+            .unwrap_or("Request failed");
+        return Err(format!("HTTP {}: {msg}", status.as_u16()));
+    }
+    Ok(val)
+}
+
+fn print_json(val: &Value) {
+    if std::io::stdout().is_terminal() {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(val).unwrap_or_else(|_| val.to_string())
+        );
+    } else {
+        println!("{}", val);
+    }
+}
+
+fn read_json_input(inline: Option<&str>, file: Option<&str>) -> Result<Value, String> {
+    if let Some(f) = file {
+        let raw = if f == "-" {
+            let mut s = String::new();
+            std::io::stdin()
+                .read_to_string(&mut s)
+                .map_err(|e| e.to_string())?;
+            s
+        } else {
+            std::fs::read_to_string(f).map_err(|e| format!("Failed to read {f}: {e}"))?
+        };
+        return serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON in {f}: {e}"));
+    }
+    if let Some(raw) = inline {
+        return serde_json::from_str(raw).map_err(|e| format!("Invalid JSON input: {e}"));
+    }
+    Ok(json!({}))
+}
+
+fn read_text_source(inline: Option<&str>, file: Option<&str>) -> Result<String, String> {
+    if let Some(f) = file {
+        if f == "-" {
+            let mut s = String::new();
+            std::io::stdin()
+                .read_to_string(&mut s)
+                .map_err(|e| e.to_string())?;
+            return Ok(s);
+        }
+        return std::fs::read_to_string(f).map_err(|e| format!("Failed to read {f}: {e}"));
+    }
+    inline
+        .map(String::from)
+        .ok_or_else(|| "Provide either --code or --file".to_string())
+}
+
+fn parse_headers(raw: &[String]) -> Result<HashMap<String, String>, String> {
+    let mut map = HashMap::new();
+    for item in raw {
+        let (k, v) = item
+            .split_once(':')
+            .ok_or_else(|| format!("Invalid --header '{item}' (expected 'Key: Value')"))?;
+        map.insert(k.trim().to_string(), v.trim().to_string());
+    }
+    Ok(map)
+}
+
+pub fn load_source_files(path: &Path) -> Result<Vec<SourceFile>, String> {
+    if path.is_file() {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+        if path.extension().and_then(|e| e.to_str()) == Some("json") {
+            let files: Vec<SourceFile> = serde_json::from_str(&raw)
+                .map_err(|e| format!("Invalid source JSON array: {e}"))?;
+            return Ok(files);
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("index.ts")
+            .to_string();
+        return Ok(vec![SourceFile {
+            path: name,
+            content: raw,
+        }]);
+    }
+    if !path.is_dir() {
+        return Err(format!("Source path '{}' does not exist", path.display()));
+    }
+    let mut out = Vec::new();
+    collect_dir_recursive(path, path, &mut out)?;
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+fn collect_dir_recursive(root: &Path, cur: &Path, out: &mut Vec<SourceFile>) -> Result<(), String> {
+    for entry in std::fs::read_dir(cur).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let p = entry.path();
+        let fname = entry.file_name();
+        let name_str = fname.to_string_lossy();
+        if matches!(name_str.as_ref(), ".git" | "node_modules" | ".DS_Store" | "target") {
+            continue;
+        }
+        if p.is_dir() {
+            collect_dir_recursive(root, &p, out)?;
+        } else if p.is_file() {
+            let rel = p
+                .strip_prefix(root)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let content = std::fs::read_to_string(&p)
+                .map_err(|e| format!("Failed to read UTF-8 source file '{rel}': {e}"))?;
+            out.push(SourceFile { path: rel, content });
+        }
+    }
+    Ok(())
+}
+
+fn write_source_dir(out_dir: &Path, files: &[SourceFile]) -> Result<(), String> {
+    if out_dir.exists() {
+        let mut entries = std::fs::read_dir(out_dir).map_err(|e| e.to_string())?;
+        if entries.next().is_some() {
+            return Err(format!(
+                "Output directory '{}' is not empty; choose an empty or new directory",
+                out_dir.display()
+            ));
+        }
+    }
+    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    for f in files {
+        let rel = Path::new(&f.path);
+        if rel.is_absolute()
+            || rel
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(format!("Unsafe source file path '{}'", f.path));
+        }
+        let dest = out_dir.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&dest, &f.content).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
