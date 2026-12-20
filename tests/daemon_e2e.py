@@ -560,6 +560,118 @@ export default defineApp({}, {tools:router({
     )
 
 
+def decision_checks():
+    from concurrent.futures import ThreadPoolExecutor
+
+    code = 'return await tools.review.approve({target:"freeze"})'
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        paused = list(pool.map(execute, [code] * 5))
+    check("6 five paused sessions coexist", len({p["requestId"] for p in paused}) == 5)
+    check(
+        "6 blocking pool remains available",
+        call("review.ping")["execution"]["value"]["value"] == 42
+        and execute("return 7")["execution"]["value"] == 7,
+    )
+    for item in paused[:-1]:
+        resume(item, "decline")
+    deploy(
+        "answers",
+        """
+import {defineApp,router,query,object} from "apps";
+export default defineApp({}, {tools:router({
+ask:query({input:object({})},async(ctx)=>{
+ const a=await ctx.elicit({message:"First",requestedSchema:{type:"object"}});
+ const b=await ctx.elicit({message:"Second",requestedSchema:{type:"object"}});
+ return [a,b];
+}),
+big:query({input:object({})},async()=>Array.from({length:1400},(_,i)=>({i,text:"雪".repeat(30)})))
+})});
+""",
+    )
+    first = call("answers.ask")
+    second = resume(first, "decline")
+    check(
+        "15 second prompt has separate identity",
+        second["requestId"] != first["requestId"]
+        and second["elicitation"]["message"] == "Second",
+    )
+    answer = resume(second, "cancel")["execution"]["value"]["value"]
+    check(
+        "15 pass through negative answers",
+        [a["action"] for a in answer] == ["decline", "cancel"],
+    )
+    check(
+        "15 approval still aborts",
+        not resume(call("review.approve", target="refuse"), "cancel")["execution"][
+            "ok"
+        ],
+    )
+    pending = call("review.approve", target="private-resume-marker")
+    other = resume(call("answers.ask"), "accept", word="saved-answer-marker")
+    import sqlite3
+
+    with contextlib.closing(sqlite3.connect(profile / "link.db")) as db:
+        records = db.execute(
+            "select payload from pending_decisions where claimed=0 and payload is not null"
+        ).fetchall()
+        check(
+            "7 pending input and answers encrypted",
+            len(records) == 2
+            and all(
+                b"private-resume-marker" not in b and b"saved-answer-marker" not in b
+                for (b,) in records
+            ),
+        )
+    big = tool("call", calls={"path": "tools.answers.big"})
+    check(
+        "48 bounded array",
+        big["structuredContent"]["truncated"]
+        and big["structuredContent"]["totalItems"] == 1400
+        and len(json.dumps(big, ensure_ascii=False).encode()) < 65536,
+    )
+    check(
+        "48 internal values intact",
+        tool("execute", code="return (await tools.answers.big({})).length")[
+            "structuredContent"
+        ]["execution"]["value"]
+        == 1400,
+    )
+    nested = tool("execute", code='return {keep:42,outer:{inside:"雪".repeat(30000)}}')[
+        "structuredContent"
+    ]
+    check(
+        "48 valid nested UTF-8",
+        nested["truncated"]
+        and nested["execution"]["value"]["keep"] == 42
+        and "truncated" in nested["execution"]["value"]["outer"]["inside"],
+    )
+    media = tool(
+        "execute",
+        code='return {type:"image",mimeType:"image/png",data:"QUJD".repeat(20000)}',
+    )
+    check("48 preserve binary blocks", media["content"][1]["data"] == "QUJD" * 20000)
+    return paused[-1], pending, other
+
+
+def decisions_after_restart(state):
+    code, pending, other = state
+    check(
+        "7 interrupted execution marked ended",
+        resume(code, "accept")["reason"] == "ended",
+    )
+    check(
+        "7 resume after restart",
+        resume(pending, "accept")["execution"]["value"]["value"]
+        == "private-resume-marker",
+    )
+    check("7 reject duplicate", resume(pending, "accept")["reason"] == "answered")
+    ans = resume(other, "accept", word="next")["execution"]["value"]["value"]
+    check(
+        "7 recovered indexed answers",
+        [a["content"]["word"] for a in ans] == ["saved-answer-marker", "next"],
+    )
+
+
 def run():
     approvals()
     runtime_checks()
@@ -586,8 +698,10 @@ with tempfile.TemporaryDirectory(prefix="link-acceptance-") as tmp:
     }
     with service():
         run()
+        pending_state = decision_checks()
     env["LINK_ACTIVITY"] = "off"
     with service():
+        decisions_after_restart(pending_state)
         before = api("/v1/activity")["calls"]
         call("review.missing", probe="secret")
         check("10 disabled activity unchanged", api("/v1/activity")["calls"] == before)

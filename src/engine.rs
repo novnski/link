@@ -1,3 +1,5 @@
+#[path = "decisions.rs"]
+mod decisions;
 use crate::builtin::builtin_tools;
 use crate::builtin::skills::builtin_skills;
 use crate::config::{ApprovalMode, Config};
@@ -54,19 +56,25 @@ pub struct PendingSummary {
     pub expires_at: i64,
 }
 
+#[derive(Serialize, Deserialize)]
 enum PendingKind {
     DirectCall {
         app_id: String,
         tool_name: String,
         input: Value,
         is_approval: bool,
+        approved: bool,
+        answers: Vec<Value>,
+        deployment: Option<String>,
     },
+    #[serde(skip)]
     CodeMode {
         answer_tx: oneshot::Sender<ResumeResponse>,
         next_rx: mpsc::Receiver<CodeModeStep>,
     },
 }
 
+#[derive(Serialize, Deserialize)]
 struct PendingRequest {
     summary: PendingSummary,
     kind: PendingKind,
@@ -222,6 +230,7 @@ pub struct LinkEngine {
     pub gateway: Arc<crate::gateway::Gateway>,
     pub db: Database,
     pub vault: Vault,
+    workers: Arc<tokio::sync::Semaphore>,
     http_client: Arc<OnceLock<reqwest::Client>>,
     catalog_cache: Arc<RwLock<HashMap<String, CachedAppCatalog>>>,
     pending: Arc<Mutex<HashMap<String, PendingRequest>>>,
@@ -274,12 +283,14 @@ impl LinkEngine {
             config,
             db,
             vault,
+            workers: Arc::new(tokio::sync::Semaphore::new(16)),
             http_client: Arc::new(OnceLock::new()),
             catalog_cache: Arc::new(RwLock::new(HashMap::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
             finished_requests: Default::default(),
         };
         engine.migrate_connectors()?;
+        engine.restore_decisions()?;
         engine.ensure_builtin_app()?;
         engine.db.shrink_memory();
         crate::runtime::reclaim_allocator_memory();
@@ -305,12 +316,14 @@ impl LinkEngine {
             config,
             db,
             vault,
+            workers: Arc::new(tokio::sync::Semaphore::new(16)),
             http_client: Arc::new(OnceLock::new()),
             catalog_cache: Arc::new(RwLock::new(HashMap::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
             finished_requests: Default::default(),
         };
         engine.migrate_connectors()?;
+        engine.restore_decisions()?;
         engine.ensure_builtin_app()?;
         engine.db.shrink_memory();
         crate::runtime::reclaim_allocator_memory();
@@ -1729,12 +1742,12 @@ impl LinkEngine {
         {
             Ok(ToolExecOutcome::Completed(value)) => Ok(json!({"ok":true,"value":value})),
             Ok(ToolExecOutcome::ApprovalRequired { message }) => {
-                self.pause_direct(&path, input, message, None)
+                self.pause_direct(&path, input, message, None, false, vec![])
             }
             Ok(ToolExecOutcome::InputRequired {
                 message,
                 requested_schema,
-            }) => self.pause_direct(&path, input, message, Some(requested_schema)),
+            }) => self.pause_direct(&path, input, message, Some(requested_schema), false, vec![]),
             Err(error) => Err(error),
         }
         .unwrap_or_else(|error| json!({"ok":false,"error":error}));
@@ -1767,8 +1780,15 @@ impl LinkEngine {
         input: Value,
         message: String,
         schema: Option<Value>,
+        approved: bool,
+        answers: Vec<Value>,
     ) -> Result<Value, String> {
         let (app_id, tool_name) = self.resolve_path_ids(path)?;
+        let deployment = self
+            .db
+            .get_app(&app_id)
+            .map_err(|e| e.to_string())?
+            .and_then(|a| a.active_deployment);
         let is_approval = schema.is_none();
         let (req_id, status) = if is_approval {
             (new_approval_id(), "approval-required")
@@ -1793,7 +1813,7 @@ impl LinkEngine {
         } else {
             reply["tool"] = json!({"app":app_id,"tool":tool_name});
         }
-        self.pending.lock().unwrap().insert(
+        self.remember(
             req_id,
             PendingRequest {
                 summary,
@@ -1802,10 +1822,13 @@ impl LinkEngine {
                     tool_name,
                     input,
                     is_approval,
+                    approved,
+                    answers,
+                    deployment,
                 },
                 busy: false,
             },
-        );
+        )?;
         Ok(reply)
     }
 
@@ -1828,16 +1851,28 @@ impl LinkEngine {
             step_tx: step_tx.clone(),
         });
 
-        tokio::task::spawn_blocking(move || {
-            let code = crate::ts_strip::strip_typescript(&code);
-            let res = execute_code_mode(&code, bridge, max_calls, mem_limit, timeout_ms);
-            let payload = json!({
-                "status": "completed",
-                "execution": res,
-                "unavailableApps": [],
-            });
-            let _ = step_tx.blocking_send(CodeModeStep::Completed(payload));
-        });
+        let permit = self
+            .workers
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| "Code mode capacity reached. Resolve pending requests and retry.")?;
+        let runtime = tokio::runtime::Handle::current();
+        std::thread::Builder::new()
+            .name("link-execute".into())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                let _permit = permit;
+                let _entered = runtime.enter();
+                let code = crate::ts_strip::strip_typescript(&code);
+                let res = execute_code_mode(&code, bridge, max_calls, mem_limit, timeout_ms);
+                let payload = json!({
+                    "status": "completed",
+                    "execution": res,
+                    "unavailableApps": [],
+                });
+                let _ = step_tx.blocking_send(CodeModeStep::Completed(payload));
+            })
+            .map_err(|e| e.to_string())?;
 
         match tokio::time::timeout(Duration::from_millis(timeout_ms), step_rx.recv()).await {
             Ok(Some(CodeModeStep::Completed(payload))) => Ok(payload),
@@ -1860,7 +1895,7 @@ impl LinkEngine {
                     message: message.clone(),
                     expires_at,
                 };
-                self.pending.lock().unwrap().insert(
+                self.remember(
                     request_id.clone(),
                     PendingRequest {
                         summary,
@@ -1870,7 +1905,7 @@ impl LinkEngine {
                         },
                         busy: false,
                     },
-                );
+                )?;
                 Ok(format_pause_payload(
                     &status,
                     &request_id,
@@ -1923,6 +1958,12 @@ impl LinkEngine {
         let extracted = {
             let mut map = self.pending.lock().unwrap();
             if let Some(existing) = map.get_mut(request_id) {
+                if !self.claim_decision(request_id)? {
+                    map.remove(request_id);
+                    return Ok(
+                        json!({"status":"unavailable","reason":"answered","requestId":request_id}),
+                    );
+                }
                 if existing.busy {
                     return Ok(json!({
                         "status": "busy",
@@ -1962,8 +2003,11 @@ impl LinkEngine {
                 tool_name,
                 input,
                 is_approval,
+                approved,
+                mut answers,
+                deployment,
             } => {
-                if response.action != "accept" {
+                if is_approval && response.action != "accept" {
                     return Ok(json!({
                         "status": "completed",
                         "execution": {
@@ -1986,16 +2030,22 @@ impl LinkEngine {
                     .map_err(|e| e.to_string())?
                     .ok_or_else(|| format!("App '{app_id}' no longer exists"))?;
                 let path = format!("tools.{}.{}", app.slug, tool_name);
-                let elicit_ans = if is_approval {
-                    None
-                } else {
-                    Some(json!({
-                        "action": response.action,
-                        "content": response.content.unwrap_or_else(|| json!({}))
-                    }))
-                };
+                if deployment != app.active_deployment {
+                    return Ok(
+                        json!({"status":"unavailable","reason":"deployment-changed","requestId":request_id}),
+                    );
+                }
+                let approved = approved || is_approval;
+                if !is_approval {
+                    answers.push(json!({"action":response.action,"content":if response.action=="accept"{response.content.unwrap_or_else(||json!({}))}else{json!({})}}));
+                }
                 match self
-                    .invoke_tool_path(&path, input.clone(), is_approval, elicit_ans)
+                    .invoke_tool_path(
+                        &path,
+                        input.clone(),
+                        approved,
+                        Some(Value::Array(answers.clone())),
+                    )
                     .await
                 {
                     Ok(ToolExecOutcome::Completed(val)) => Ok(json!({
@@ -2010,41 +2060,14 @@ impl LinkEngine {
                     Ok(ToolExecOutcome::InputRequired {
                         message,
                         requested_schema,
-                    }) => {
-                        let new_id = new_elicitation_id();
-                        let expires_at = (Utc::now().timestamp() + APPROVAL_TTL_SECS) * 1000;
-                        let summary = PendingSummary {
-                            request_id: new_id.clone(),
-                            status: "input-required".to_string(),
-                            app: app_id.clone(),
-                            tool: tool_name.clone(),
-                            message: message.clone(),
-                            expires_at,
-                        };
-                        self.pending.lock().unwrap().insert(
-                            new_id.clone(),
-                            PendingRequest {
-                                summary,
-                                kind: PendingKind::DirectCall {
-                                    app_id: app_id.clone(),
-                                    tool_name: tool_name.clone(),
-                                    input,
-                                    is_approval: false,
-                                },
-                                busy: false,
-                            },
-                        );
-                        Ok(format_pause_payload(
-                            "input-required",
-                            &new_id,
-                            expires_at,
-                            &app_id,
-                            &tool_name,
-                            &message,
-                            requested_schema,
-                            Value::Null,
-                        ))
-                    }
+                    }) => self.pause_direct(
+                        &path,
+                        input,
+                        message,
+                        Some(requested_schema),
+                        approved,
+                        answers,
+                    ),
                     Ok(ToolExecOutcome::ApprovalRequired { message }) => Ok(json!({
                         "status": "completed",
                         "execution": {
@@ -2096,7 +2119,7 @@ impl LinkEngine {
                             message: message.clone(),
                             expires_at,
                         };
-                        self.pending.lock().unwrap().insert(
+                        self.remember(
                             next_id.clone(),
                             PendingRequest {
                                 summary,
@@ -2106,7 +2129,7 @@ impl LinkEngine {
                                 },
                                 busy: false,
                             },
-                        );
+                        )?;
                         Ok(format_pause_payload(
                             &status,
                             &next_id,
@@ -2141,7 +2164,11 @@ impl LinkEngine {
     }
 
     fn prune_expired_pending(&self) {
-        let now_ms = Utc::now().timestamp() * 1000;
+        let now_ms = Utc::now().timestamp_millis();
+        let _ = self
+            .db
+            .lock()
+            .execute("DELETE FROM pending_decisions WHERE expires<=?", [now_ms]);
         let mut map = self.pending.lock().unwrap();
         let mut expired_ids = Vec::new();
         for (id, req) in map.iter() {

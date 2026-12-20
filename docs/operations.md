@@ -84,3 +84,13 @@ Discover `coreTools.connections.authStatus`, `coreTools.connections.refreshToken
 The gateway has no product analytics or account sign-up. `LINK_ACTIVITY=off` disables local call history. When enabled, local history retains up to 5,000 calls. Each entry includes timing, outcome, up to 24 argument names and types, and a standardized failure summary. Argument values, raw exception messages and result bodies are omitted. The gateway still stores the configuration, keys, app data and renewal records needed for operation. Downstream programs have their own privacy and network behavior.
 
 Use only trusted local apps and connectors. The saved-connection vault and controls apply to saved profiles. Native app-import paths have separate limitations tracked in [the issue list](https://github.com/novnski/link/issues). Keep sensitive configuration out of app source, CLI arguments, logs and screenshots.
+
+## Pending requests and output limits
+
+Direct approvals and input requests are sealed in the profile database for 15 minutes. Each decision can be claimed once. A deployment change invalidates the request. A restart ends paused JavaScript programs and reports `ended` on resume. Link runs up to 16 code-mode workers separately from the blocking pool.
+
+Direct calls replay the handler using the ordered answers to earlier `ctx.elicit` prompts. Make work before each prompt idempotent and place irreversible changes after the last answer. Handle `decline` and `cancel` explicitly. Declining approval aborts the operation.
+
+`LINK_MCP_MAX_RESULT_BYTES` controls the text and structured result budget for MCP call, execute and resume. The default is 65,536 bytes. Zero disables compaction. Intermediate JavaScript results and binary media blocks retain their contents. For large responses use execute to return only the rows or fields you need.
+
+For OAuth providers with separate HTTPS origins, set `LINK_OAUTH_ENDPOINTS` to a JSON object mapping each exact issuer to its permitted endpoint URLs, for example `{"https://login.example.org":["https://api.example.org/token"]}`. Only add endpoints verified with the provider. Loopback HTTP remains restricted to the issuer origin.

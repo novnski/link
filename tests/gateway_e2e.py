@@ -314,6 +314,21 @@ with tempfile.TemporaryDirectory(prefix="executor-private-fixture-") as tmp:
         )
         return json.loads(proc.stdout)
 
+    split="https://login.example.invalid"
+    other="https://api.example.invalid/token"
+    def change_origins(origin,token_url):
+        with sqlite3.connect(folder/"data.db") as cfg:
+            cfg.execute("UPDATE oauth_client SET origin_issuer=?,authorization_url=?,token_url=?",(origin,origin+"/authorize",token_url))
+    change_origins(split,other)
+    try:
+        cli("import-executor","--from",str(folder),"--dry-run")
+        raise AssertionError("unapproved issuer")
+    except subprocess.CalledProcessError:
+        require(True,"17_split_refused_by_default")
+    env["LINK_OAUTH_ENDPOINTS"]=json.dumps({split:[other]})
+    require(cli("import-executor","--from",str(folder),"--dry-run")["connections"]==1,"17_explicit_split_client")
+    env.pop("LINK_OAUTH_ENDPOINTS")
+    change_origins(issuer,issuer+"/token")
     summary = cli("import-executor", "--from", str(folder), "--dry-run")
     require(
         summary["connections"] == 1 and not (dest / "gateway.token").exists(),

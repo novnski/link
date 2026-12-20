@@ -182,17 +182,94 @@ async fn dispatch_mcp_tool(engine: &LinkEngine, name: &str, args: Value) -> Valu
     };
 
     match res {
-        Ok(val) => format_mcp_tool_success(val),
+        Ok(val) => format_mcp_tool_success(
+            val,
+            if matches!(name, "call" | "execute" | "resume") {
+                engine.config.max_result_bytes
+            } else {
+                0
+            },
+        ),
         Err(msg) => tool_error_result(&msg),
     }
 }
 
+/// Compact only at the agent boundary. The script bridge always receives the
+/// full result, and hoisted media is never sliced.
+fn compact_result(value: &mut Value, limit: usize) {
+    if limit == 0 || value["status"] != "completed" {
+        return;
+    }
+    let original = value.to_string().len();
+    let budget = limit.saturating_sub(96) / 2;
+    if original <= budget {
+        return;
+    }
+    let pointer = if value.pointer("/execution/value/value").is_some() {
+        "/execution/value/value"
+    } else {
+        "/execution/value"
+    };
+    let mut summary = json!({"truncated":true,"originalBytes":original,"hint":"Use execute to filter or paginate before returning data."});
+    fn reduce(v: &mut Value, n: usize) {
+        match v {
+            Value::String(s) if s.len() > n => {
+                let size = s.len();
+                s.truncate(s.floor_char_boundary(n));
+                s.push_str(&format!(" [truncated {} bytes]", size - s.len()));
+            }
+            Value::Object(m) => {
+                let each = n / m.len().max(1);
+                for item in m.values_mut() {
+                    reduce(item, each)
+                }
+            }
+            Value::Array(a) => {
+                let total = a.len();
+                let mut remaining = n;
+                let mut keep = 0;
+                for item in a.iter() {
+                    let bytes = item.to_string().len() + 1;
+                    if bytes > remaining {
+                        break;
+                    }
+                    remaining -= bytes;
+                    keep += 1;
+                }
+                a.truncate(keep);
+                if total > keep {
+                    a.push(json!({"truncated":true,"totalItems":total,"shownItems":keep}));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(v) = value.pointer_mut(pointer) {
+        if let Some(a) = v.as_array() {
+            summary["totalItems"] = json!(a.len())
+        }
+        reduce(v, budget.saturating_sub(420) / 2);
+        if let Some(a) = v.as_array() {
+            summary["shownItems"] = json!(a.len().saturating_sub(usize::from(
+                a.last().is_some_and(|v| v["truncated"] == true)
+            )))
+        }
+    }
+    for (k, v) in summary.as_object().unwrap() {
+        value[k] = v.clone()
+    }
+    if value.to_string().len() > budget {
+        *value = summary
+    }
+}
+
 /// Format an MCP tool result with native media/resource block extraction (1:1 Executor spec).
-fn format_mcp_tool_success(mut value: Value) -> Value {
+fn format_mcp_tool_success(mut value: Value, limit: usize) -> Value {
     let mut media_blocks: Vec<Value> = Vec::new();
     let mut dedup: HashMap<String, usize> = HashMap::new();
     extract_media_blocks(&mut value, &mut media_blocks, &mut dedup);
 
+    compact_result(&mut value, limit);
     let text_json = serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string());
     let mut content = Vec::with_capacity(1 + media_blocks.len());
     content.push(json!({ "type": "text", "text": text_json }));

@@ -540,6 +540,7 @@ globalThis.__exec_error = null;
   const isSchedule = {is_schedule};
   const approvalApproved = {approval_approved};
   const elicitationAnswer = {elicitation_answer};
+  let answerIndex=0;
 
   function makeFetch() {{
     return async function(url, init = {{}}) {{
@@ -626,7 +627,9 @@ globalThis.__exec_error = null;
     app: {{ accounts: {app_accounts} }},
     user: {{ accounts: {user_accounts} }},
     async elicit(req) {{
-      if (elicitationAnswer !== null) return elicitationAnswer;
+      if (Array.isArray(elicitationAnswer)) {{
+        if (answerIndex < elicitationAnswer.length) return elicitationAnswer[answerIndex++];
+      }} else if (elicitationAnswer !== null) return elicitationAnswer;
       const err = new Error("__LINK_ELICIT__");
       err._elicit = req;
       throw err;

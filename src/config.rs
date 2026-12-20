@@ -32,6 +32,7 @@ pub struct Config {
     pub port: u16,
     pub approval_mode: ApprovalMode,
     pub max_tool_calls: usize,
+    pub max_result_bytes: usize,
     pub timeout_ms: u64,
     pub js_memory_limit_bytes: usize,
     pub encryption_key_hex: Option<String>,
@@ -82,6 +83,9 @@ impl Config {
             port,
             approval_mode,
             max_tool_calls,
+            max_result_bytes: env_first(&["LINK_MCP_MAX_RESULT_BYTES"])
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(65536),
             timeout_ms,
             js_memory_limit_bytes,
             encryption_key_hex,

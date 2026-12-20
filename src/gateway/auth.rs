@@ -78,10 +78,19 @@ fn iso(time: Option<i64>) -> Value {
 }
 pub fn validate(g: &Grant) -> Result<()> {
     let issuer = Url::parse(&g.issuer).map_err(|_| "invalid_issuer")?;
+    let exceptions = std::env::var("LINK_OAUTH_ENDPOINTS")
+        .ok()
+        .and_then(|s| serde_json::from_str::<HashMap<String, Vec<String>>>(&s).ok())
+        .unwrap_or_default();
     for target in [&g.authorize, &g.token, &g.issuer] {
         let endpoint = Url::parse(target).map_err(|_| "invalid_endpoint")?;
         if !access::safe_endpoint(&endpoint)
-            || endpoint.origin() != issuer.origin()
+            || (endpoint.origin() != issuer.origin()
+                && !(issuer.scheme() == "https"
+                    && endpoint.scheme() == "https"
+                    && exceptions
+                        .get(&g.issuer)
+                        .is_some_and(|list| list.contains(target))))
             || endpoint.fragment().is_some()
         {
             return Err("invalid_provider".into());

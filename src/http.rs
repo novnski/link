@@ -78,6 +78,13 @@ pub async fn serve(engine: LinkEngine) -> Result<(), String> {
 
     let _registration = crate::cli::daemon::publish(&engine.config)?;
     spawn_scheduler(engine.clone());
+    let cleanup = engine.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            cleanup.list_pending_approvals();
+        }
+    });
 
     let app = build_router(engine);
     axum::serve(listener, app)
