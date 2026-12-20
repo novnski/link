@@ -1,0 +1,74 @@
+name: Link CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: link-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gateway:
+    name: Gateway · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      LINK_KEY_STORAGE: file
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select stable Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Cache Rust dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/debug
+          key: link-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-v1
+      - name: Check formatting
+        if: runner.os == 'macOS'
+        run: cargo +stable fmt --all -- --check
+      - name: Build gateway and CLI
+        run: cargo +stable build --locked
+      - name: Exercise the compiled CLI, TUI and gateway
+        run: cargo +stable test --locked --all-targets
+      - name: Lint all Rust targets
+        if: runner.os == 'macOS'
+        run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - uses: actions/setup-python@v5
+        if: runner.os != 'Windows'
+        with:
+          python-version: '3.12'
+      - name: Exercise scoped access, clients, approvals and MCP
+        if: runner.os != 'Windows'
+        run: python tests/final_e2e.py target/debug/link target/final-e2e.json
+      - name: Exercise provider and credential flows
+        if: runner.os != 'Windows'
+        run: python tests/gateway_e2e.py target/debug/link --output target/gateway-e2e.json
+      - name: Save sanitized end-to-end receipts
+        if: runner.os != 'Windows' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: link-e2e-${{ runner.os }}
+          path: target/*-e2e.json
+          if-no-files-found: ignore
+          retention-days: 7
