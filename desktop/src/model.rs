@@ -121,8 +121,10 @@ pub struct Catalog {
     pub version: String,
     pub revision: String,
     pub servers: Vec<Server>,
-    #[serde(skip)]
+    #[serde(default)]
     pub endpoint: String,
+    #[serde(default)]
+    pub context: Option<String>,
 }
 #[derive(Deserialize, Default)]
 #[serde(default)]

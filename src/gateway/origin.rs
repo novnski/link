@@ -107,7 +107,7 @@ impl PublicOrigin {
 pub fn browser_path(path: &str) -> bool {
     matches!(
         path,
-        "/session" | "/sso/start" | "/sso/callback" | "/sso/account"
+        "/session" | "/sso/start" | "/sso/callback" | "/sso/account" | "/console" | "/console/api"
     ) || path.starts_with("/review/")
         || path.starts_with("/oauth/start/")
         || path.starts_with("/approve/")

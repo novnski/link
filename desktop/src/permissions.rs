@@ -48,11 +48,13 @@ struct Action {
 fn actions(server: &Server, index: usize, online: bool) -> Vec<Action> {
     let mut items = Vec::with_capacity(5);
     if online {
-        items.push(Action {
-            cmd: Command::Refresh(index),
-            title: "Refresh tools",
-            icon: Icon::Reload,
-        });
+        if !gateway::paired() {
+            items.push(Action {
+                cmd: Command::Refresh(index),
+                title: "Refresh tools",
+                icon: Icon::Reload,
+            });
+        }
         let a = &server.auth;
         if a.can_refresh && (!a.pending() || a.waiting()) {
             items.push(Action {
@@ -72,11 +74,13 @@ fn actions(server: &Server, index: usize, online: bool) -> Vec<Action> {
                 });
             }
         }
-        items.push(Action {
-            cmd: Command::Access(Target::Server(index)),
-            title: "Default tool access",
-            icon: Icon::Shield,
-        });
+        if !gateway::paired() {
+            items.push(Action {
+                cmd: Command::Access(Target::Server(index)),
+                title: "Default tool access",
+                icon: Icon::Shield,
+            });
+        }
     }
     items.push(Action {
         cmd: Command::Copy(Target::Server(index)),

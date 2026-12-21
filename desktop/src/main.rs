@@ -189,6 +189,7 @@ impl Panel {
     }
     fn receive(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
+            Update::SignIn(url) => cx.open_url(&url),
             Update::Catalog(next) => {
                 let previous = std::mem::replace(&mut self.catalog, next);
                 self.online = true;
@@ -197,7 +198,8 @@ impl Panel {
                     self.busy = None;
                     self.note("Connections reloaded", cx);
                 }
-                if self.catalog.revision == previous.revision
+                if !gateway::paired()
+                    && self.catalog.revision == previous.revision
                     && self.catalog.endpoint == previous.endpoint
                 {
                     return;
@@ -229,6 +231,12 @@ impl Panel {
                 }
             }
             Update::Offline => {
+                if gateway::paired() {
+                    self.catalog = Catalog::default();
+                    self.selected = None;
+                    self.expanded = None;
+                    self.rebuild(false);
+                }
                 self.online = false;
                 self.loaded = true;
                 self.busy = None;
@@ -468,6 +476,9 @@ impl Panel {
                 if matches!(self.popup, Some(Overlay::Actions { .. })) {
                     self.popup = None
                 }
+            }
+            Command::Access(_) | Command::Refresh(_) if gateway::paired() => {
+                self.note("Use the gateway console to request changes", cx);
             }
             Command::Access(t) => {
                 self.selected = Some(t);
@@ -715,7 +726,13 @@ impl Render for Panel {
                     cx.notify();
                 }
             }))
-            .on_action(cx.listener(|p, _: &Workspace, _, _| {
+            .on_action(cx.listener(|p, _: &Workspace, _, cx| {
+                if gateway::paired() {
+                    if let Some((origin, _)) = p.catalog.endpoint.split_once("/mcp/") {
+                        cx.open_url(&format!("{origin}/console"))
+                    }
+                    return;
+                }
                 #[cfg(target_os = "macos")]
                 gateway::workspace(p.selected.and_then(|t| {
                     if matches!(t, Target::Tool(_, _)) {

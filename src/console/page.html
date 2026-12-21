@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="link-csrf" content="__LINK_CSRF__">
+<title>Link · Shared gateway</title>
+<style nonce="__NONCE__">__CSS__</style>
+</head>
+<body>
+<a class="skip" href="#work">Skip to workspace</a>
+<header>
+<div class="frame">
+<div class="top">
+<svg class="mark" viewBox="0 0 40 40" aria-hidden="true">
+<rect width="40" height="40" rx="10" fill="#20212a"/>
+<path d="M6 10h9l10 10m-19 0h28M6 30h9l10-10" stroke="#fafaff" stroke-width="4" fill="none" stroke-linejoin="round"/>
+</svg>
+<div class="host"><b id="host">Link</b><span id="account">Checking your session…</span></div>
+<button class="ghost" id="logout">Sign out</button>
+</div>
+<nav aria-label="Gateway">
+<a href="#connections">Connections</a>
+<a href="#requests" aria-label="Requests">Requests <span id="count"></span></a>
+<a href="#skills">Skills</a>
+</nav>
+</div>
+</header>
+<main id="work" class="frame" tabindex="-1">
+<p role="status" id="status" hidden></p>
+<div id="view"><p>Loading gateway…</p></div>
+<noscript>Enable JavaScript to use the console. The command line remains available.</noscript>
+</main>
+<footer class="frame">
+<details><summary>Gateway &amp; help</summary><p id="details"></p>
+<p>Updates here affect the server. Check local skill copies with <code>mlink skills status</code> on your computer.</p>
+<a rel="noreferrer" href="https://github.com/novnski/link/blob/main/docs/operations.md">Setup and recovery guide</a>
+</details>
+</footer>
+<script nonce="__NONCE__">__JS__</script>
+</body></html>

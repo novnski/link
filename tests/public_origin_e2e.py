@@ -125,7 +125,7 @@ with tempfile.TemporaryDirectory() as tmp, Hub(tmp, sys.argv[1]) as h:
         h.check(
             "private form",
             meta["Cache-Control"] == "no-store"
-            and meta["Referrer-Policy"] == "no-referrer",
+            and meta["Referrer-Policy"] == "strict-origin",
         )
         csrf = re.search(rb'name=csrf value="([a-f0-9]+)"', page)[1].decode()
         fake = secrets.token_hex(32)

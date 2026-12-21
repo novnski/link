@@ -162,6 +162,23 @@ impl Backend {
     pub async fn manage(&self, op: &str, args: Value) -> Result<Value, String> {
         match self {
             Self::Remote { base, client } => {
+                if let Some(origin) = base.strip_suffix("/client") {
+                    if !matches!(op, "auth/refresh" | "auth/cancel") {
+                        return Err("This operation requires a local operator".into());
+                    }
+                    let mut payload = args;
+                    if payload["mode"] == "browser" {
+                        payload["mode"] = serde_json::json!("link")
+                    }
+                    let data = crate::cli::gateway::post(client, origin, op, payload).await?;
+                    if let Some(url) = data["authUrl"].as_str() {
+                        if !url.starts_with(&format!("{origin}/oauth/start/")) {
+                            return Err("Unexpected sign-in origin".into());
+                        }
+                        crate::gateway::auth::open_url(url).await?;
+                    }
+                    return Ok(data);
+                }
                 crate::cli::gateway::post(client, base, op, args).await
             }
             Self::Local(e) => match op {

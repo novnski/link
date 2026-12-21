@@ -197,9 +197,10 @@ async function serve(s, keys, store) {
       res.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
         "content-security-policy":
-          "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'",
+          "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self' " +
+          new URL(client.redirectUri).origin,
         "cache-control": "no-store",
-        "referrer-policy": "no-referrer",
+        "referrer-policy": "strict-origin",
         "x-content-type-options": "nosniff",
       });
       res.end(

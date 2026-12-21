@@ -1,5 +1,6 @@
 pub(crate) mod clients;
 pub mod daemon;
+mod desktop;
 pub(crate) mod gateway;
 pub(crate) mod installation;
 #[cfg(target_os = "macos")]
@@ -207,7 +208,11 @@ pub enum Commands {
         connection: String,
     },
     /// Open the installed GPUI desktop client.
-    Desktop,
+    Desktop {
+        /// Internal desktop stdio projection, accepts a paired name only.
+        #[arg(long, hide = true)]
+        request: bool,
+    },
     /// Inspect or renew downstream credentials on the running gateway.
     Auth {
         #[command(subcommand)]
@@ -758,6 +763,12 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         print_json(&remotes::manage(&config, action).await?);
         return Ok(());
     }
+    if let Commands::Desktop { request } = command {
+        if cli.standalone || cli.server.is_some() {
+            return Err("Use --remote NAME or a local desktop".into());
+        }
+        return desktop::start(&config, cli.remote.as_deref(), request).await;
+    }
     let local_only = matches!(
         command,
         Commands::Serve { .. }
@@ -766,7 +777,6 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             | Commands::Clients
             | Commands::Connect { .. }
             | Commands::Disconnect { .. }
-            | Commands::Desktop
             | Commands::ImportExecutor { .. }
     );
     let client_setup = matches!(
@@ -946,23 +956,6 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         return crate::gateway::terminal::run(socket)
             .await
             .map_err(|_| "The sign-in session is unavailable".into());
-    }
-    if matches!(command, Commands::Desktop) {
-        if cli.server.is_some() {
-            return Err("The desktop client uses a local Link profile".into());
-        }
-        let status = std::process::Command::new("/usr/bin/open")
-            .env_remove("LINK_GATEWAY_TOKEN")
-            .env_remove("LINK_GATEWAY_TOKEN_FILE")
-            .args(["-a", "/Applications/Link.app", "--env"])
-            .arg(format!("LINK_DATA_DIR={}", config.data_dir.display()))
-            .status()
-            .map_err(|_| "Install Link.app on macOS first")?;
-        return if status.success() {
-            Ok(())
-        } else {
-            Err("Cannot open Link.app".into())
-        };
     }
     if !cli.standalone
         && cli.server.is_none()

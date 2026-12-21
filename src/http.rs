@@ -952,7 +952,10 @@ async fn client_tui(
         apps,
         accounts: vec![],
         activity: vec![],
-        servers: vec![],
+        servers: match e.client_catalog() {
+            Ok(servers) => servers,
+            Err(_) => return StatusCode::FORBIDDEN.into_response(),
+        },
         pending: e.list_pending_approvals(),
         memory: 0,
         revision: e.gateway.auth.revision.borrow().clone(),

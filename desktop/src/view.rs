@@ -307,21 +307,30 @@ impl Panel {
                 d.hit(rect(9., 7., 35., 34.), "Exit full screen", Command::Zoom);
             }
         }
-        let mark = (width / 2. - 28.).floor();
-        d.icon(mark, 24., 21., Icon::LinkBase, p.accent);
-        d.icon(
-            mark,
-            24.,
-            21.,
-            Icon::LinkTop,
-            if p.dark { 0x93cfffff } else { 0x2376caff },
-        );
-        d.text(
-            rect(mark + 27., 0., 70., 48.),
-            "Link",
-            font(15.).bold(),
-            p.text,
-        );
+        if let Some(context) = &self.catalog.context {
+            d.text(
+                rect(130., 0., width - 316., 48.),
+                context,
+                font(13.).medium().center(),
+                p.text,
+            );
+        } else {
+            let mark = (width / 2. - 28.).floor();
+            d.icon(mark, 24., 21., Icon::LinkBase, p.accent);
+            d.icon(
+                mark,
+                24.,
+                21.,
+                Icon::LinkTop,
+                if p.dark { 0x93cfffff } else { 0x2376caff },
+            );
+            d.text(
+                rect(mark + 27., 0., 70., 48.),
+                "Link",
+                font(15.).bold(),
+                p.text,
+            );
+        }
         let status = if self.online {
             "Gateway online"
         } else if self.loaded {
@@ -537,7 +546,11 @@ impl Panel {
         } else if !self.online {
             d.text(
                 rect(l.pad, y, w - 2. * l.pad, 44.),
-                "Waiting for the local gateway…",
+                if gateway::paired() {
+                    "Waiting for the selected gateway…"
+                } else {
+                    "Waiting for the local gateway…"
+                },
                 font(12.),
                 p.warning,
             );
@@ -733,6 +746,9 @@ impl Panel {
             font(12.5).medium(),
             p.secondary,
         );
+        if gateway::paired() {
+            return;
+        }
         d.icon(
             slot.right() - 18.,
             cy,
@@ -951,14 +967,16 @@ impl Panel {
             p.secondary,
         );
         if self.online {
-            self.button(
-                d,
-                rect(right - 115., y + 8., 115., 30.),
-                "Refresh tools",
-                Command::Refresh(i),
-                false,
-                p,
-            );
+            if !gateway::paired() {
+                self.button(
+                    d,
+                    rect(right - 115., y + 8., 115., 30.),
+                    "Refresh tools",
+                    Command::Refresh(i),
+                    false,
+                    p,
+                );
+            }
             if s.auth.can_refresh {
                 let title = if s.auth.can_refresh_silently && !s.auth.pending() {
                     "Sign in again"

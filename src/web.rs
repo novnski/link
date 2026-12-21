@@ -95,10 +95,36 @@ impl LinkEngine {
     }
 }
 pub(crate) fn page(html: String) -> Response {
-    let mut response=Html(format!(r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Link · Review request</title><style>body{{font:16px system-ui;margin:8vh auto;max-width:36rem;padding:1rem;color:#152941}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;background:#eff4f6;padding:1rem}}button,input,textarea{{font:inherit;padding:.65rem;border:1px solid #889bab;border-radius:.4rem;margin:.35rem}}input,textarea{{display:block;width:90%}}button{{cursor:pointer;background:#164e57;color:white}}</style><strong>LINK · REVIEW REQUEST</strong>{html}<p>One use only. Expires in ten minutes.</p></html>"#)).into_response();
+    let help = if html.contains("<form") {
+        if html.contains("name=code ") {
+            "Your sign-in code expires in two minutes."
+        } else {
+            "This request can be used once and expires in ten minutes."
+        }
+    } else {
+        ""
+    };
+    let back = if std::env::var("LINK_WEB_CONSOLE").as_deref() == Ok("1")
+        && !html.contains("Open console")
+        && !html.contains("name=code ")
+    {
+        r#"<p><a href="/console">Return to console</a></p>"#
+    } else {
+        ""
+    };
+    let mut response=Html(format!(r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Link · Gateway</title>
+<style>
+:root{{color-scheme:light dark}}*{{box-sizing:border-box}}
+body{{font:16px/1.5 system-ui;margin:7vh auto;max-width:38rem;padding:1.25rem;overflow-wrap:anywhere;color:light-dark(#20212a,#f3f3f7);background:light-dark(white,#191a1e)}}
+h1{{font-size:1.5rem;letter-spacing:-.03em}}strong,a{{color:light-dark(#5942c5,#c2b6ff)}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;background:light-dark(#f4f5f8,#222328);padding:1rem;border-radius:9px;font-size:.9rem}}
+button,input,textarea{{font:inherit;min-height:44px;padding:.65rem .9rem;border:1px solid #878996;border-radius:8px;margin:.3rem .25rem .3rem 0}}input,textarea{{display:block;width:100%}}
+button{{cursor:pointer;background:transparent;color:inherit;font-weight:560}}button:first-of-type{{background:#5942c5;color:white;border-color:#5942c5}}button[value=decline]{{color:light-dark(#ae2230,#ffa4ae)}}small{{color:light-dark(#5e6372,#b3b4c2)}}a{{display:inline-block;padding:10px 0}}
+</style><main><strong>Link · Gateway</strong>{html}<p><small>{help}</small></p>{back}</main></html>"#)).into_response();
     for (key, val) in [
         ("cache-control", "no-store"),
-        ("referrer-policy", "no-referrer"),
+        // Chrome needs a non-opaque Origin to submit the form. Never include
+        // the capability path in a Referer, even for a same-origin POST.
+        ("referrer-policy", "strict-origin"),
         (
             "content-security-policy",
             "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
@@ -110,6 +136,12 @@ pub(crate) fn page(html: String) -> Response {
 }
 pub async fn serve(e: LinkEngine, req: Request, external: bool) -> Response {
     let path = req.uri().path().to_owned();
+    if matches!(path.as_str(), "/console" | "/console/api") {
+        if !external || !crate::console::enabled(&e) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        return crate::console::serve(&e, req).await;
+    }
     let expected = format!("127.0.0.1:{}", e.config.port);
     if external {
         if req.method() == "POST" && !req.headers().contains_key("origin") {
@@ -209,10 +241,21 @@ pub async fn serve(e: LinkEngine, req: Request, external: bool) -> Response {
         );
         if approval {
             html += &format!(
-                "<p>Requested by {} · Accounts {}</p>",
-                escape(d["subject"].as_str().unwrap_or("local")),
-                escape(&d["accounts"].to_string())
+                "<p>Requested by {}</p>",
+                escape(d["subject"].as_str().unwrap_or("local"))
             );
+            if let Some(accounts) = d["accounts"].as_array().filter(|v| !v.is_empty()) {
+                html += &format!(
+                    "<p>Accounts · {}</p>",
+                    escape(
+                        &accounts
+                            .iter()
+                            .filter_map(|v| v.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                );
+            }
             html += &format!(
                 "<p>{}</p><pre>{}</pre>",
                 escape(d["message"].as_str().unwrap_or("")),

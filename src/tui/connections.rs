@@ -194,7 +194,13 @@ impl Browser {
             let _ = tx.send(result).await;
         });
     }
-    pub async fn handle(&mut self, key: KeyEvent, engine: &Backend, msg: &mut String) -> bool {
+    pub async fn handle(
+        &mut self,
+        key: KeyEvent,
+        engine: &Backend,
+        paired: bool,
+        msg: &mut String,
+    ) -> bool {
         if let Some((_, scroll)) = &mut self.details {
             match key.code {
                 KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
@@ -315,6 +321,9 @@ impl Browser {
                     Err(err) => *msg = err,
                 }
             }
+            KeyCode::Char('p' | 'f') if paired => {
+                *msg = "Access is read only. Request changes in the console.".into();
+            }
             KeyCode::Char('p') if !self.current().is_null() => {
                 let item = self.current();
                 let selected = MODES
@@ -350,7 +359,7 @@ impl Browser {
         true
     }
 
-    pub fn draw(&self, frame: &mut Frame, area: Rect, remote: bool) {
+    pub fn draw(&self, frame: &mut Frame, area: Rect, remote: bool, paired: bool) {
         let [query, body, hint] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Min(3),
@@ -545,6 +554,10 @@ impl Browser {
         }
         let controls = if self.editing {
             " Enter apply  ·  Esc clear"
+        } else if paired && self.server()["auth"]["canRefresh"] == true {
+            " ← → pane   Enter inspect   / search   r reload\n a renew   b browser sign-in   x cancel"
+        } else if paired {
+            " ← → pane   Enter inspect   / search   r reload\n Access is read only"
         } else if remote {
             " ← → pane   Enter inspect   p access   / search   r reload\n f refresh tools   a renew   b browser sign-in   x cancel"
         } else {

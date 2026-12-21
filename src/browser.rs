@@ -63,6 +63,11 @@ impl LinkEngine {
             self.external_base()?
         });
         data["nonce"] = json!(random());
+        // Store the return path only inside the existing encrypted, expiring
+        // capability. A console reviewer can never enumerate other links.
+        if matches!(kind, "approve" | "review") && crate::console::enabled(self) {
+            data["consolePath"] = json!(format!("/{kind}/{value}"));
+        }
         let payload = self
             .vault
             .encrypt(
@@ -272,9 +277,12 @@ pub(crate) fn session(e: &LinkEngine, bind: &str, ttl: i64, location: Option<&st
     if saved.ok() != Some(1) {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let mut response = crate::web::page(
-        "<h1>Signed in</h1><p>Return to the review or account page in this browser.</p>".into(),
-    );
+    let mut response = crate::web::page(if crate::console::enabled(e) {
+        r#"<h1>Signed in</h1><p>Your Link session is ready.</p><a href="/console">Open console</a>"#
+            .into()
+    } else {
+        "<h1>Signed in</h1><p>Return to the review or account page in this browser.</p>".into()
+    });
     if let Some(url) = location {
         *response.status_mut() = StatusCode::SEE_OTHER;
         response

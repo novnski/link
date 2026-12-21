@@ -21,6 +21,10 @@ For a different local profile, set `LINK_DATA_DIR` when launching the executable
 LINK_DATA_DIR=/path/to/profile desktop/target/Link.app/Contents/MacOS/Link --background
 ```
 
+## Open a paired gateway
+
+With a matching CLI and desktop, run `mlink --remote shared desktop` to open a separate window on an already paired workspace. Verify the selected name, user, profile, workspace suffix and endpoint before using an account. The remote catalog refreshes every five seconds. Global rule changes are unavailable from a member window. Press ⌘J to open the [optional browser console](../docs/console.md). The public gateway sends a scoped catalog, and the local CLI holds the paired credential.
+
 ## Find a connection or tool
 
 - **⌘F** or **⌘K** selects the search field. Filter by connection, namespace, transport or tool. A query can combine a server name with a tool name. Matching tools appear inline.

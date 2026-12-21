@@ -161,13 +161,30 @@ impl LinkEngine {
         let csrf = key(&format!("{}:{browser}", data["nonce"]));
         if req.method() == "GET" {
             let field = |k: &str| crate::web::escape(data[k].as_str().unwrap_or(""));
-            return crate::web::page(format!(
+            let Ok(Some(grant)) = self.flow_credentials(&c).map(|p| p.grant) else {
+                return StatusCode::GONE.into_response();
+            };
+            let Ok(endpoint) = url::Url::parse(&grant.authorize) else {
+                return StatusCode::GONE.into_response();
+            };
+            let mut response = crate::web::page(format!(
                 "<h1>Connect {}</h1><p>Provider {}</p><p>Account owner {}</p><p>Requested scopes {}</p><form method=post><input type=hidden name=csrf value=\"{csrf}\"><button>Continue to provider</button></form>",
                 field("address"),
                 field("issuer"),
                 field("owner"),
                 field("scope")
             ));
+            // Chrome checks form-action against the provider redirect too.
+            let origin = endpoint.origin().ascii_serialization();
+            let csp = format!(
+                "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' {origin}; frame-ancestors 'none'; base-uri 'none'"
+            );
+            if let Ok(value) = csp.parse() {
+                response
+                    .headers_mut()
+                    .insert("content-security-policy", value);
+            }
+            return response;
         }
         if req.method() != "POST" {
             return StatusCode::METHOD_NOT_ALLOWED.into_response();

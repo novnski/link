@@ -173,6 +173,10 @@ Run `python3 tests/hosted_oauth_e2e.py target/debug/mlink target/hosted-oauth-e2
 
 Run `python3 tests/directory_e2e.py target/debug/mlink target/directory-e2e.json`. Use the same locked Node 24 fixtures as the inbound OAuth test. Two local HTTPS issuers exercise verified identity boundaries, actual device and browser access, signing-key changes, a stale directory snapshot and revocation during an outage. See the [operator contract](../deploy/identity/directory.md).
 
+## Verify the mobile console and scoped desktop catalog
+
+Run `python3 tests/console_e2e.py target/debug/mlink target/console-e2e.json`. First install the pinned browser fixture with `npm --prefix tests/browser ci --ignore-scripts`. Use Google Chrome and Node 24. Add `--terminal` with tmux for local and remote interactive sessions. On a logged-in Mac the [console guide](../docs/console.md) shows how to include a `--desktop` test window, compare release overhead and inspect the redacted accessibility snapshots.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

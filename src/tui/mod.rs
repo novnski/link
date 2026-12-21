@@ -318,7 +318,7 @@ pub async fn run_client(config: &crate::config::Config, url: String) -> Result<(
         config
             .remote
             .as_ref()
-            .map(|r| format!("{} / {}", r.name, r.profile)),
+            .map(|r| format!("{} / {} · {}", r.name, r.profile, r.url)),
     )
     .await
 }
@@ -341,7 +341,7 @@ async fn run(engine: Backend, paired: Option<String>) -> Result<(), String> {
         ..TuiState::new()
     };
     state.sync(&engine).await;
-    if state.browser.servers.is_empty() && !state.revision.is_empty() {
+    if (state.paired.is_some() || state.browser.servers.is_empty()) && !state.revision.is_empty() {
         state.tab = Tab::Apps;
         state.refresh_selected_app_tools(&engine).await;
     }
@@ -430,7 +430,7 @@ async fn handle_key(key: KeyEvent, engine: &Backend, state: &mut TuiState) -> bo
     if state.tab == Tab::Connections
         && state
             .browser
-            .handle(key, engine, &mut state.status_msg)
+            .handle(key, engine, state.paired.is_some(), &mut state.status_msg)
             .await
     {
         return false;
@@ -757,7 +757,11 @@ pub fn render_tui(frame: &mut Frame, state: &TuiState) {
     render_header(frame, chunks[0], state);
 
     match state.tab {
-        Tab::Connections => state.browser.draw(frame, chunks[1], state.remote),
+        Tab::Connections => {
+            state
+                .browser
+                .draw(frame, chunks[1], state.remote, state.paired.is_some())
+        }
         Tab::Apps => render_apps_tab(frame, chunks[1], state),
         Tab::Playground => render_playground_tab(frame, chunks[1], state),
         Tab::Accounts => render_accounts_tab(frame, chunks[1], state),

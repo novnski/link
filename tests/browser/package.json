@@ -1,0 +1,12 @@
+{
+  "name": "link-browser-checks",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "node --check console.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1",
+    "prettier": "3.7.4"
+  }
+}

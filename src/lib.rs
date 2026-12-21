@@ -6,6 +6,7 @@ pub mod builtin;
 pub mod cli;
 pub mod config;
 pub mod connectors;
+mod console;
 pub mod crypto;
 pub mod db;
 mod directory;

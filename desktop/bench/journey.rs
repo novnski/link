@@ -4,6 +4,47 @@ use super::*;
 use std::path::PathBuf;
 
 pub fn start(window: &Window, cx: &Context<Panel>) {
+    if let Some(file) = std::env::var_os("LINK_CONSOLE_SNAPSHOT") {
+        let root = PathBuf::from(std::env::var_os("LINK_DATA_DIR").expect("synthetic profile"));
+        let file = PathBuf::from(file);
+        assert_eq!(file, root.join("console-proof"));
+        assert_eq!(
+            std::fs::read_to_string(root.join("fixture")).unwrap(),
+            "link-window-test"
+        );
+        cx.spawn_in(window,async move|this,cx|{
+            let mut opened=false;
+            for _ in 0..100 {
+                cx.background_executor().timer(Duration::from_millis(140)).await;
+                if this.update_in(cx,|p,w,cx|{
+                    if !p.online{return false}
+                    let Some(index)=p.catalog.servers.iter().position(|s|s.address=="tools.notes") else{return false};
+                    if !opened{
+                        p.perform(Command::Select(Target::Server(index)),w,cx);
+                        opened=true;
+                        cx.notify();
+                        return false
+                    }
+                    let frame=p.frame(Layout::new(w));
+                    let controls=frame.chrome.hits.iter().chain(&frame.body.hits).map(|h| &h.name).collect::<Vec<_>>();
+                    let labels=frame.chrome.items.iter().chain(&frame.body.items).filter_map(|item| {
+                        if let crate::surface::Paint::Label{text,..}=&item.paint{Some(text)}else{None}
+                    }).collect::<Vec<_>>();
+                    assert_eq!(p.expanded,Some(index));
+                    assert!(labels.iter().any(|s|s.contains("read")));
+                    if gateway::paired(){
+                        assert!(!controls.iter().any(|s|s.contains("Edit access")||s.contains("Refresh tools")))
+                    }
+                    let proof=json!({"controls":controls,"visibleText":labels,"activeRemote":gateway::paired(),"expanded":"tools.notes"});
+                    std::fs::write(&file,proof.to_string()).unwrap();
+                    p.perform(Command::Close,w,cx);
+                    true
+                }).unwrap_or(true){return}
+            }
+            panic!("No synthetic console fixture");
+        }).detach();
+        return;
+    }
     let Some(marker) = std::env::var_os("LINK_WINDOW_JOURNEY") else {
         return;
     };

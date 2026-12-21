@@ -11,6 +11,7 @@ pub enum Update {
     Catalog(Catalog),
     Detail(String, Option<Description>),
     Notice(String),
+    SignIn(String),
     Offline,
 }
 #[derive(Deserialize)]
@@ -26,6 +27,7 @@ struct Descriptions {
 struct Outcome {
     tool_count: usize,
     pending_until: Option<String>,
+    auth_url: Option<String>,
 }
 #[derive(Deserialize)]
 struct Failure {
@@ -45,13 +47,48 @@ fn dir() -> PathBuf {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".link")
         })
 }
-struct Client {
-    base: String,
-    bearer: String,
-    agent: ureq::Agent,
+pub fn paired() -> bool {
+    std::env::var_os("LINK_DESKTOP_REMOTE").is_some()
+}
+
+fn send_paired<T: DeserializeOwned>(path: &str, body: Option<Value>) -> Option<T> {
+    use std::process::{Command, Stdio};
+    let name = std::env::var("LINK_DESKTOP_REMOTE").ok()?;
+    let exe = PathBuf::from(std::env::var_os("LINK_DESKTOP_CLI")?);
+    if !exe.is_absolute() || !exe.is_file() || name.is_empty() || name == "local" {
+        return None;
+    }
+    let mut child = Command::new(exe)
+        .arg("--data-dir")
+        .arg(dir())
+        .args(["--remote", &name, "desktop", "--request"])
+        .env_remove("LINK_GATEWAY_TOKEN")
+        .env_remove("LINK_GATEWAY_TOKEN_FILE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let sent = serde_json::to_writer(child.stdin.take()?, &json!({"path":path,"body":body}));
+    let reply = child.wait_with_output().ok()?;
+    if sent.is_err() || !reply.status.success() || reply.stdout.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+    serde_json::from_slice(&reply.stdout).ok()
+}
+enum Client {
+    Paired,
+    Local {
+        base: String,
+        bearer: String,
+        agent: ureq::Agent,
+    },
 }
 impl Client {
     fn local() -> Option<Self> {
+        if paired() {
+            return Some(Self::Paired);
+        }
         let root = dir();
         let key = root.join("gateway.token");
         let meta = fs::symlink_metadata(&key).ok()?;
@@ -93,27 +130,31 @@ impl Client {
         if live["name"] != "link" || live["pid"] != record["pid"] || live["status"] != "ready" {
             return None;
         }
-        Some(Self {
+        Some(Self::Local {
             base,
             bearer,
             agent,
         })
     }
     fn send<T: DeserializeOwned>(&self, path: &str, body: Option<Value>) -> Option<T> {
-        let url = format!("{}{path}", self.base);
-        let auth = format!("Bearer {}", self.bearer);
+        let Self::Local {
+            base,
+            bearer,
+            agent,
+        } = self
+        else {
+            return send_paired(path, body);
+        };
+        let url = format!("{base}{path}");
+        let auth = format!("Bearer {bearer}");
         let mut resp = if let Some(input) = body {
-            self.agent
+            agent
                 .post(url)
                 .header("Authorization", auth)
                 .send_json(input)
                 .ok()?
         } else {
-            self.agent
-                .get(url)
-                .header("Authorization", auth)
-                .call()
-                .ok()?
+            agent.get(url).header("Authorization", auth).call().ok()?
         };
         let stream = resp
             .body_mut()
@@ -124,7 +165,12 @@ impl Client {
     }
     fn catalog(&self) -> Option<Catalog> {
         let mut data: Catalog = self.send("/api/gateway/catalog", None)?;
-        data.endpoint = format!("{}/mcp", self.base);
+        if let Self::Local { base, .. } = self {
+            data.endpoint = format!("{base}/mcp");
+            data.context = None
+        } else if data.context.is_none() || !data.endpoint.starts_with("https://") {
+            return None;
+        }
         Some(data)
     }
 }
@@ -139,6 +185,11 @@ pub fn watch(out: Sender<Update>) {
                 let mut rev = data.revision.clone();
                 if out.send_blocking(Update::Catalog(data)).is_err() {
                     return;
+                }
+                if paired() {
+                    // A fresh projection also observes device and policy changes.
+                    thread::sleep(Duration::from_secs(5));
+                    continue;
                 }
                 while !out.is_closed() {
                     let Some(next) = client
@@ -193,6 +244,11 @@ pub fn manage(out: Sender<Update>, op: &'static str, args: Value) {
         let message = match response {
             Some(v) if v.ok => {
                 let data = v.data.unwrap_or_default();
+                if paired()
+                    && let Some(url) = &data.auth_url
+                {
+                    let _ = out.send_blocking(Update::SignIn(url.clone()));
+                }
                 match op {
                     "refresh" => format!("Tool list updated · {} tools", data.tool_count),
                     "access" => "Access updated".into(),
