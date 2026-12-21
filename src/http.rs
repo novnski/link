@@ -69,12 +69,21 @@ pub fn build_router(engine: LinkEngine) -> Router {
                 },
             ),
         )
-        .route("/mcp/{profile}", post(profile_mcp))
+        .route(
+            "/api/gateway/subscriptions",
+            get(crate::mcp::subscriptions::stats),
+        )
+        .route(
+            "/mcp/{profile}",
+            post(profile_mcp)
+                .get(crate::mcp::subscriptions::companion)
+                .delete(crate::mcp::subscriptions::companion),
+        )
         .route(
             "/mcp",
             post(mcp_post_handler)
-                .get(mcp_get_handler)
-                .delete(mcp_delete_handler),
+                .get(crate::mcp::subscriptions::companion)
+                .delete(crate::mcp::subscriptions::companion),
         )
         // Same authenticated service as /mcp.
         .route("/v1/status", get(status_handler))
@@ -201,17 +210,6 @@ async fn status_handler(State(engine): State<LinkEngine>) -> impl IntoResponse {
     Json(engine.status_snapshot().await)
 }
 
-async fn mcp_get_handler() -> impl IntoResponse {
-    (
-        StatusCode::METHOD_NOT_ALLOWED,
-        Json(json!({ "error": "Use POST /mcp with JSON-RPC 2.0 payload" })),
-    )
-}
-
-async fn mcp_delete_handler() -> impl IntoResponse {
-    StatusCode::OK
-}
-
 async fn profile_mcp(
     State(e): State<LinkEngine>,
     Path(slug): Path<String>,
@@ -235,6 +233,10 @@ async fn mcp_post_handler(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
+    let route = engine
+        .scope
+        .as_ref()
+        .map_or_else(|| "/mcp".to_owned(), |s| format!("/mcp/{}", s.slug));
     if let Some(axum::Extension(a)) = actor {
         let Ok(scoped) = engine.acting(a) else {
             return StatusCode::UNAUTHORIZED.into_response();
@@ -269,6 +271,9 @@ async fn mcp_post_handler(
         if let Err(error) = crate::mcp::modern::validate_http(&headers, &payload) {
             return (StatusCode::BAD_REQUEST, Json(error)).into_response();
         }
+        if payload["method"] == "subscriptions/listen" {
+            return crate::mcp::subscriptions::modern(engine, &headers, &payload).await;
+        }
         return match crate::mcp::modern::handle(&engine, payload).await {
             Some(reply) => crate::mcp::modern::http_response(reply),
             None => StatusCode::ACCEPTED.into_response(),
@@ -285,12 +290,16 @@ async fn mcp_post_handler(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    if let Some(r) = crate::mcp::subscriptions::session(&engine, &route, &headers, &payload).await {
+        return r;
+    }
     if options
         .get("elicitation_mode")
         .is_some_and(|s| s == "native")
     {
-        return crate::mcp::interactive::native_http(engine, payload, &headers).await;
+        return crate::mcp::interactive::native_http(engine, &route, payload, &headers).await;
     }
+    let init = payload["method"] == "initialize" && payload["id"] != Value::Null;
     let mut resp = match handle_mcp_payload(&engine, payload).await {
         Some(mut r) => {
             if options
@@ -303,7 +312,11 @@ async fn mcp_post_handler(
         }
         None => StatusCode::ACCEPTED.into_response(),
     };
-    if let Some(sid) = headers.get("mcp-session-id")
+    if init {
+        if crate::mcp::subscriptions::attach(&engine, &route, &mut resp).is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    } else if let Some(sid) = headers.get("mcp-session-id")
         && let Ok(val) = HeaderValue::from_bytes(sid.as_bytes())
     {
         resp.headers_mut().insert("mcp-session-id", val);

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 type Result<T> = std::result::Result<T, String>;
 const MISSING: &str = "Skill file not found";
 
-fn uri(key: &str, file: &str) -> String {
+pub(super) fn uri(key: &str, file: &str) -> String {
     let mut out = url::Url::parse("skill://standalone/").expect("constant URL");
     let (family, path) = key.split_once('/').unwrap();
     out.set_host(Some(family))

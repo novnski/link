@@ -1,3 +1,4 @@
+mod streams;
 use crate::engine::LinkEngine;
 use crate::mcp::protocol::handle_mcp_payload;
 use serde_json::Value;
@@ -12,7 +13,8 @@ pub async fn run_stdio_server(engine: LinkEngine) -> Result<(), String> {
     let mut stdout = tokio::io::stdout();
     let mut lines = BufReader::new(stdin).lines();
 
-    while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
+    let mut events = streams::Streams::new();
+    while let Some(line) = events.next(&mut lines, &mut stdout).await? {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -41,6 +43,9 @@ pub async fn run_stdio_server(engine: LinkEngine) -> Result<(), String> {
                 .await
                 .map_err(|e| e.to_string())?;
             stdout.flush().await.map_err(|e| e.to_string())?;
+            continue;
+        }
+        if events.standalone(&engine, &parsed, &mut stdout).await? {
             continue;
         }
         let modern = super::modern::selected(&parsed);
@@ -83,7 +88,8 @@ pub async fn run_stdio_proxy(
     let mut stdout = tokio::io::stdout();
     let mut lines = BufReader::new(stdin).lines();
 
-    while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
+    let mut events = streams::Streams::new();
+    while let Some(line) = events.next(&mut lines, &mut stdout).await? {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -111,6 +117,12 @@ pub async fn run_stdio_proxy(
                 .await
                 .map_err(|e| e.to_string())?;
             stdout.flush().await.map_err(|e| e.to_string())?;
+            continue;
+        }
+        if events
+            .proxy(&http, &mcp_url, &headers, &parsed, &mut stdout)
+            .await?
+        {
             continue;
         }
         let modern = super::modern::selected(&parsed);

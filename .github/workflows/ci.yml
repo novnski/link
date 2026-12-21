@@ -124,6 +124,9 @@ jobs:
       - name: Verify end-to-end two-machine release and overlapping names
         if: runner.os == 'Linux'
         run: python tests/shared_release_e2e.py target/debug/mlink target/shared-release-e2e.json
+      - name: Verify filtered MCP subscriptions and cleanup
+        if: runner.os != 'Windows'
+        run: python tests/subscription_e2e.py target/debug/mlink target/subscription-e2e.json
       - name: Save sanitized end-to-end receipts
         if: always()
         uses: actions/upload-artifact@v4

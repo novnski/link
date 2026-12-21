@@ -795,6 +795,16 @@ def integrated():
 def companions():
     for name, file, checks in [
         ("package-upgrade", "upgrade", ["passed"]),
+        (
+            "subscriptions",
+            "subscription",
+            [
+                "legacy and modern requested events only",
+                "multiplexed local and proxy stdio with cancellation",
+                "bounded streams and cleanup",
+                "revocation terminates prior view",
+            ],
+        ),
         ("silent-renewal", "gateway", ["single_flight_refresh", "credential_rotation"]),
         (
             "consent-callback-and-reauthorization",

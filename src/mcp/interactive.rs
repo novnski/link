@@ -105,8 +105,26 @@ pub struct Interactive {
     sessions: Mutex<HashMap<(String, String), Session>>,
     answers: Mutex<Pending>,
 }
+impl Interactive {
+    pub(super) fn close(&self, binding: &str, id: &str) {
+        if self
+            .sessions
+            .lock()
+            .unwrap()
+            .remove(&(binding.into(), id.into()))
+            .is_some()
+        {
+            self.answers
+                .lock()
+                .unwrap()
+                .retain(|(session, _), _| session != id);
+        }
+    }
+}
+
 pub async fn native_http(
     engine: LinkEngine,
+    route: &str,
     payload: Value,
     headers: &axum::http::HeaderMap,
 ) -> Response {
@@ -125,7 +143,9 @@ pub async fn native_http(
             )
                 .into_response();
         }
-        let id = crate::ids::new_call_id();
+        let Ok(id) = super::subscriptions::register(&engine, route) else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
         let caps = &payload["params"]["capabilities"]["elicitation"];
         let details = Session {
             created: Instant::now(),
@@ -140,6 +160,9 @@ pub async fn native_http(
         }
         sessions.insert((profile, id.clone()), details);
         return ([("mcp-session-id", id)], axum::Json(result)).into_response();
+    }
+    if !super::subscriptions::registered(&engine, route, headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some((url, form)) = interactive
         .sessions

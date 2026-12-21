@@ -129,6 +129,10 @@ Run `python3 tests/installation_e2e.py target/debug/mlink target/installation-e2
 
 Run `sh scripts/verify-shared-release.sh` to test the committed tree twice. Read the [release failure matrix](shared_release_matrix.md) and [JSON schema](shared_release.schema.json). The single Linux CI run publishes a redacted receipt. Only required scenarios with passing evidence contribute to release acceptance. An unsupported optional integration remains unverified.
 
+## Verify filtered MCP subscriptions and cleanup
+
+Run `python3 tests/subscription_e2e.py target/debug/mlink target/subscription-e2e.json`. Runs modern request streams alongside legacy GET streams, alternate tool surfaces, role and credential changes, a slow subscriber, native cleanup and interleaved stdio listeners. Append `--sdk` after the SDK installation above to exercise the official JavaScript client. The private subscription metrics report aggregate counts only.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

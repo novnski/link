@@ -492,6 +492,14 @@ Modern listings and reads use private cache scope and immediate revalidation. A 
 
 Saved HTTP providers are probed with modern discovery. For compatibility with processes requiring a handshake, saved stdio and native imports try legacy initialization first and handle a protocol rejection during negotiation. A terminated child is a startup failure. Link does not negotiate by replaying a business call.
 
+## Subscribe to catalog changes
+
+Use the [modern subscription protocol](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/subscriptions) on a long-lived POST to the selected MCP endpoint with event-stream support, or over stdio. Request `toolsListChanged`, `resourcesListChanged` or `resourceSubscriptions` in the notification filter. The first notification acknowledges the accepted subset. Use its subscription ID to correlate interleaved messages. Link accepts up to 64 visible skill-file URIs and reports changed file contents separately from changes to the list. A fixed code-mode listing stays quiet when an operation behind it changes. Read the current catalog to refresh discovery.
+
+Cancel by closing the POST stream or sending `notifications/cancelled` on stdio. Reconnect by resubscribing and reading current state. Modern clients must not use GET streams or replay IDs. Older HTTP clients can initialize a session, open one GET event stream for that same endpoint and credential, subscribe or unsubscribe to specific resources by POST and finish with DELETE. Legacy sessions expire after an hour. Link keeps no replay history. Plain legacy requests still work without a companion stream.
+
+Changes are coalesced into a bounded diff per reader. A policy change, device removal or profile rotation ends the affected stream. Sign in again as necessary and reconcile the visible catalog. The private control endpoint `GET /api/gateway/subscriptions` reports aggregate stream counts and queue high-water marks.
+
 ## Extended MCP requests
 
 Use `server/discover` to inspect supported versions. HTTP routing headers must agree with the JSON-RPC method and tool name. A `task` object in tools/call params starts a pollable call or execute job. Use `tasks/get`, `tasks/result` and `tasks/cancel` with the returned taskId. Jobs belong to the originating profile and expire after ten minutes. Cancellation cannot undo a write already delivered to a provider.

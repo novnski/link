@@ -73,7 +73,7 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
     match method {
         "server/discover" => Some(rpc_ok(
             id,
-            json!({"protocolVersion":SUPPORTED_PROTOCOL_VERSIONS[0],"protocolVersions":SUPPORTED_PROTOCOL_VERSIONS,"serverInfo":{"name":"Link","version":env!("CARGO_PKG_VERSION")},"capabilities":{"tools":{},"resources":{},"extensions":{"io.modelcontextprotocol/tasks":{},"io.modelcontextprotocol/ui":{},"io.modelcontextprotocol/skills":{}}},"ttlMs":60000}),
+            json!({"protocolVersion":SUPPORTED_PROTOCOL_VERSIONS[0],"protocolVersions":SUPPORTED_PROTOCOL_VERSIONS,"serverInfo":{"name":"Link","version":env!("CARGO_PKG_VERSION")},"capabilities":{"tools":{"listChanged":true},"resources":{"listChanged":true,"subscribe":true},"extensions":{"io.modelcontextprotocol/tasks":{},"io.modelcontextprotocol/ui":{},"io.modelcontextprotocol/skills":{}}},"ttlMs":60000}),
         )),
         "tasks/get" | "tasks/result" | "tasks/cancel" | "tasks/update" => Some(
             match engine
@@ -95,7 +95,11 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
             } else {
                 "2025-11-25"
             };
-            let mut capabilities = json!({"tools":{},"resources":{}});
+            let mut capabilities = if params["capabilities"].is_object() {
+                json!({"tools":{"listChanged":true},"resources":{"listChanged":true,"subscribe":true}})
+            } else {
+                json!({"tools":{},"resources":{}})
+            };
             if negotiated == "2025-11-25"
                 && params["capabilities"]["extensions"]["io.modelcontextprotocol/skills"]
                     .is_object()

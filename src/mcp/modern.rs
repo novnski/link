@@ -63,7 +63,7 @@ pub fn headers(packet: &Value) -> Result<HeaderMap, String> {
 fn problem(id: &Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
-fn validate(packet: &Value) -> Result<(), Value> {
+pub(super) fn validate(packet: &Value) -> Result<(), Value> {
     let id = &packet["id"];
     let m = &packet["params"]["_meta"];
     if packet["jsonrpc"] != "2.0" || packet["method"].as_str().is_none() || packet.is_array() {
