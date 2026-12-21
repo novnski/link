@@ -29,6 +29,8 @@ pub fn profile_lock(config: &Config) -> Result<std::fs::File, String> {
     config.ensure_dirs().map_err(|e| e.to_string())?;
     let file = std::fs::OpenOptions::new()
         .create(true)
+        // Windows LockFileEx requires more than append-only access.
+        .read(true)
         .append(true)
         .open(config.data_dir.join("service.lock"))
         .map_err(|e| e.to_string())?;

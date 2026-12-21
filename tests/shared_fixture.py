@@ -264,7 +264,12 @@ class Hub:
             try:
                 for _ in range(240):
                     if proc.poll() is not None:
-                        raise AssertionError("Unexpected gateway startup failure")
+                        _, detail = proc.communicate(timeout=3)
+                        text = detail.decode(errors="replace")
+                        self.clean(text)
+                        raise AssertionError(
+                            "Unexpected gateway startup failure: " + text[:250]
+                        )
                     try:
                         if self.request("/health")["pid"] == proc.pid:
                             break
