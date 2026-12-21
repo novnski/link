@@ -240,6 +240,9 @@ fn split_uri(uri: &str) -> Result<(Source, String)> {
     Ok((Source::parse(name)?, format!("{scheme}://{rest}")))
 }
 fn qualify_resource(side: Source, v: &mut Value) -> Result<()> {
+    if let Some(uri) = v["uriTemplate"].as_str() {
+        v["uriTemplate"] = json!(qualify(side, uri)?);
+    }
     if let Some(uri) = v["uri"].as_str() {
         v["uri"] = json!(qualify(side, uri)?)
     }
@@ -582,7 +585,9 @@ impl Bridge {
             "resources/list" => return self.listing(method, "resources", modern).await,
             "skills/list" => return self.listing(method, "skills", modern).await,
             "prompts/list" => return self.listing(method, "prompts", modern).await,
-            "resources/templates/list" => return Ok(json!({"resourceTemplates":[]})),
+            "resources/templates/list" => {
+                return self.listing(method, "resourceTemplates", modern).await;
+            }
             "skills/get" | "resources/read" => {
                 let (side, uri) = split_uri(p["uri"].as_str().ok_or("Missing URI")?)?;
                 p["uri"] = json!(uri);

@@ -101,7 +101,11 @@ impl LinkEngine {
             let mut all = vec![];
             for n in names {
                 let n = n.as_str().ok_or("Invalid skill key")?;
-                if n != "*" && !n.starts_with("standalone/") && !n.starts_with("app/") {
+                if n != "*"
+                    && !n.starts_with("standalone/")
+                    && !n.starts_with("app/")
+                    && !crate::mcp::upstream::source_name(n)
+                {
                     return Err("Use a qualified skill key".into());
                 }
                 all.push(n.to_owned());

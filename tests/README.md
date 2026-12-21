@@ -145,6 +145,10 @@ Run `python3 tests/clients_e2e.py target/debug/mlink target/clients-e2e.json`. A
 
 Run `python3 tests/combined_e2e.py target/debug/mlink target/combined-e2e.json`. Uses two private profiles, a local stdio journal and an independent HTTP journal with overlapping operations. It checks direct and code-mode routing, per-app tools, separate resource URIs, cancellation, an explicitly permitted transfer, a network interruption and denial after re-pairing. Synthetic data only.
 
+## Verify scoped prompts, resources and upstream skills
+
+Run `python3 tests/upstream_e2e.py target/debug/mlink target/upstream-e2e.json`. Tests two colliding server catalogs over both generations, a native connector, a typed prompt, templates with pagination, nested file bytes, size and digest checks, subscription updates, credential switches, provider loss, stale import rejection and independent publication.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

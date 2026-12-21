@@ -796,6 +796,16 @@ def companions():
     for name, file, checks in [
         ("package-upgrade", "upgrade", ["passed"]),
         (
+            "upstream-content",
+            "upstream",
+            [
+                "qualified prompt resource and skill reads",
+                "no eager supporting files",
+                "changed upstream invalidates approval",
+                "commit notifications and revocation",
+            ],
+        ),
+        (
             "combined-hybrid-endpoint",
             "combined",
             [

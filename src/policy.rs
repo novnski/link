@@ -233,6 +233,7 @@ impl LinkEngine {
             || kind == "connection" && target.split('.').count() != 3
             || kind == "source"
                 && target != "standalone"
+                && !crate::mcp::upstream::source_name(target)
                 && !target
                     .strip_prefix("app/")
                     .is_some_and(crate::ids::validate_slug)

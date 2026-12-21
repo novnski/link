@@ -327,6 +327,11 @@ impl LinkEngine {
         }
         let result = match grant {
             "connections" => self.apply_connection(&d).await,
+            "publish" if d["preview"]["upstream"].is_object() => {
+                crate::mcp::upstream::recheck(&requester, &d["preview"]["upstream"])
+                    .await
+                    .and_then(|_| self.apply_skill(&d))
+            }
             "publish" => self.apply_skill(&d),
             _ => Err("Unsupported proposal".into()),
         };

@@ -143,6 +143,7 @@ pub(crate) async fn stats(State(e): State<LinkEngine>) -> Json<Value> {
 #[serde(default, rename_all = "camelCase")]
 struct Filter {
     tools_list_changed: bool,
+    prompts_list_changed: bool,
     resources_list_changed: bool,
     resource_subscriptions: Vec<String>,
 }
@@ -151,6 +152,9 @@ impl Filter {
         let mut out = json!({});
         if self.tools_list_changed {
             out["toolsListChanged"] = json!(true)
+        }
+        if self.prompts_list_changed {
+            out["promptsListChanged"] = json!(true)
         }
         if self.resources_list_changed {
             out["resourcesListChanged"] = json!(true)
@@ -165,6 +169,8 @@ impl Filter {
 struct View {
     tools: String,
     resources: String,
+    prompts: String,
+    external: bool,
     files: BTreeMap<String, String>,
 }
 impl View {
@@ -181,6 +187,16 @@ impl View {
                 return Err("Cannot read visible tool list".into());
             }
             out.tools = sha256_hex(v["result"].to_string().as_bytes());
+        }
+        if legacy
+            || f.prompts_list_changed
+            || f.resources_list_changed
+            || !f.resource_subscriptions.is_empty()
+        {
+            let remote = super::upstream::snapshot(e).await?;
+            out.external = remote.watched;
+            out.prompts = sha256_hex(json!(remote.prompts).to_string().as_bytes());
+            out.files.extend(remote.resources);
         }
         if legacy || f.resources_list_changed || !f.resource_subscriptions.is_empty() {
             let catalog = e.skill_catalog().await?;
@@ -209,6 +225,7 @@ pub(super) struct Listener {
     pending: VecDeque<Value>,
     done: bool,
     heartbeat: Instant,
+    refreshed: Instant,
 }
 impl Drop for Listener {
     fn drop(&mut self) {
@@ -273,6 +290,7 @@ impl Listener {
             pending: VecDeque::new(),
             done: false,
             heartbeat: Instant::now(),
+            refreshed: Instant::now(),
         };
         if stream.id.is_some() {
             stream.notify(
@@ -322,13 +340,19 @@ impl Listener {
             let Ok(now) = epoch(&self.engine) else {
                 return self.finish();
             };
-            if self.version != now {
+            if self.version != now
+                || (self.current.external && self.refreshed.elapsed() > Duration::from_secs(2))
+            {
                 let Ok(next) = View::read(&self.engine, &self.filter, self.legacy.is_some()).await
                 else {
                     return self.finish();
                 };
                 if !self.valid() {
                     return self.finish();
+                }
+                self.refreshed = Instant::now();
+                if self.filter.prompts_list_changed && self.current.prompts != next.prompts {
+                    self.notify("prompts/list_changed", json!({}))
                 }
                 if self.filter.tools_list_changed && self.current.tools != next.tools {
                     self.notify("tools/list_changed", json!({}))
@@ -447,6 +471,10 @@ async fn resource(e: &LinkEngine, stream: &Legacy, p: &Value, watch: bool) -> Va
     let id = &p["id"];
     let uri = p["params"]["uri"].as_str().unwrap_or("");
     let permitted = !watch
+        || (super::upstream::forwarded(uri)
+            && super::upstream::snapshot(e)
+                .await
+                .is_ok_and(|v| v.resources.contains_key(uri)))
         || e.skill_resources()
             .await
             .is_ok_and(|all| all.iter().any(|file| file["uri"] == uri));
@@ -478,6 +506,7 @@ impl LocalLegacy {
         });
         let f = Filter {
             tools_list_changed: true,
+            prompts_list_changed: true,
             resources_list_changed: true,
             ..Default::default()
         };
@@ -576,6 +605,7 @@ pub(crate) async fn companion(
     }
     let filter = Filter {
         tools_list_changed: true,
+        prompts_list_changed: true,
         resources_list_changed: true,
         ..Default::default()
     };

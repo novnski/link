@@ -17,7 +17,7 @@ pub async fn discover_mcp_tools(
             for (k, v) in extra_headers {
                 merged.insert(k.clone(), v.clone());
             }
-            let session_id = http_mcp_initialize(http, url, &merged).await?;
+            let (session_id, _) = http_mcp_initialize(http, url, &merged).await?;
             let mut all_tools = Vec::new();
             let mut cursor: Option<String> = None;
             for _ in 0..20 {
@@ -127,7 +127,10 @@ pub(crate) async fn resource_rpc(
             for (k, v) in extra_headers {
                 merged.insert(k.clone(), v.clone());
             }
-            let session_id = http_mcp_initialize(http, url, &merged).await?;
+            let (session_id, caps) = http_mcp_initialize(http, url, &merged).await?;
+            if method == crate::mcp::upstream::CAPABILITIES {
+                return Ok(caps);
+            }
             http_mcp_rpc(http, url, &merged, &session_id, method, params).await
         }
         McpConnectorConfig::Stdio {
@@ -139,6 +142,21 @@ pub(crate) async fn resource_rpc(
     }
 }
 
+async fn bounded_text(mut response: reqwest::Response) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    while let Some(part) = response
+        .chunk()
+        .await
+        .map_err(|_| "Interrupted MCP response")?
+    {
+        if bytes.len() + part.len() > 16 * 1024 * 1024 {
+            return Err("MCP response too large".into());
+        }
+        bytes.extend_from_slice(&part);
+    }
+    String::from_utf8(bytes).map_err(|_| "Expected a UTF-8 MCP response".into())
+}
+
 enum Session {
     Modern,
     Legacy(Option<String>),
@@ -147,7 +165,7 @@ async fn http_mcp_initialize(
     http: &reqwest::Client,
     url: &str,
     headers: &HashMap<String, String>,
-) -> Result<Session, String> {
+) -> Result<(Session, Value), String> {
     let body = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -180,10 +198,7 @@ async fn http_mcp_initialize(
         .and_then(|v| v.to_str().ok())
         .map(String::from);
 
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| format!("MCP HTTP initialize read failed: {e}"))?;
+    let text = bounded_text(resp).await?;
 
     let parsed = parse_jsonrpc_or_sse(&text);
     if matches!(status.as_u16(), 400 | 404 | 405)
@@ -204,12 +219,12 @@ async fn http_mcp_initialize(
         {
             return Err("No compatible MCP version".into());
         }
-        return Ok(Session::Modern);
+        return Ok((Session::Modern, discover["capabilities"].clone()));
     }
     if !status.is_success() {
         return Err(format!("MCP HTTP initialize returned {status}"));
     }
-    let _ = parsed?;
+    let caps = parsed?["result"]["capabilities"].clone();
 
     // Send notifications/initialized best-effort
     let mut notif = http
@@ -230,7 +245,7 @@ async fn http_mcp_initialize(
         .send()
         .await;
 
-    Ok(Session::Legacy(session_id))
+    Ok((Session::Legacy(session_id), caps))
 }
 
 async fn http_mcp_rpc(
@@ -271,10 +286,7 @@ async fn http_mcp_rpc(
         .map_err(|e| format!("MCP HTTP {method} failed: {e}"))?;
 
     let status = resp.status();
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| format!("MCP HTTP {method} read failed: {e}"))?;
+    let text = bounded_text(resp).await?;
 
     if !status.is_success() {
         return Err(format!("MCP HTTP {method} returned {status}: {text}"));
@@ -365,11 +377,13 @@ async fn stdio_mcp_request(
 
         let init = tokio::time::timeout(std::time::Duration::from_secs(5),read_jsonrpc_by_id(&mut reader,1)).await.map_err(|_|"MCP stdio initialization timed out")??;
         let modern=init.get("error").is_some();
+        let mut caps=init["result"]["capabilities"].clone();
         if modern{
             let probe=json!({"id":3,"jsonrpc":"2.0","method":"server/discover","params":{"_meta":crate::mcp::modern::meta()}});
             stdin.write_all(format!("{probe}\n").as_bytes()).await.map_err(|e|e.to_string())?;
             stdin.flush().await.map_err(|e|e.to_string())?;
             let probe=tokio::time::timeout(std::time::Duration::from_secs(5),read_jsonrpc_by_id(&mut reader,3)).await.map_err(|_|"MCP stdio discovery timed out")??;
+            caps=probe["result"]["capabilities"].clone();
             if !probe["result"]["supportedVersions"].as_array().is_some_and(|a|a.iter().any(|v|v==crate::mcp::modern::VERSION)){return Err("No compatible MCP version".into())}
         }else{
         // 2. notifications/initialized
@@ -380,6 +394,7 @@ async fn stdio_mcp_request(
             .map_err(|e| e.to_string())?;
 
         }
+        if method==crate::mcp::upstream::CAPABILITIES{return Ok(json!({"result":caps}))}
         // 3. actual request
         let mut req_msg = json!({
             "jsonrpc": "2.0",

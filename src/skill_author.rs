@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 pub(crate) fn tool() -> Value {
     json!({"name":"link_skill_proposal","description":"Propose a standalone skill import, deletion or rollback for independent approval. expected is the current ETag or * for create only.",
     "inputSchema":{"type":"object","required":["action","name","expected"],"additionalProperties":false,"properties":{
-       "name":{"type":"string"},"action":{"type":"string","enum":["import","delete","rollback"]},"expected":{"type":"string"},
+       "name":{"type":"string"},"action":{"type":"string","enum":["import","import-upstream","delete","rollback"]},"uri":{"type":"string","description":"A visible upstream skill URI for reviewed import"},"expected":{"type":"string"},
        "version":{"type":"integer"},"files":{"type":"array","items":{"type":"object","required":["path","data"],"properties":{"path":{"type":"string"},"data":{"type":"string","description":"Base64 bytes"}}}}}}})
 }
 
@@ -210,10 +210,20 @@ impl LinkEngine {
     }
 
     pub(crate) fn skill_proposal(&self, input: Value) -> Result<Value, String> {
+        self.skill_proposal_with_origin(input, None)
+    }
+    pub(crate) fn skill_proposal_with_origin(
+        &self,
+        input: Value,
+        origin: Option<Value>,
+    ) -> Result<Value, String> {
         if !self.operator_for("publish") {
             return Err("Publisher permission required".into());
         }
-        let preview = self.skill_preview(&input)?;
+        let mut preview = self.skill_preview(&input)?;
+        if let Some(origin) = origin {
+            preview["upstream"] = origin;
+        }
         let digest = sha256_hex(json!([input, preview]).to_string().as_bytes());
         let data = json!({"kind":"publish","requester":self.scope_id(),"subject":self.actor.as_ref().map_or("local",|a|&a.subject),"input":input,"preview":preview,"digest":digest});
         self.record("proposal.publish", "pending", None, Some(&digest), None)?;
@@ -222,7 +232,11 @@ impl LinkEngine {
         )
     }
     pub(crate) fn apply_skill(&self, d: &Value) -> Result<Value, String> {
-        if self.skill_preview(&d["input"])? != d["preview"] {
+        let mut reviewed = d["preview"].clone();
+        if let Some(data) = reviewed.as_object_mut() {
+            data.remove("upstream");
+        }
+        if self.skill_preview(&d["input"])? != reviewed {
             return Err("Conflict: review outdated".into());
         }
         self.registry(serde_json::from_value(d["input"].clone()).map_err(|_| "Invalid proposal")?)

@@ -1,3 +1,4 @@
+use super::upstream::{self, Kind};
 use crate::builtin::skills::MCP_INSTRUCTIONS;
 use crate::engine::{LinkEngine, ResumeResponse};
 use serde_json::{Map, Value, json};
@@ -75,7 +76,7 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
     match method {
         "server/discover" => Some(rpc_ok(
             id,
-            json!({"protocolVersion":SUPPORTED_PROTOCOL_VERSIONS[0],"protocolVersions":SUPPORTED_PROTOCOL_VERSIONS,"serverInfo":{"name":"Link","version":env!("CARGO_PKG_VERSION")},"capabilities":{"tools":{"listChanged":true},"resources":{"listChanged":true,"subscribe":true},"extensions":{"io.modelcontextprotocol/tasks":{},"io.modelcontextprotocol/ui":{},"io.modelcontextprotocol/skills":{}}},"ttlMs":60000}),
+            json!({"protocolVersion":SUPPORTED_PROTOCOL_VERSIONS[0],"protocolVersions":SUPPORTED_PROTOCOL_VERSIONS,"serverInfo":{"name":"Link","version":env!("CARGO_PKG_VERSION")},"capabilities":{"tools":{"listChanged":true},"resources":{"listChanged":true,"subscribe":true},"prompts":{"listChanged":true},"extensions":{"io.modelcontextprotocol/tasks":{},"io.modelcontextprotocol/ui":{},"io.modelcontextprotocol/skills":{}}},"ttlMs":60000}),
         )),
         "tasks/get" | "tasks/result" | "tasks/cancel" | "tasks/update" => Some(
             match engine
@@ -98,7 +99,7 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
                 "2025-11-25"
             };
             let mut capabilities = if params["capabilities"].is_object() {
-                json!({"tools":{"listChanged":true},"resources":{"listChanged":true,"subscribe":true}})
+                json!({"tools":{"listChanged":true},"resources":{"listChanged":true,"subscribe":true},"prompts":{"listChanged":true}})
             } else {
                 json!({"tools":{},"resources":{}})
             };
@@ -195,7 +196,35 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
             let result = dispatch_mcp_tool(engine, tool_name, arguments).await;
             Some(rpc_ok(id, result))
         }
-        "skills/list" | "skills/get" => Some(match engine.skill_extension(method, &params).await {
+        "prompts/list" | "resources/templates/list" | "skills/list" => {
+            let (kind, local) = match method {
+                "prompts/list" => (Kind::Prompts, vec![]),
+                "resources/templates/list" => (Kind::Templates, vec![]),
+                _ => match engine.skill_catalog().await {
+                    Ok(catalog) => (
+                        Kind::Skills,
+                        catalog.skills.iter().map(super::skills::native).collect(),
+                    ),
+                    Err(_) => return Some(rpc_error(id, -32603, "Catalog unavailable")),
+                },
+            };
+            Some(
+                match upstream::listing(engine, kind, &params, local).await {
+                    Ok(data) => rpc_ok(id, data),
+                    Err(e) => rpc_error(id, -32602, &e),
+                },
+            )
+        }
+        "prompts/get" | "skills/get" | "resources/read"
+            if method == "prompts/get"
+                || params["uri"].as_str().is_some_and(upstream::forwarded) =>
+        {
+            Some(match upstream::fetch(engine, method, &params).await {
+                Ok(data) => rpc_ok(id, data),
+                Err(_) => rpc_error(id, -32002, "Content unavailable"),
+            })
+        }
+        "skills/get" => Some(match engine.skill_extension(method, &params).await {
             Ok(data) => rpc_ok(id, data),
             Err(e) => rpc_error(
                 id,
@@ -232,7 +261,12 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
             if let Ok(Value::Array(ui)) = super::extensions::resources(engine, None).await {
                 resources.extend(ui)
             }
-            Some(rpc_ok(id, json!({ "resources": resources })))
+            Some(
+                match upstream::listing(engine, Kind::Resources, &params, resources).await {
+                    Ok(data) => rpc_ok(id, data),
+                    Err(e) => rpc_error(id, -32602, &e),
+                },
+            )
         }
         "resources/read" => {
             let uri = params
@@ -286,6 +320,9 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
 
 pub(super) async fn dispatch_mcp_tool(engine: &LinkEngine, name: &str, args: Value) -> Value {
     let res = match name {
+        "link_skill_proposal" if args["action"] == "import-upstream" => {
+            upstream::propose(engine, &args).await
+        }
         "link_skill_proposal" => engine.skill_proposal(args),
         "link_connections" => engine.propose(args).await,
         "skills" => engine.mcp_skills(args).await,

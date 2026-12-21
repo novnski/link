@@ -41,6 +41,7 @@ enum Channel {
 }
 struct Wire {
     modern: bool,
+    capabilities: Value,
     channel: Channel,
     id: u64,
 }
@@ -269,6 +270,7 @@ impl Wire {
     async fn open(engine: &LinkEngine, c: &Connection, secret: &PrivateConnection) -> Result<Self> {
         let mut wire = Self {
             modern: true,
+            capabilities: Value::Null,
             channel: channel(c, secret, &engine.config.data_dir)?,
             id: 0,
         };
@@ -279,6 +281,7 @@ impl Wire {
             let init=tokio::time::timeout(Duration::from_secs(3),wire.rpc(engine,"initialize",json!({"protocolVersion":PROTOCOL,"capabilities":{},"clientInfo":{"name":"link","version":env!("CARGO_PKG_VERSION")}}))).await;
             match init {
                 Ok(Ok(info)) if info["protocolVersion"].is_string() => {
+                    wire.capabilities = info["capabilities"].clone();
                     wire.rpc(engine, "notifications/initialized", json!({}))
                         .await?;
                     return Ok(wire);
@@ -299,6 +302,7 @@ impl Wire {
                     .as_array()
                     .is_some_and(|a| a.iter().any(|v| v == crate::mcp::modern::VERSION)) =>
             {
+                wire.capabilities = v["capabilities"].clone();
                 return Ok(wire);
             }
             Ok(Err(ref msg))
@@ -315,6 +319,7 @@ impl Wire {
         }
         wire.modern = false;
         let init=wire.rpc(engine,"initialize",json!({"protocolVersion":PROTOCOL,"capabilities":{},"clientInfo":{"name":"link","version":env!("CARGO_PKG_VERSION")}})).await?;
+        wire.capabilities = init["capabilities"].clone();
         if let Channel::Http { headers, .. } = &mut wire.channel {
             safe_header(
                 headers,
@@ -327,6 +332,9 @@ impl Wire {
         Ok(wire)
     }
     async fn rpc(&mut self, engine: &LinkEngine, method: &str, params: Value) -> Result<Value> {
+        if method == crate::mcp::upstream::CAPABILITIES {
+            return Ok(self.capabilities.clone());
+        }
         let notify = method.starts_with("notifications/");
         let mut packet = json!({"jsonrpc":"2.0","method":method,"params":params});
         if !notify {

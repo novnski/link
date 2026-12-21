@@ -23,7 +23,7 @@ pub(super) fn uri(key: &str, file: &str) -> String {
         .extend(file.split('/'));
     out.into()
 }
-fn native(entry: &Entry) -> Value {
+pub(super) fn native(entry: &Entry) -> Value {
     json!({"uri":uri(&entry.key,"SKILL.md"),"frontmatter":entry.frontmatter,
         "resources":entry.files.iter().map(|file|json!({"uri":uri(&entry.key,&file.path),"size":file.size,"digest":file.digest})).collect::<Vec<_>>(),
         "_meta":{"link/revision":entry.revision}})

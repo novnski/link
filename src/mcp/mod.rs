@@ -7,3 +7,4 @@ pub mod protocol;
 mod skills;
 pub mod stdio;
 pub(crate) mod subscriptions;
+pub(crate) mod upstream;
