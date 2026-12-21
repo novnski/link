@@ -88,7 +88,9 @@ fn binding(c: &Connection, credential: &str) -> Result<String> {
     c.query_row(
         "SELECT d.credential||':'||p.revision FROM workspace_devices d
         JOIN policy_versions p ON p.device=d.id JOIN workspace_subjects s ON s.id=d.subject
-        WHERE d.credential=? AND d.expires>unixepoch() AND d.revoked=0 AND s.disabled=0",
+        WHERE d.credential=? AND d.expires>unixepoch() AND d.revoked=0 AND s.disabled=0
+          AND NOT EXISTS(SELECT 1 FROM directory_members m WHERE m.subject=d.subject
+            AND (m.valid_until<=unixepoch() OR m.profile!=d.profile))",
         [credential],
         |r| r.get(0),
     )

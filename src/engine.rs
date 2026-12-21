@@ -304,6 +304,7 @@ impl LinkEngine {
             scope: None,
             cancelled: Default::default(),
             gateway: Arc::new(crate::gateway::Gateway {
+                directory: crate::directory::load(&config)?,
                 inbound: crate::gateway::inbound::load(&config)?,
                 access: crate::gateway::access::read_token(&config)?,
                 ..Default::default()

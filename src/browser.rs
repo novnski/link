@@ -226,7 +226,14 @@ pub async fn issue(State(e): State<LinkEngine>, a: Option<Extension<Actor>>) -> 
 
 pub async fn login(e: LinkEngine, req: Request) -> Response {
     if req.method() == "GET" {
-        return crate::web::page("<h1>Sign in to Link</h1><form method=post><label>One-time code from your device<input type=password name=code autocomplete=off required></label><button>Sign in</button></form>".into());
+        let directory = if e.gateway.directory.is_some() {
+            r#"<p><a href="/sso/start">Sign in with your organization</a></p>"#
+        } else {
+            ""
+        };
+        return crate::web::page(format!(
+            "<h1>Sign in to Link</h1>{directory}<form method=post><label>One-time code from your device<input type=password name=code autocomplete=off required></label><button>Sign in</button></form>"
+        ));
     }
     if req.method() != "POST" {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
@@ -246,8 +253,11 @@ pub async fn login(e: LinkEngine, req: Request) -> Response {
     if !e.claim_page(&path) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    session(&e, data["binding"].as_str().unwrap_or_default(), 900, None)
+}
+
+pub(crate) fn session(e: &LinkEngine, bind: &str, ttl: i64, location: Option<&str>) -> Response {
     let key = random();
-    let bind = data["binding"].as_str().unwrap_or_default();
     let Ok(operator) = e.owner_stamp() else {
         return StatusCode::FORBIDDEN.into_response();
     };
@@ -257,7 +267,7 @@ pub async fn login(e: LinkEngine, req: Request) -> Response {
     let digest = sha256_hex(key.as_bytes());
     let saved = e.db.lock().execute(
         "INSERT INTO web_sessions SELECT ?1,?2,?3 WHERE (SELECT count(*) FROM web_sessions)<512",
-        params![digest, now() + 900000, bind],
+        params![digest, now() + ttl * 1000, bind],
     );
     if saved.ok() != Some(1) {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -265,9 +275,15 @@ pub async fn login(e: LinkEngine, req: Request) -> Response {
     let mut response = crate::web::page(
         "<h1>Signed in</h1><p>Return to the review or account page in this browser.</p>".into(),
     );
+    if let Some(url) = location {
+        *response.status_mut() = StatusCode::SEE_OTHER;
+        response
+            .headers_mut()
+            .insert("location", url.parse().unwrap());
+    }
     response.headers_mut().insert(
         "set-cookie",
-        format!("{COOKIE}={key}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=900")
+        format!("{COOKIE}={key}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={ttl}")
             .parse()
             .unwrap(),
     );

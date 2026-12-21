@@ -8,6 +8,7 @@ pub mod config;
 pub mod connectors;
 pub mod crypto;
 pub mod db;
+mod directory;
 pub mod engine;
 pub mod gateway;
 pub mod http;

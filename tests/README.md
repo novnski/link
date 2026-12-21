@@ -169,6 +169,10 @@ Run `python3 tests/restricted_provider_e2e.py target/debug/mlink target/restrict
 
 Run `python3 tests/hosted_oauth_e2e.py target/debug/mlink target/hosted-oauth-e2e.json`. Install the locked SDK and issuer with `npm --prefix deploy/identity ci --ignore-scripts` using Node 24. The default journey stays on loopback HTTPS. For optional client metadata verification see the [inbound OAuth guide](../deploy/identity/README.md). Vendor-hosted clients require separate verification.
 
+## Verify signed directory claims, group changes and offboarding
+
+Run `python3 tests/directory_e2e.py target/debug/mlink target/directory-e2e.json`. Use the same locked Node 24 fixtures as the inbound OAuth test. Two local HTTPS issuers exercise verified identity boundaries, actual device and browser access, signing-key changes, a stale directory snapshot and revocation during an outage. See the [operator contract](../deploy/identity/directory.md).
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

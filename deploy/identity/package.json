@@ -6,7 +6,7 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "check": "node --check provider.mjs && node --check adapter.mjs && node --check client-proof.mjs",
+    "check": "node --check provider.mjs && node --check adapter.mjs && node --check client-proof.mjs && node --check test-directory.mjs",
     "start": "node provider.mjs"
   },
   "dependencies": {
@@ -14,6 +14,7 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "2.6.0",
+    "jose": "6.3.1",
     "prettier": "3.7.4"
   }
 }

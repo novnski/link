@@ -42,6 +42,7 @@ pub(crate) fn init(c: &Connection) -> rusqlite::Result<()> {
         expires INTEGER NOT NULL,last_used INTEGER,revoked INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS workspace_devices_subject ON workspace_devices(subject);
     ")?;
+    crate::directory::init(c)?;
     crate::policy::init(c)?;
     crate::bindings::init(c)?;
     crate::audit::init(c)?;
@@ -299,6 +300,16 @@ impl LinkEngine {
                 json!({"group":target()?})
             }
             "join" | "leave" => {
+                if tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM directory_members WHERE subject=?)",
+                        [target()?],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .map_err(error)?
+                {
+                    return Err("Use directory synchronization for managed groups".into());
+                }
                 let group = name(cmd.group.as_deref())?;
                 let sql = if cmd.action == "join" {
                     "INSERT INTO workspace_membership(subject,team) VALUES(?,?)"
@@ -374,7 +385,7 @@ impl LinkEngine {
                 let device = value.ok_or("Missing device ID")?;
                 let token = opaque("device");
                 let rotate = cmd.action == "rotate";
-                if tx.execute("UPDATE workspace_devices SET credential=?, digest=?, revoked=? WHERE id=? AND revoked=0 AND expires>? AND (?=0 OR substr(credential,1,6)!='oauth_')",
+                if tx.execute("UPDATE workspace_devices SET credential=?, digest=?, revoked=? WHERE id=? AND revoked=0 AND expires>? AND (?=0 OR (substr(credential,1,6)!='oauth_' AND substr(credential,1,4)!='sso_'))",
                     params![identifier("credential"),sha256_hex(token.as_bytes()),!rotate,device,now(),rotate]).map_err(error)?!=1{return Err("Inactive device".into())}
                 if rotate {
                     json!({"deviceId":device,"token":token})

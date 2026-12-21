@@ -161,6 +161,9 @@ jobs:
       - name: Verify protected MCP resources with an independent OAuth client
         if: runner.os == 'Linux'
         run: python tests/hosted_oauth_e2e.py target/debug/mlink target/hosted-oauth-e2e.json
+      - name: Verify signed directory claims, group changes and offboarding
+        if: runner.os == 'Linux'
+        run: python tests/directory_e2e.py target/debug/mlink target/directory-e2e.json
       - name: Save sanitized end-to-end receipts
         if: always()
         uses: actions/upload-artifact@v4

@@ -136,6 +136,12 @@ pub async fn serve(e: LinkEngine, req: Request, external: bool) -> Response {
         }
         return e.start_page(req).await;
     }
+    if path.starts_with("/sso/") {
+        if !external || !e.shared() || e.gateway.directory.is_none() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        return crate::directory::browser(&e, req).await;
+    }
     if path == "/session" {
         if !external || !e.shared() {
             return StatusCode::NOT_FOUND.into_response();

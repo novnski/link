@@ -31,6 +31,7 @@ pub struct Gateway {
     pub(crate) interactive: crate::mcp::interactive::Interactive,
     pub access: Option<String>,
     pub(crate) inbound: Option<inbound::Server>,
+    pub(crate) directory: Option<crate::directory::Directory>,
     pub sessions: sessions::Pool,
     pub auth: auth::Auth,
     pub(crate) search: std::sync::Mutex<Option<store::Index>>,

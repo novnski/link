@@ -57,6 +57,14 @@ pub fn build_router(engine: LinkEngine) -> Router {
                 },
             ),
         )
+        .route(
+            "/v1/directory",
+            post(
+                |State(e): State<LinkEngine>, Json(input): Json<Value>| async move {
+                    to_api_response(e.directory_control(input))
+                },
+            ),
+        )
         .route("/v1/workspace", post(crate::workspace::manage))
         .route("/v1/pair", post(crate::workspace::pair))
         .route("/v1/me", get(crate::workspace::me))
@@ -159,6 +167,7 @@ pub async fn serve(mut engine: LinkEngine) -> Result<(), String> {
         .await
         .map_err(|e| format!("Failed to bind {addr}: {e}"))?;
 
+    crate::directory::startup(&engine)?;
     let _registration = crate::cli::daemon::publish(&engine.config)?;
     // A daemon holds the shared snapshot lock only while processing work.
     engine.activity.take();
