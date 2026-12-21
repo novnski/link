@@ -17,6 +17,7 @@ pub(crate) mod outbound;
 pub mod policy;
 pub(crate) mod process_scope;
 pub mod profiles;
+mod proposals;
 pub mod runtime;
 pub mod scheduler;
 pub mod schema;

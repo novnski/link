@@ -117,6 +117,18 @@ A human device with an explicit `admin audit` allow can read `GET /v1/audit` ove
 
 At most 50,000 events are kept. Entries over 90 days old are excluded from export and purged on the next write. There is no external retry queue. Enrollment, role and policy changes, connection changes and skill publication write audit entries in the same database transaction. If storage fails, those changes roll back. A tool must record an attempt before execution. A missing final record or an unknown result requires checking the upstream before retrying a write. Export before restoring an earlier backup. Workspace audit is operational history and does not provide tamper-proof external storage.
 
+## Review connection proposals
+
+In a shared HTTPS workspace use `mlink proposal --file -` or the `link_connections` MCP tool in code mode. The owner or an authorized non-service member with the `admin connections` grant may inspect managed HTTP connections and propose changes. An ordinary profile has no management tool. A proposal cannot run a local command, upload secret headers or grant itself access.
+
+```json
+{"action":"add","slug":"tickets","url":"https://mcp.example.com/mcp"}
+```
+
+Use `inspect` with the slug to obtain the current revision. Include that value as `expected` on edit, refresh and remove. An edit with only a label preserves the current authorization and catalog. An endpoint change needs a fresh discovery preview. Review the proposed destination, scopes, methods, affected profile count and current access rules. Only use provider registration when the separate registration decision is intentional.
+
+The returned private review page is valid once. Sign in as the operator or a different authorized reviewer with both review and connections rights. Approval in this browser is required even in automatic mode. A changed schema, endpoint, authorization state or revision requires a new preview. Re-read the current connection after any interrupted operation. Existing local CLI file-based setup is still available for trusted operator configuration.
+
 ## Add an HTTP endpoint by URL
 
 Run `mlink connection add tracker --url https://mcp.example.com/api/mcp --dry-run` first. The preview sends discovery requests and reads metadata without saving a connection, registering a client, calling a business tool or opening a browser. Remove `--dry-run` to persist a validated public catalog. Edit with the same arguments and `connection edit`. Malformed catalogs and failed metadata checks leave the last working definition intact.

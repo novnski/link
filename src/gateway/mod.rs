@@ -420,7 +420,7 @@ impl LinkEngine {
             json!({"address":c.address, "toolCount":self.connection_count(&c.address)?,"tools":self.connection_tools(&c.address)?,"lastHealth":{"status":"healthy"}}),
         )
     }
-    async fn provider_catalog(&self, c: &Connection) -> Result<Vec<Value>> {
+    pub(crate) async fn provider_catalog(&self, c: &Connection) -> Result<Vec<Value>> {
         let mut tools = Vec::new();
         let mut params = json!({});
         let mut cursors = std::collections::HashSet::new();

@@ -124,6 +124,12 @@ pub async fn serve(e: LinkEngine, req: Request, external: bool) -> Response {
     {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if path.starts_with("/review/") {
+        if !external {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        return e.review_proposal(req).await;
+    }
     if path.starts_with("/oauth/start/") {
         if !external {
             return StatusCode::FORBIDDEN.into_response();

@@ -19,6 +19,14 @@ use tokio::net::TcpListener;
 
 pub fn build_router(engine: LinkEngine) -> Router {
     Router::new()
+        .route(
+            "/v1/proposals",
+            post(
+                |State(e): State<LinkEngine>, Json(v): Json<Value>| async move {
+                    to_api_response(e.propose(v).await)
+                },
+            ),
+        )
         .route("/v1/browser-login", post(crate::browser::issue))
         .route("/v1/audit", get(crate::audit::handler))
         .route(

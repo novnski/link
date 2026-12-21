@@ -356,7 +356,7 @@ impl LinkEngine {
             .ok()?;
         serde_json::from_str(&text).ok()
     }
-    pub(super) fn replace_tools(&self, c: &Connection, tools: &[Value]) -> Result<()> {
+    pub(crate) fn replace_tools(&self, c: &Connection, tools: &[Value]) -> Result<()> {
         let mut db = self.db.lock();
         let tx = db.transaction().map_err(err)?;
         Self::replace_tools_in(&tx, c, tools)?;

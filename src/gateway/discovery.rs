@@ -94,6 +94,15 @@ fn challenge_field(header: &str, field: &str) -> Option<String> {
     })
 }
 
+fn check_review(input: &Value, summary: &Value) -> Result<()> {
+    if let Some(reviewed) = input["reviewed"].as_str()
+        && summary["reviewDigest"] != reviewed
+    {
+        return Err("Provider changed since preview".into());
+    }
+    Ok(())
+}
+
 enum Probe {
     Public(Vec<Value>),
     Authentication(String),
@@ -333,8 +342,11 @@ impl LinkEngine {
                     }
                 }
                 summary["tools"] = json!(tools.iter().map(|t| &t["name"]).collect::<Vec<_>>());
+                summary["reviewDigest"] =
+                    crate::proposals::catalog_summary(&tools)["digest"].clone();
+                check_review(input, &summary)?;
                 if !preview {
-                    let applied=self.manage_staged(&json!({"action":action,"slug":slug,"config":{"transport":"http","endpoint":url,"label":input["label"]},"expected":input["expected"]}),Some(&tools)).await?;
+                    let applied=self.manage_staged(&json!({"action":action,"slug":slug,"config":{"transport":"http","endpoint":url,"label":input["label"]},"expected":input["expected"],"expectedId":input["expectedId"],"reviewed":input["reviewed"]}),Some(&tools)).await?;
                     summary["address"] = applied["address"].clone();
                     summary["generation"] = applied["generation"].clone();
                 }
@@ -413,6 +425,12 @@ impl LinkEngine {
         summary["redirect"] = json!(redirect);
         summary["needsSignIn"] = json!(true);
         summary["scope"] = oauth["scope"].clone();
+        summary["reviewDigest"] = json!(crate::ids::sha256_hex(
+            json!([meta, resource, url, oauth, issuer])
+                .to_string()
+                .as_bytes()
+        ));
+        check_review(input, &summary)?;
         let pending;
         if configured["client"].is_string() {
             if configured["issuer"] != issuer {
@@ -467,7 +485,7 @@ impl LinkEngine {
         }
         let out = self
             .manage_staged(
-                &json!({"action":action,"slug":slug,"expected":input["expected"],"config":{
+                &json!({"action":action,"slug":slug,"expected":input["expected"],"expectedId":input["expectedId"],"reviewed":input["reviewed"],"config":{
             "transport":"http","endpoint":url,"oauth":oauth,"label":input["label"]}}),
                 None,
             )

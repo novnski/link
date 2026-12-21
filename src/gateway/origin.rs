@@ -106,6 +106,7 @@ impl PublicOrigin {
 
 pub fn browser_path(path: &str) -> bool {
     path == "/session"
+        || path.starts_with("/review/")
         || path.starts_with("/oauth/start/")
         || path.starts_with("/approve/")
         || path.starts_with("/connect/")

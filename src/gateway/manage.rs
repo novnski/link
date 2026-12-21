@@ -46,6 +46,11 @@ impl LinkEngine {
             return Err("connection_changed".into());
         }
         let existing = self.db.get_app(slug).map_err(err)?;
+        if let Some(id) = args["expectedId"].as_str()
+            && existing.as_ref().is_none_or(|a| a.id != id)
+        {
+            return Err("connection_identity_changed".into());
+        }
         let app_id = existing
             .as_ref()
             .map(|app| app.id.clone())
@@ -72,6 +77,8 @@ impl LinkEngine {
                 return Err("connection_changed".into());
             }
             tx.execute("DELETE FROM apps WHERE id=?1 AND kind='saved-mcp' AND NOT EXISTS(SELECT 1 FROM gateway_connections WHERE app_id=?1)",[&app_id]).map_err(err)?;
+            tx.execute("DELETE FROM workspace_rules WHERE (kind='app' AND target=?1) OR (kind='connection' AND target=?2) OR (kind='tool' AND instr(target,?2||'.')=1) OR (kind='account' AND target='saved/'||?3)",params![slug,address.trim_start_matches("tools."),address]).map_err(err)?;
+            tx.execute("UPDATE policy_versions SET revision=revision+1 WHERE device IN (SELECT id FROM workspace_devices WHERE profile IN (SELECT profile_id FROM profile_members WHERE target IN (?1,?2,'*')))",params![slug,address.trim_start_matches("tools.")]).map_err(err)?;
             crate::audit::change(&tx, self.actor.as_ref(), "connection", "remove")?;
             tx.commit().map_err(err)?;
             drop(db);
@@ -226,8 +233,11 @@ impl LinkEngine {
             if tx.execute("UPDATE gateway_connections SET public=?,sealed=?,generation=? WHERE address=? AND generation=?",params![public,sealed,generation,address,old.generation]).map_err(err)?!=1{return Err("connection_changed".into())}
             tx.execute("DELETE FROM gateway_tools WHERE address=?", [&address])
                 .map_err(err)?;
-            tx.execute("DELETE FROM gateway_access WHERE address=?", [&address])
-                .map_err(err)?;
+            tx.execute(
+                "DELETE FROM gateway_access WHERE address=?1 AND (?2 OR action != 'block')",
+                params![address, !args["reviewed"].is_string()],
+            )
+            .map_err(err)?;
             tx.execute(
                 "UPDATE apps SET name=?,updated_at=?,active_deployment=? WHERE id=?",
                 params![label, now, crate::ids::new_deployment_id(), app_id],

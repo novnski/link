@@ -40,14 +40,14 @@ impl Auth {
     pub fn changed(&self) {
         self.revision.send_replace(crate::ids::new_call_id());
     }
-    pub(super) fn forget(&self, address: &str) {
+    pub(crate) fn forget(&self, address: &str) {
         if let Some(mut flow) = self.flows.lock().unwrap().remove(address)
             && let Some(stop) = flow.stop.take()
         {
             let _ = stop.send(());
         }
     }
-    pub(super) fn lock(&self, address: &str) -> Lock {
+    pub(crate) fn lock(&self, address: &str) -> Lock {
         self.locks
             .lock()
             .unwrap()

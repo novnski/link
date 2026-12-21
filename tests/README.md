@@ -93,6 +93,10 @@ Run `python3 tests/remote_auth_e2e.py target/debug/mlink target/remote-auth-e2e.
 
 Run `python3 tests/discovery_e2e.py target/debug/mlink target/discovery-e2e.json`. The fixture records synthetic paths, registration counts and public tool results. It includes broken metadata, conflicting issuer and resource claims, private destinations, provider-specific consent, pre-registration and a retry after dynamic registration.
 
+## Verify independent review of connection changes
+
+Run `python3 tests/proposal_e2e.py target/debug/mlink target/proposal-e2e.json`. Two synthetic clients, a separate reviewer and a changing provider exercise automatic approval mode, stale and altered requests, discovery failure, removal scope and a real browser consent exchange.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

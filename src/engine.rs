@@ -3159,6 +3159,12 @@ impl LinkEngine {
     }
 
     async fn invoke_builtin_tool(&self, tool_name: &str, input: Value) -> Result<Value, String> {
+        if self.shared()
+            && (tool_name.starts_with("apps.import")
+                || tool_name == "coreTools.connections.refresh")
+        {
+            return Err("Use the private operator CLI or a reviewed connection proposal".into());
+        }
         if tool_name.starts_with("coreTools.") || tool_name == "mcp.getServer" {
             return Ok(self
                 .gateway_call(tool_name, input)

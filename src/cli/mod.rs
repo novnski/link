@@ -80,6 +80,11 @@ pub enum Commands {
     Audit(crate::audit::Export),
     /// Generate a short-lived browser sign-in code
     BrowserLogin,
+    /// Stage a connection change for independent human review
+    Proposal {
+        #[arg(long)]
+        file: String,
+    },
     Keys {
         #[arg(value_parser=["status","migrate-to-keychain","export-to-file"])]
         action: String,
@@ -1090,6 +1095,7 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
                 .binding_control(read_json_input(None, Some(&file))?)
                 .await
         }
+        Commands::Proposal { file } => engine.propose(read_json_input(None, Some(&file))?).await,
         Commands::Workspace(cmd) => engine.workspace_control(None, cmd),
         Commands::Policy(cmd) => engine.policy_control(cmd).await,
         Commands::BrowserLogin => Err("Browser login requires the running gateway".into()),
@@ -1405,6 +1411,7 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
         Commands::Audit(cmd)=>http.get(format!("{base}/v1/audit")).query(&cmd).send().await,
         Commands::Policy(cmd)=>http.post(format!("{base}/v1/policy")).json(&cmd).send().await,
         Commands::Binding{file}=>http.post(format!("{base}/v1/bindings")).json(&read_json_input(None,Some(&file))?).send().await,
+        Commands::Proposal{file}=>http.post(format!("{base}/v1/proposals")).json(&read_json_input(None,Some(&file))?).send().await,
         Commands::Workspace(cmd)=>http.post(format!("{base}/v1/workspace")).json(&cmd).send().await,
         Commands::Status => http.get(format!("{base}/v1/status")).send().await,
         Commands::Activity { limit } => {

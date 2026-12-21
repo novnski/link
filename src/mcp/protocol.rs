@@ -116,7 +116,13 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
             Ok(c) => rpc_ok(id, c.listing),
             Err(e) => rpc_error(id, -32603, &e),
         }),
-        "tools/list" => Some(rpc_ok(id, json!({ "tools": mcp_tool_definitions() }))),
+        "tools/list" => {
+            let mut tools = mcp_tool_definitions();
+            if engine.operator_for("connections") {
+                tools.push(crate::proposals::tool())
+            }
+            Some(rpc_ok(id, json!({"tools":tools})))
+        }
         "tools/call" => {
             let tool_name = match params.get("name").and_then(|v| v.as_str()) {
                 Some(n) => n,
@@ -244,6 +250,7 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
 
 pub(super) async fn dispatch_mcp_tool(engine: &LinkEngine, name: &str, args: Value) -> Value {
     let res = match name {
+        "link_connections" => engine.propose(args).await,
         "skills" => engine.mcp_skills(args).await,
         "search" => engine.mcp_search(args).await,
         "describe" => {
