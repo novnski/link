@@ -19,6 +19,7 @@ use tokio::net::TcpListener;
 
 pub fn build_router(engine: LinkEngine) -> Router {
     Router::new()
+        .route("/api/gateway/bridge", get(crate::mcp::combine::describe))
         .route("/v1/device", post(crate::workspace::device_action))
         .route("/client/v1/tui", get(client_tui))
         .route("/client/v1/apps/{id}", get(client_tools))

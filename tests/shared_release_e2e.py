@@ -796,6 +796,16 @@ def companions():
     for name, file, checks in [
         ("package-upgrade", "upgrade", ["passed"]),
         (
+            "combined-hybrid-endpoint",
+            "combined",
+            [
+                "no private inventory on hub",
+                "one exact transfer",
+                "stale team approval never rerouted after fresh pairing",
+                "tasks pinned to original source",
+            ],
+        ),
+        (
             "client-installers",
             "clients",
             [

@@ -5,7 +5,7 @@ pub(crate) mod installation;
 #[cfg(target_os = "macos")]
 mod launchd;
 pub(crate) mod remotes;
-mod skills;
+pub(crate) mod skills;
 pub(crate) mod sync;
 
 use crate::config::{ApprovalMode, Config};
@@ -232,6 +232,12 @@ pub enum Commands {
 
     /// Serve MCP over stdio (for Claude Code, Codex, Cursor, etc.)
     Mcp {
+        /// Combine a paired remote with a read-only profile on this machine
+        #[arg(long)]
+        with_local: Option<String>,
+        /// One-use, content- and destination-bound permission for link_transfer
+        #[arg(long, requires = "with_local")]
+        transfer_grant: Option<PathBuf>,
         /// Opt in to managed skill updates using a previously approved directory
         #[arg(long)]
         sync_skills: Option<PathBuf>,
@@ -1158,6 +1164,8 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             Ok(())
         }
         Commands::Mcp {
+            with_local,
+            transfer_grant,
             sync_skills,
             sync_on_request,
             tool_mode,
@@ -1184,6 +1192,15 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                 .or_else(|| profile.clone().filter(|p| p != "default"));
             if tool_mode.is_some() {
                 config.tool_mode = tool_mode;
+            }
+            if let Some(local) = with_local {
+                if config.remote.is_none() || cli.remote.is_none() {
+                    return Err("Explicitly select a named --remote for composition".into());
+                }
+                if config.native_prompts || config.skill_sync.is_some() {
+                    return Err("Use browser reviews and a separate scoped skills watcher with the combined bridge".into());
+                }
+                return crate::mcp::combine::run(&config, local, transfer_grant).await;
             }
             if let Some(ref srv) = cli.server {
                 return stdio::run_stdio_proxy(srv, &config).await;

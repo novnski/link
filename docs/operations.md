@@ -117,6 +117,43 @@ A named connection keeps its own encrypted credential in the client subdirectory
 
 The explicit `--remote work` wins over the saved default. Use `--remote local` to select the local service. Do not combine a named target with `--server`, LINK_SERVER or `--standalone`. Explicit server or standalone mode bypasses the saved default. Local service management is independent of remote selection. A pinned MCP client never follows the saved default, redirects, a different profile or a local service after failure. Administrative controls that require a server operator are unavailable through a paired client. The terminal shows the active remote and the allowed apps only.
 
+## Combine a private laptop profile with a shared gateway
+
+Use the data directory containing your running local service and a saved remote. Create a read-only local profile, review its allowlist and start the combined stdio bridge explicitly.
+
+```sh
+mlink --remote local profiles create personal --allow journal --read-only --allow-skill standalone/guide
+mlink --remote work mcp --with-local personal
+```
+
+The remote retains its paired profile and account. A second user on this laptop can choose a different approved local profile. Use `local__search` and `team__search` to inspect each catalog. Identical paths can occur on both sides. The tool name and the origin metadata select the source. For example, use `team__call` for the shared operation and `local__call` for the private one. Direct and per-app modes use the same prefixes. Resource and skill URIs carry their origin. Each code execution and each Link call batch runs in just one source. Mixed JSON-RPC batches route individual requests independently. The server never receives the local inventory from Link.
+
+The bridge verifies the registered daemon, rejects a writable local profile, rejects nested bridges and checks for the same workspace at both ends. It keeps only short-lived, in-process references to tasks, pending decisions and input rounds. Use the original bridge to collect results. Changing the selected origin or a credential cannot redirect a pending operation. A new bridge cannot resume a prior bridge's handle. Use the remote review page to authorize shared changes and `link_team_refresh` to request supported browser sign-in. Check partial catalog metadata after an outage. Reconnect and list again. Failed calls are never queued for replay. Keep native form mode and automatic sync on their separate, single-origin connections.
+
+### Allow one reviewed transfer
+
+A shared agent or external model that receives both results could choose to repeat information in a later input. Link cannot control the model's memory. Use separate clients for data that must never share a model context. Link itself provides no shared code scope, automatic copying or private-to-team fallback.
+
+For an intentional transfer, create a private user-owned file with mode 0600. Inspect the exact source text, destination account, tool and input field. Use `mlink --remote work whoami` for the nonsecret binding identifiers. Set `contentSha256` to the 64-digit hexadecimal SHA-256 digest of the approved UTF-8 text and `expiresAt` to a short Unix-seconds deadline. This example is deliberately expired.
+
+```json
+{
+  "fromProfile": "personal",
+  "toRemote": "work",
+  "workspace": "WORKSPACE_ID",
+  "subject": "SUBJECT",
+  "deviceId": "DEVICE_ID",
+  "credentialId": "CREDENTIAL_ID",
+  "read": "tools.journal.user.default.read",
+  "send": "tools.notes.user.default.receive",
+  "field": "text",
+  "contentSha256": "EXPECTED_DIGEST",
+  "expiresAt": 1
+}
+```
+
+Pass the file with `--transfer-grant FILE`. Only the zero-argument `link_transfer` tool can use it. Link consumes the grant with a sibling `.used` receipt before the approved read. It passes only the verified text to the fixed input field. Normal server policy and approval still apply. A dropped response or changed value requires a fresh grant. Keep the file and receipt under the operator's control.
+
 ## Workspace policy
 
 The local owner grants access. The device's named profile caps the set of apps or saved connections and can restrict them to read-only operations. Grants are additive across member and group, with an explicit deny taking precedence over any allow. Device rules can only narrow access. Service identities cannot accept interactions. Administrative builtins stay outside ordinary scoped catalogs.

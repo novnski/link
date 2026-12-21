@@ -141,6 +141,10 @@ Run `python3 tests/watch_e2e.py target/debug/mlink target/watch-e2e.json`. Run t
 
 Run `python3 tests/clients_e2e.py target/debug/mlink target/clients-e2e.json`. All configurations launch a real generated bridge in isolated homes and read a scoped skill. This validates configuration compatibility, not an installed application. For installed-client acceptance, see the [versioned client matrix](../docs/clients.md).
 
+## Verify local and shared tools through one bridge
+
+Run `python3 tests/combined_e2e.py target/debug/mlink target/combined-e2e.json`. Uses two private profiles, a local stdio journal and an independent HTTP journal with overlapping operations. It checks direct and code-mode routing, per-app tools, separate resource URIs, cancellation, an explicitly permitted transfer, a network interruption and denial after re-pairing. Synthetic data only.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

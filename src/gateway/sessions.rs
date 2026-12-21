@@ -48,7 +48,7 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v[key].as_str().ok_or_else(|| "invalid_connection".into())
 }
 pub(crate) fn child_env(cmd: &mut Command) {
-    cmd.env_clear();
+    cmd.env_clear().env("LINK_MCP_PARENT", "1");
     for k in [
         "PATH",
         "HOME",
