@@ -441,6 +441,15 @@ def extensions():
             if r["uri"].startswith("ui://")
         ]
         check("56 namespaced UI", len(rows) == 2)
+        manifest = rpc("skills/list")["result"]["skills"]
+        entry = next(
+            s for s in manifest if s["uri"] == "skill://app/link/code-mode/SKILL.md"
+        )
+        check(
+            "83 UI and skill resources on one endpoint",
+            "text"
+            in rpc("resources/read", {"uri": entry["uri"]})["result"]["contents"][0],
+        )
         for item in rows:
             content = rpc("resources/read", {"uri": item["uri"]})["result"]["contents"][
                 0

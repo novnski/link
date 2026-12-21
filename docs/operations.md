@@ -159,6 +159,14 @@ A device uses its normal bearer for the following routes. A legacy profile clien
 - POST `/v1/skills/diff` with scope, digest and a complete `known` key-to-revision object. If `fullRefresh` is true, restart listing from the beginning. No history is inferred from a digest alone.
 - GET `/v1/skills/content` with the encoded key and revision to obtain a pinned bundle, or include `file` for one raw file. A 409 means re-list and verify again. The existing `/v1/skills` app reader remains available to the local operator.
 
+## Read without installing
+
+Code mode and per-app mode support the Link `skills` tool. Use `query`, `cursor` and `limit` to list. Use `key` to resolve name collisions and `file` for a single nested file. The existing app and name form returns the original app content, including legacy aliases. A qualified key returns a versioned directory with a SKILL.md header. Supply `revision` to detect a stale copy. Binary files use a base64 blob.
+
+For clients using the [beta MCP Skills extension](https://skills.extensions.modelcontextprotocol.io/specification/beta/skills), Link declares `io.modelcontextprotocol/skills` in modern discovery. The 2025-11-25 handshake enables it when the client requests the extension. `skills/list` and `skills/get` return metadata and a per-file manifest, and `resources/read` fetches one authorized file. The optional directory-read method is not advertised. These methods are independent of the tool listing mode, including direct mode. Existing UI resources keep their own namespace.
+
+Use the exact URI from the manifest. Verify every file against its digest and size before use, refresh stale manifests and never execute a script because a skill describes it. Reads do not install a directory. Bulk transfer and updates are separate opt-in operations.
+
 ## Remote skill authoring
 
 Use `mlink skills push ./guide --create` to create a new standalone skill. Use `mlink skills pull guide --out ./copy/guide --revision "$digest"` to verify and extract into a new destination. An existing directory is never overwritten. Inspect drift with `mlink skills status ./guide` or `mlink skills diff ./guide`, then send a replacement with `mlink skills push ./guide --if-match "$etag"`. The revision pins the bytes, while the ETag protects a specific publication, including a rollback or tombstone.

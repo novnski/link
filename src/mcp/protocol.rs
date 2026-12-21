@@ -73,7 +73,7 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
     match method {
         "server/discover" => Some(rpc_ok(
             id,
-            json!({"protocolVersion":SUPPORTED_PROTOCOL_VERSIONS[0],"protocolVersions":SUPPORTED_PROTOCOL_VERSIONS,"serverInfo":{"name":"Link","version":env!("CARGO_PKG_VERSION")},"capabilities":{"tools":{},"resources":{},"extensions":{"io.modelcontextprotocol/tasks":{},"io.modelcontextprotocol/ui":{}}},"ttlMs":60000}),
+            json!({"protocolVersion":SUPPORTED_PROTOCOL_VERSIONS[0],"protocolVersions":SUPPORTED_PROTOCOL_VERSIONS,"serverInfo":{"name":"Link","version":env!("CARGO_PKG_VERSION")},"capabilities":{"tools":{},"resources":{},"extensions":{"io.modelcontextprotocol/tasks":{},"io.modelcontextprotocol/ui":{},"io.modelcontextprotocol/skills":{}}},"ttlMs":60000}),
         )),
         "tasks/get" | "tasks/result" | "tasks/cancel" | "tasks/update" => Some(
             match engine
@@ -95,14 +95,18 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
             } else {
                 "2025-11-25"
             };
+            let mut capabilities = json!({"tools":{},"resources":{}});
+            if negotiated == "2025-11-25"
+                && params["capabilities"]["extensions"]["io.modelcontextprotocol/skills"]
+                    .is_object()
+            {
+                capabilities["extensions"] = json!({"io.modelcontextprotocol/skills":{}});
+            }
             Some(rpc_ok(
                 id,
                 json!({
                     "protocolVersion": negotiated,
-                    "capabilities": {
-                        "tools": {},
-                        "resources": {}
-                    },
+                    "capabilities": capabilities,
                     "serverInfo": {
                         "name": "Link",
                         "version": env!("CARGO_PKG_VERSION")
@@ -185,9 +189,21 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
             let result = dispatch_mcp_tool(engine, tool_name, arguments).await;
             Some(rpc_ok(id, result))
         }
+        "skills/list" | "skills/get" => Some(match engine.skill_extension(method, &params).await {
+            Ok(data) => rpc_ok(id, data),
+            Err(e) => rpc_error(
+                id,
+                if method == "skills/list" {
+                    -32602
+                } else {
+                    -32002
+                },
+                &e,
+            ),
+        }),
         "resources/list" => {
             let skills_val = engine
-                .mcp_skills(json!({}))
+                .app_skill_data(json!({}))
                 .await
                 .unwrap_or_else(|_| json!({}));
             let mut resources = Vec::new();
@@ -203,6 +219,9 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
                         "mimeType": "text/markdown"
                     }));
                 }
+            }
+            if let Ok(files) = engine.skill_resources().await {
+                resources.extend(files);
             }
             if let Ok(Value::Array(ui)) = super::extensions::resources(engine, None).await {
                 resources.extend(ui)
@@ -221,6 +240,14 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
                         Err(e) => rpc_error(id, -32002, &e),
                     },
                 );
+            }
+            if uri.starts_with("skill://standalone/") && uri.matches('/').count() >= 4
+                || uri.starts_with("skill://app/") && uri.matches('/').count() >= 5
+            {
+                return Some(match engine.skill_extension(method, &params).await {
+                    Ok(v) => rpc_ok(id, v),
+                    Err(e) => rpc_error(id, -32002, &e),
+                });
             }
             if let Some(rest) = uri.strip_prefix("skill://")
                 && let Some((slug, name)) = rest.split_once('/')
@@ -493,7 +520,12 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "app": { "type": "string", "description": "App slug (e.g. 'link' or 'executor'). Omit to list every skill." },
-                    "name": { "type": "string", "description": "Skill name to read (requires app)." },
+                    "name": { "type": "string", "description": "Skill name. Specify key when names coincide." },
+                    "key":{"type":"string","description":"A qualified standalone/name or app/slug/name key."},
+                    "source":{"type":"string"},
+                    "query":{"type":"string"},
+                    "cursor":{"type":"string"},
+                    "limit":{"type":"integer","minimum":1,"maximum":100},
                     "file": { "type": "string", "description": "Reference file inside the skill (requires app and name)." },
                     "version": { "type": "string" },
                     "revision": { "type": "string" }

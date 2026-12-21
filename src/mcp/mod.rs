@@ -3,4 +3,5 @@ pub(crate) mod extensions;
 pub(crate) mod interactive;
 pub(crate) mod modern;
 pub mod protocol;
+mod skills;
 pub mod stdio;

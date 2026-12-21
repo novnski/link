@@ -44,6 +44,7 @@ pub struct FileInfo {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
+    pub frontmatter: Value,
     pub key: String,
     pub name: String,
     pub description: String,
@@ -172,6 +173,7 @@ fn app_entry(
         .collect::<Vec<_>>();
     let bundle=files.iter().map(|f|json!({"path":f.path,"digest":f.digest,"size":f.size,"data":STANDARD.encode(&tree.files[&f.path])})).collect::<Vec<_>>();
     let entry = Entry {
+        frontmatter: tree.metadata.clone(),
         key: format!("app/{app}/{name}"),
         name: name.into(),
         description: description.into(),
@@ -226,6 +228,7 @@ impl LinkEngine {
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(err)?;
             entries.push(Entry {
+                frontmatter: v["frontmatter"].clone(),
                 key: format!("standalone/{name}"),
                 name: name.into(),
                 description: v["description"].as_str().unwrap_or("").into(),

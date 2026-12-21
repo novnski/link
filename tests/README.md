@@ -105,6 +105,10 @@ Run `python3 tests/manifest_e2e.py target/debug/mlink target/manifest-e2e.json`.
 
 Run `python3 tests/author_e2e.py target/debug/mlink target/author-e2e.json`. Two local directories and two authenticated clients verify conditional requests, losing edits, approval races, retirement and recovery. The receipt lists immutable revisions, including the restored content digest.
 
+## Verify on-demand skill reads and file integrity
+
+Run `python3 tests/skill_stream_e2e.py target/debug/mlink target/skill-stream-e2e.json`. The test measures response bytes and proves a read-only client directory stays untouched. Add `--sdk` using the pinned client installed for the protocol test. The official SkillsClient verifies frontmatter and binary content. The final journey also reads a skill alongside existing UI resources.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

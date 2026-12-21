@@ -1397,7 +1397,7 @@ impl LinkEngine {
 
     // ==================== MCP TOOL 1: SKILLS ====================
 
-    pub async fn mcp_skills(&self, args: Value) -> Result<Value, String> {
+    pub(crate) async fn app_skill_data(&self, args: Value) -> Result<Value, String> {
         let args = if args.get("name").and_then(Value::as_str) == Some("execute")
             && args.get("app").is_none()
         {
