@@ -15,6 +15,10 @@ pub(crate) fn init(c: &Connection) -> rusqlite::Result<()> {
     CREATE TABLE IF NOT EXISTS workspace_rules(
         principal TEXT NOT NULL,kind TEXT NOT NULL,target TEXT NOT NULL,effect TEXT NOT NULL CHECK(effect IN ('allow','deny')),
         PRIMARY KEY(principal,kind,target));
+    CREATE TABLE IF NOT EXISTS team_reviews(
+        principal TEXT NOT NULL,kind TEXT NOT NULL,target TEXT NOT NULL,
+        PRIMARY KEY(principal,kind,target),FOREIGN KEY(principal,kind,target)
+        REFERENCES workspace_rules(principal,kind,target) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS policy_versions(
         device TEXT PRIMARY KEY REFERENCES workspace_devices(id) ON DELETE CASCADE,
         revision INTEGER NOT NULL DEFAULT 0);
@@ -62,8 +66,10 @@ pub(crate) struct Policy {
     rules: Vec<Rule>,
 }
 
-fn rules(c: &Connection, user: Option<&Actor>) -> Result<Vec<Rule>> {
-    let sql = "SELECT principal,kind,target,effect FROM workspace_rules
+pub(crate) fn rules(c: &Connection, user: Option<&Actor>) -> Result<Vec<Rule>> {
+    let sql = "SELECT principal,kind,target,CASE WHEN effect='allow' AND EXISTS(
+        SELECT 1 FROM team_reviews r WHERE r.principal=w.principal AND r.kind=w.kind AND r.target=w.target
+      ) THEN 'ask' ELSE effect END FROM workspace_rules w
       WHERE ?1 IS NULL OR principal='member:'||?1 OR principal='device:'||?2
       OR principal IN (SELECT 'group:'||team FROM workspace_membership WHERE subject=?1)
       ORDER BY principal,kind,target";
@@ -141,9 +147,34 @@ impl Policy {
     pub fn allows(&self, kind: &str, target: &str) -> bool {
         self.decision(kind, target).0
     }
+    pub(crate) fn requires_review(&self, target: &str) -> bool {
+        self.rules.iter().any(|r| {
+            r.effect == "ask" && Self::matches(r, "tool", target.trim_start_matches("tools."))
+        })
+    }
+    pub(crate) fn member(c: &Connection, subject: &str) -> Result<Self> {
+        let mut view = Self::default();
+        let mut q=c.prepare("SELECT principal,kind,target,CASE WHEN effect='allow' AND EXISTS(
+            SELECT 1 FROM team_reviews r WHERE r.principal=w.principal AND r.kind=w.kind AND r.target=w.target)
+            THEN 'ask' ELSE effect END FROM workspace_rules w WHERE principal='member:'||?1 OR principal IN
+            (SELECT 'group:'||team FROM workspace_membership WHERE subject=?1)").map_err(err)?;
+        view.rules = q
+            .query_map([subject], |r| {
+                Ok(Rule {
+                    principal: r.get(0)?,
+                    kind: r.get(1)?,
+                    target: r.get(2)?,
+                    effect: r.get(3)?,
+                })
+            })
+            .map_err(err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(err)?;
+        Ok(view)
+    }
     pub fn potential(&self, app: &str) -> bool {
         self.rules.iter().any(|r| {
-            r.effect == "allow"
+            r.effect != "deny"
                 && match r.kind.as_str() {
                     "app" => r.target == app,
                     "connection" | "tool" => r
@@ -278,6 +309,13 @@ impl LinkEngine {
                 .map_err(err)?,
             _ => return Err("Unknown policy operation".into()),
         };
+        let reviewed = tx
+            .execute(
+                "DELETE FROM team_reviews WHERE principal=? AND kind=? AND target=?",
+                params![principal, kind, target],
+            )
+            .map_err(err)?;
+        let changed = changed + reviewed;
         if changed > 0 {
             tx.execute(
                 "UPDATE policy_versions SET revision=revision+1 WHERE device IN (
@@ -286,6 +324,9 @@ impl LinkEngine {
                 [principal],
             )
             .map_err(err)?;
+        }
+        if changed > 0 && kind == "account" && category != "device" {
+            crate::library::forget_ungranted(&tx, (category == "member").then_some(id))?;
         }
         crate::audit::change(&tx, None, "policy", &command.action)?;
         tx.commit().map_err(err)?;
@@ -343,7 +384,7 @@ impl LinkEngine {
                     allowed = false;
                     reason = "provider block"
                 }
-                review = action.as_deref() != Some("approve");
+                review = action.as_deref() != Some("approve") || a.policy.requires_review(target);
             }
         }
         Ok(

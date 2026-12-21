@@ -359,7 +359,7 @@ def onboarding(h, url):
     initial = '[mcp_servers.other]\ncommand = "untouched"\n'
     path.write_text(initial)
     with Screen(h.root) as t:
-        t.shot("empty", "Welcome to Link", "Connect your first service")
+        t.shot("empty", "Connect your first app", "client later", "Personal")
         t.keys("Enter")
         t.shot(
             "setup", "Choose a service", "Custom server", "GitHub", "Linear", "Slack"
@@ -378,17 +378,90 @@ def onboarding(h, url):
         t.keys("C-u")
         t.send(url + "/projects")
         t.keys("Enter")
-        t.shot("pick", "Which agent", "Codex", "Cursor")
+        t.shot("save-review", "Review connection", "Save connection", "Client setup")
+        check(
+            "review does not save or edit a client",
+            path.read_text() == initial and not h.admin("/v1/tui")["servers"],
+        )
+        t.keys("Enter")
+        t.shot("saved", "Connection saved", "Test connection")
+        assert h.admin("/v1/tui")["servers"][0]["integration"] == "projects"
+        t.keys("Enter")
+        t.shot("probe", "Connection test", "No tool was executed", "listTasks")
+        check(
+            "zero-client save and built-in test",
+            path.read_text() == initial
+            and not h.admin("/v1/tui")["library"]["seen"]
+            and "tools/call" not in methods,
+        )
+        t.keys("2")
+        t.shot("table", "SERVICE", "SOURCE", "ACCOUNT", "TOOLS", "STATUS", "projects")
+        t.keys("t")
+        t.shot("table-dark", "projects", "Ready")
+        t.keys("t")
+        t.resize(48, 20)
+        t.shot("table-compact", "projects", "Ready")
+        t.resize(120, 30)
+        t.keys("a")
+        t.wait("Connection test")
+        t.keys("4")
+        t.shot(
+            "clients-empty",
+            "Any MCP client",
+            "Setup guides",
+            "No requests seen",
+            "SOURCE",
+            "STATUS",
+        )
+
+        def columns():
+            row = next(
+                line
+                for line in t.capture().splitlines()
+                if "SOURCE" in line and "STATUS" in line
+            )
+            return [row.index(k) for k in ("SOURCE", "STATUS")]
+
+        positions = columns()
+        t.keys("3")
+        t.wait("SKILLS", "SOURCE", "STATUS")
+        check("stable terminal table columns", positions == columns())
+        t.keys("4")
+        t.wait("Any MCP client")
+        t.keys("Enter")
+        t.shot("manual", "mcpServers", "local", "Streamable HTTP")
+        t.keys("Escape", "Down", "Enter")
+        t.wait("Setup guides", "Codex")
+        t.keys("End")
+        t.wait("OpenCode")
+        t.keys("Escape", "3", "+")
+        t.wait("New skill", "Short name")
+        t.send("shift-summary")
+        t.keys("Enter")
+        t.send("Share a summary")
+        t.keys("Enter")
+        t.paste("Community notes · 東京 👩🏾‍💻")
+        t.keys("Enter")
+        t.wait("Review skill", "Save skill")
+        t.keys("Enter")
+        t.shot("skill-saved", "Skill saved", "Available on demand")
+        check(
+            "skill before client assignment",
+            h.cli("skills", "show", "shift-summary")["version"] == 1
+            and path.read_text() == initial,
+        )
+        t.keys("2", "Up", "Enter", "Enter")
+        t.shot("pick", "Which client", "Codex", "Cursor")
         t.keys("Enter")
         t.shot("test", "Try a read-only request", "Test & connect", "Codex", "projects")
         check(
             "preview did not edit client or execute a tool",
             path.read_text() == initial
             and "tools/call" not in methods
-            and not h.admin("/v1/tui")["servers"],
+            and len(h.admin("/v1/tui")["servers"]) == 1,
         )
         t.keys("Right", "Enter")
-        t.wait("Which agent")
+        t.wait("Which client")
         t.keys("Enter", "Enter")
         t.shot("ready", "Test passed", "Codex", "projects")
         check(
@@ -408,7 +481,9 @@ def onboarding(h, url):
             )
 
         check("fresh MCP process sees the granted tool", visible())
-        t.keys("Enter", "4", "Enter")
+        t.keys("Enter", "4")
+        t.shot("clients", "Configured", "Codex", "RECENT CLIENT ACTIVITY")
+        t.keys("Down", "Down", "Enter")
         t.shot("agent", "SERVICE ACCESS", "projects", "Remove access")
         t.keys("Enter")
         t.shot("remove", "Remove access?", "Cancel")
@@ -469,6 +544,7 @@ def sign_in(h):
         "/api/gateway/manage", {"action": "add", "slug": "inbox", "config": params}
     )["ok"]
     with Screen(h.root) as t:
+        t.keys("1")
         t.wait("Reconnect Inbox")
         t.keys("Enter")
         t.shot("reauth", "Reconnect Inbox", "Sign in")
@@ -488,7 +564,7 @@ def sign_in(h):
         t.keys("2")
         t.keys("C-f")
         t.send("Inbox")
-        t.keys("Enter", "a")
+        t.keys("Enter", "u")
         t.wait("Updated Inbox")
         check(
             "silent renewal checked against issuer",
@@ -515,6 +591,7 @@ def decisions(h):
 
     first = pending(h)
     with Screen(h.root) as t:
+        t.keys("1")
         t.shot("home", "NEEDS ATTENTION", "Review", "Issues", "Settings", "Online")
         t.resize(80, 24)
         t.shot("home-80", "NEEDS ATTENTION", "Review", "Menu", absent=("WORKSPACE",))
@@ -547,7 +624,7 @@ def decisions(h):
         t.keys("Enter")
         t.shot("resolved", "Everything is up to date.", "LATEST UPDATE")
         t.mouse("Connections")
-        t.shot("connections", "YOUR SERVICES", "Add a connection")
+        t.shot("connections", "SERVICE", "Issues", "Add")
         t.find("issue")
         t.shot("find", "Find anything", "Connection", "Tool", "Issues")
         t.keys("C-u")
@@ -601,7 +678,7 @@ def decisions(h):
         t.keys("Escape", "End", "Enter")
         t.shot("activity", "Activity", "Duration")
         t.keys("7")
-        t.shot("settings", "Show technical details", "Gateway")
+        t.shot("settings", "Show technical details", "Gateway", "SETTING", "STATUS")
         t.keys("Down", "Enter")
         t.wait("On")
         t.keys("?")
@@ -675,7 +752,8 @@ def tools_and_text(h):
             for i in range(0, len(text.encode("utf-16-le")), 2)
         )
         t.shot("unicode", "Execution completed")
-        body = "".join(row.partition("│")[2] for row in t.capture().splitlines())
+        # Execute spans the full window in the horizontal layout. Compare the actual result only.
+        body = t.capture().partition("OUTPUT")[2]
         check(
             "UTF-16 result exactly matches mixed input after grapheme edits",
             expected in re.sub(r"\s+", "", body),
@@ -747,7 +825,7 @@ def guardrails(h, entry):
         p for p in h.cli("profiles", "list")["profiles"] if p["slug"] == slug
     )
     with Screen(h.root) as t:
-        t.keys("4", "Enter")
+        t.keys("4", "Down", "Down", "Enter")
         t.wait("SERVICE ACCESS", "Remove access")
         t.keys("Enter")
         t.wait("Remove access?")
@@ -765,7 +843,7 @@ def guardrails(h, entry):
             actual["allow"] == current["allow"] and actual["maxResultBytes"] == 65535,
         )
         t.keys("2", "Up", "Enter", "Enter")
-        t.wait("Which agent")
+        t.wait("Which client")
         t.keys("Down", "Enter")
         t.wait("Existing client preserved")
         check(
@@ -778,7 +856,9 @@ def guardrails(h, entry):
         t.keys("Enter")
         t.send(url + "/no-reads")
         t.keys("Enter")
-        t.wait("Which agent")
+        t.wait("Save connection")
+        t.keys("Right", "Enter")
+        t.wait("Which client")
         t.keys("Down", "Down", "Enter")
         t.wait("Test & connect", "Cursor")
         t.keys("Enter")
@@ -868,11 +948,11 @@ def volume(h):
     h.cli("connection", "add", "catalog", "--url", url + "/catalog")
     begin = time.monotonic()
     with Screen(h.root, plain=True) as t:
-        t.wait("Welcome back")
+        t.wait("Connections")
         metrics["firstFrameMs"] = round((time.monotonic() - begin) * 1000)
         check(
             "monochrome selection survives",
-            "❯" in t.capture() and "38;2;" not in t.capture(True),
+            "›" in t.capture() and "38;2;" not in t.capture(True),
         )
         begin = time.monotonic()
         t.find("inspectItem0999")
@@ -914,7 +994,9 @@ for line in sys.stdin:
         t.keys("Enter")
         t.paste(json.dumps([sys.executable, str(script)]))
         t.keys("Enter")
-        t.wait("Which agent")
+        t.wait("Save connection")
+        t.keys("Right", "Enter")
+        t.wait("Which client")
         t.keys("Down", "Down", "Enter")
         t.wait("trust", "Test & connect")
         check(
@@ -925,7 +1007,7 @@ for line in sys.stdin:
         t.wait("Test passed", "listLocal")
         t.keys("4")
         t.wait("Cursor")
-        t.keys("Down", "Enter")
+        t.keys("Down", "Down", "Down", "Enter")
         t.wait("SERVICE ACCESS", "Cursor")
         t.keys("End", "Enter")
         t.wait("Disconnect this agent?")
@@ -945,24 +1027,91 @@ def switch(h, server):
     server.cli("workspace", "init")
     server.cli("profiles", "create", "worker", "--allow", "issues")
     server.cli("workspace", "add", "alex")
+    server.cli("workspace", "group", "operations")
+    server.cli("workspace", "join", "alex", "--group", "operations")
+    server.cli("policy", "set", "member:alex", "admin", "publish", "--effect", "allow")
     server.cli("policy", "set", "member:alex", "app", "issues", "--effect", "allow")
     invite = server.workspace("invite", member="alex", profile="worker")["invite"]
     canaries.append(invite)
-    info = h.cli(
-        "remote",
-        "add",
-        "studio",
-        server.origin,
-        "--device",
-        "laptop",
-        "--ca-file",
-        server.root / "tls.pem",
-        stdin=invite,
-        env=env(h.root),
+    with Screen(h.root) as t:
+        t.keys("g")
+        t.wait("Add work access")
+        t.keys("End", "Enter")
+        t.wait("Pairing name")
+        t.send("studio")
+        t.keys("Enter")
+        t.wait("Gateway HTTPS origin")
+        t.send(server.origin)
+        t.keys("C-t", "Enter")
+        t.wait("CA certificate file")
+        t.send(str(server.root / "tls.pem"))
+        t.keys("Enter")
+        t.wait("Device name")
+        t.send("laptop")
+        t.keys("Enter")
+        t.wait("Single-use invitation")
+        t.shot("pair", "Accept invitation")
+        subprocess.run(
+            ["tmux", "-L", t.sock, "load-buffer", "-"],
+            input=invite,
+            env=env(h.root),
+            cwd=h.root,
+            text=True,
+            check=True,
+            capture_output=True,
+            timeout=4,
+        )
+        t.tm("paste-buffer", "-p", "-d")
+        t.wait("•••", absent=(invite,))
+        t.keys("Enter")
+        t.wait("Work access added", "studio", "Personal")
+        t.exit()
+    info = h.cli("remote", "test", "studio", env=env(h.root))
+    check(
+        "terminal invitation created a verified pairing with a scoped CA",
+        info["profile"] == "worker",
     )
     with Screen(h.root) as t:
+        t.keys("3")
+        t.find("runbook")
+        t.wait("1 MATCH")
+        t.keys("Enter")
+        t.wait("Share a copy", "Enable skill")
+        t.keys("Right", "Enter")
+        t.wait("Choose a workspace", "studio")
+        t.keys("Enter")
+        t.wait("Choose a team", "operations")
+        t.keys("Enter")
+        t.shot(
+            "share-review", "Review copy", "Confirm deployment region.", "operations"
+        )
+        t.keys("Escape")
+        t.wait("Choose a team")
+        t.keys("Enter", "Right", "Enter")
+        t.shot("share-pending", "Awaiting independent review")
+        check(
+            "TUI review creates no unapproved skill",
+            not server.admin("/v1/library", {"action": "admin"})["skills"],
+        )
         t.keys("7", "Enter")
         t.shot("workspaces", "Switch workspace", "studio", "Personal")
+        t.keys("Down", "Down", "Enter")
+        t.shot(
+            "together",
+            "Personal + studio",
+            "projects",
+            "Shared issues",
+            absent=("Private billing",),
+        )
+        t.keys("Enter")
+        t.wait(
+            "studio / worker", "Shared issues", absent=("Private billing", "projects")
+        )
+        check("selecting a shared row opens only its verified workspace", True)
+        t.keys("g", "Enter")
+        t.wait("Personal", "Online")
+        t.keys("g")
+        t.wait("Switch workspace")
         t.keys("Down", "Enter")
         t.wait("studio / worker", "Online")
         t.keys("2")
@@ -1054,7 +1203,7 @@ with tempfile.TemporaryDirectory() as root:
         provider.shutdown()
     if not opts.before:
         with Screen(tmp, "--standalone") as screen:
-            screen.wait("Welcome to Link", "Local")
+            screen.wait("Connect your first app", "Local")
             screen.exit()
         check("standalone offline home and clean exit", True)
 report.write_text(

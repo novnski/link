@@ -42,6 +42,7 @@ pub(crate) fn init(c: &Connection) -> rusqlite::Result<()> {
         expires INTEGER NOT NULL,last_used INTEGER,revoked INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS workspace_devices_subject ON workspace_devices(subject);
     ")?;
+    crate::library::init(c)?;
     crate::workflows::init(c)?;
     crate::events::init(c)?;
     crate::directory::init(c)?;
@@ -150,7 +151,7 @@ pub(crate) fn actor(c: &Connection, id: &str) -> Result<Actor> {
     Ok(a)
 }
 
-fn inventory(c: &Connection, workspace: &str, member: Option<&str>) -> Result<Value> {
+pub(crate) fn inventory(c: &Connection, workspace: &str, member: Option<&str>) -> Result<Value> {
     let mut subjects = vec![];
     let mut stmt = c
         .prepare(
@@ -216,7 +217,23 @@ impl LinkEngine {
         Ok(e)
     }
 
+    pub(crate) fn accept_browser_invite(&self, invite: String) -> Result<Actor> {
+        self.redeem_invitation(
+            Pair {
+                invite,
+                device: "browser".into(),
+            },
+            None,
+        )
+    }
+
     fn pair_device(&self, p: Pair) -> Result<Value> {
+        let token = opaque("device");
+        let a = self.redeem_invitation(p, Some(&token))?;
+        Ok(json!({"token":token,"deviceId":a.device_id,"caller":a}))
+    }
+
+    fn redeem_invitation(&self, p: Pair, device_token: Option<&str>) -> Result<Actor> {
         if !validate_slug(&p.device) || !p.invite.starts_with("invite_") {
             return Err("Invalid pairing".into());
         }
@@ -226,15 +243,30 @@ impl LinkEngine {
         let (member,profile,lifetime):(String,String,i64)=tx.query_row(
             "DELETE FROM workspace_invites WHERE digest=?1 AND expires>?2 AND subject IN (SELECT id FROM workspace_subjects WHERE disabled=0) RETURNING subject,profile,lifetime",
             params![hash,now()], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|"Invalid invitation")?;
-        let token = opaque("device");
         let id = identifier("dev");
-        let key = identifier("credential");
+        // Browser-only access gets a short-lived, non-rotatable binding.
+        // No reusable device credential is returned to or stored by the page.
+        let (key, digest, expires) = match device_token {
+            Some(token) => (
+                identifier("credential"),
+                sha256_hex(token.as_bytes()),
+                now() + lifetime,
+            ),
+            None => (
+                identifier("browser"),
+                sha256_hex(opaque("unused").as_bytes()),
+                now() + lifetime.min(900),
+            ),
+        };
         tx.execute("INSERT INTO workspace_devices(id,subject,name,profile,credential,digest,expires) VALUES(?,?,?,?,?,?,?)",
-            params![id,member,p.device,profile,key,sha256_hex(token.as_bytes()),now()+lifetime]).map_err(error)?;
+            params![id,member,p.device,profile,key,digest,expires]).map_err(error)?;
         let a = actor(&tx, &key)?;
+        if device_token.is_none() && (a.role == "service" || a.role == "owner") {
+            return Err("Browser invitation requires a human member.".into());
+        }
         crate::audit::change(&tx, Some(&a), "workspace", "pair")?;
         tx.commit().map_err(error)?;
-        Ok(json!({"token":token,"deviceId":id,"caller":a}))
+        Ok(a)
     }
 
     pub fn workspace_control(&self, who: Option<&Actor>, cmd: Command) -> Result<Value> {
@@ -387,7 +419,7 @@ impl LinkEngine {
                 let device = value.ok_or("Missing device ID")?;
                 let token = opaque("device");
                 let rotate = cmd.action == "rotate";
-                if tx.execute("UPDATE workspace_devices SET credential=?, digest=?, revoked=? WHERE id=? AND revoked=0 AND expires>? AND (?=0 OR (substr(credential,1,6)!='oauth_' AND substr(credential,1,4)!='sso_'))",
+                if tx.execute("UPDATE workspace_devices SET credential=?, digest=?, revoked=? WHERE id=? AND revoked=0 AND expires>? AND (?=0 OR (substr(credential,1,6)!='oauth_' AND substr(credential,1,4)!='sso_' AND substr(credential,1,8)!='browser_'))",
                     params![identifier("credential"),sha256_hex(token.as_bytes()),!rotate,device,now(),rotate]).map_err(error)?!=1{return Err("Inactive device".into())}
                 if rotate {
                     json!({"deviceId":device,"token":token})
@@ -397,6 +429,9 @@ impl LinkEngine {
             }
             _ => return Err("Unknown workspace request".into()),
         };
+        if matches!(cmd.action.as_str(), "join" | "leave") {
+            crate::library::forget_ungranted(&tx, value)?;
+        }
         crate::audit::change(&tx, who, "workspace", &cmd.action)?;
         tx.commit().map_err(error)?;
         Ok(result)

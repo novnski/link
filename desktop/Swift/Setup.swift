@@ -9,17 +9,22 @@ struct SetupView: View {
     }
   }
   var body: some View {
-    HStack(spacing: 9) {
-      ForEach(1...3, id: \.self) { i in
-        if i > 1 { Rectangle().fill(.quaternary).frame(height: 1) }
-        Image(systemName: i < step ? "checkmark.circle.fill" : "\(i).circle.fill").font(.title2)
-          .foregroundStyle(i <= max(step, 1) ? Color.accentColor : Color.secondary)
-        Text(["Choose a service", "Pick an agent", "Test connection"][i - 1]).fontWeight(
-          i == max(step, 1) ? .semibold : .regular
-        ).fixedSize()
+    if step == 2 || step == 3 {
+      HStack(spacing: 9) {
+        ForEach(1...3, id: \.self) { i in
+          if i > 1 { Rectangle().fill(.quaternary).frame(height: 1) }
+          Image(systemName: i < step ? "checkmark.circle.fill" : "\(i).circle.fill").font(.title2)
+            .foregroundStyle(i <= step ? Color.accentColor : Color.secondary)
+          Text(["Service", "Client", "Test & connect"][i - 1]).fontWeight(
+            i == step ? .semibold : .regular)
+        }
       }
     }
-    if step == 0 {
+    if step == 4 {
+      SaveProvider(m: m)
+    } else if step == 5 {
+      SavedProvider(m: m)
+    } else if step == 0 {
       Heading(
         "Custom server", "Use an HTTPS MCP address or an absolute path to a trusted local program.")
       Cluster(title: "Service") {
@@ -27,6 +32,15 @@ struct SetupView: View {
           TextField("Name", text: $m.setup.name).textFieldStyle(.roundedBorder)
           TextField("MCP address or executable", text: $m.setup.endpoint).textFieldStyle(
             .roundedBorder)
+          if !m.setup.endpoint.isEmpty {
+            let key = MarkBook.recognize(m.setup.endpoint)
+            HStack {
+              ProductMark(id: key, size: 28)
+              Text(MarkBook.index["names"].text(key, "Custom MCP server"))
+              Spacer()
+              Text("Verify the server address").font(.caption).foregroundStyle(.secondary)
+            }
+          }
           Text(
             "For arguments, enter a JSON array beginning with the absolute program path. Keep credentials out of both fields."
           ).foregroundStyle(.secondary)
@@ -39,15 +53,31 @@ struct SetupView: View {
       ).controlID("discover")
     } else if step == 1 {
       Heading(
-        m.services.isEmpty ? "Connect your first service" : "Connect a service",
-        "Choose what you want your agent to work with.")
+        m.setup.agent.isEmpty ? "Add a connection" : "Choose a service",
+        "Set up services independently or use an existing connection in a client.")
+      if !m.paired && m.setup.agent.isEmpty {
+        IdentityRow(
+          icon: "", title: "Custom server",
+          detail: "Paste an MCP address or use a trusted local command.", fallback: "link"
+        ) {
+          m.open(.setup(0))
+        }.controlID("custom-server").background(panelFill, in: RoundedRectangle(cornerRadius: 10))
+        let list = presets
+        if !list.isEmpty {
+          Text("Popular services").font(.headline)
+          LazyVGrid(columns: [GridItem(.adaptive(minimum: 175), spacing: 12)], spacing: 12) {
+            ForEach(list) { p in ProviderShortcut(m: m, provider: p) }
+          }
+        }
+      }
       if !m.services.isEmpty {
-        Cluster(title: "Your services") {
+        Cluster(title: "Client setup · Existing services") {
           ForEach(m.services) { s in
-            let art = serviceIcon(s.text("integration"))
-            if s.id != m.services.first?.id { Divider().padding(.leading, 64) }
-            Jump(symbol: art.0, tint: art.1, name: s.title, detail: m.brief(s), caption: s.status) {
-              if s.needsAttention {
+            if s.id != m.services.first?.id { Divider().padding(.leading, 60) }
+            IdentityRow(
+              icon: s.mark, title: s.title, detail: s.providerIdentity, caption: s.connectionState
+            ) {
+              if s.loginNeeded {
                 m.open(.service(s.id))
               } else {
                 m.discover(["address": s.id], name: s.title)
@@ -55,40 +85,24 @@ struct SetupView: View {
             }.controlID("existing-" + s.id)
           }
         }
-      }
-      if !m.paired {
-        let list = presets
-        Cluster(title: "") {
-          ForEach(list) { p in
-            if p.id != list.first?.id { Divider().padding(.leading, 64) }
-            let art = serviceIcon(p.title)
-            Jump(
-              symbol: art.0, tint: art.1, name: p.title, detail: p.text("description"), caption: ""
-            ) {
-              m.discover(["slug": p.title.lowercased(), "preset": p.title], name: p.title)
-            }
-          }
-          if !list.isEmpty { Divider().padding(.leading, 64) }
-          Jump(
-            symbol: "plus", tint: .blue, name: "Custom server",
-            detail: "Use an MCP address or a local command.", caption: "Advanced"
-          ) {
-            m.open(.setup(0))
-          }.controlID("custom-server")
-        }
+      } else if !m.setup.agent.isEmpty {
         Text(
-          "Link checks provider metadata before saving. Some services require OAuth registration."
-        ).foregroundStyle(.secondary)
-      } else {
-        Text("Your workspace controls which services are available.").foregroundStyle(.secondary)
+          "Add a connection first. This guide won’t change your client until you confirm its configuration."
+        )
+        Button("Add a connection") { m.beginSetup() }
       }
+      Text(
+        m.paired
+          ? "Services are provided by your workspace."
+          : "Link checks metadata without calling a tool."
+      ).foregroundStyle(.secondary)
     } else if step == 2 {
-      Heading("Pick an agent", "Which agent should use \(m.setup.service)?")
+      Heading("Pick a client", "Which client should use \(m.setup.service)?")
       Cluster(title: "") {
         ForEach(m.agents) { agent in
           if agent.id != m.agents.first?.id { Divider().padding(.leading, 64) }
-          Jump(
-            symbol: "cpu", tint: .blue, name: agent.title,
+          IdentityRow(
+            icon: MarkBook.client(agent.id), title: agent.title,
             detail: agent["conflict"].flag
               ? "An existing entry needs review." : "Use \(m.setup.service) in \(agent.title).",
             caption: agent["active"].flag ? "Already paired" : ""
@@ -155,43 +169,77 @@ struct SetupView: View {
 struct AgentsView: View {
   @ObservedObject var m: Workspace
   var body: some View {
-    Heading("Paired agents", "Choose which agents can use this workspace.")
-    Cluster(title: "Access") {
-      ForEach(m.agents) { agent in
-        if agent.id != m.agents.first?.id { Divider().padding(.leading, 14) }
+    HStack {
+      Heading("Clients", "Use Link from any compatible MCP client. Setup is optional.")
+      Spacer()
+      Button {
+        m.open(.panel(.guides))
+      } label: {
+        Label("Setup guides", systemImage: "book")
+      }.controlSize(.large).controlID("setup-guides")
+    }
+    Cluster(title: "") {
+      IdentityRow(
+        icon: "", title: "Any MCP client",
+        detail: "Launch Link over stdio or use its HTTP address.", caption: "Manual setup",
+        fallback: "terminal"
+      ) {
+        m.open(.panel(.manual))
+      }.controlID("manual-setup")
+    }
+    Cluster(title: "Configured on this computer") {
+      if m.connected.isEmpty {
+        Text("No configuration entries. Your services still work in Link.").foregroundStyle(
+          .secondary
+        ).padding(15)
+      }
+      ForEach(m.connected) { client in
+        if client.id != m.connected.first?.id { Divider() }
         HStack {
-          let active = agent["active"].flag
-          Button {
-            if active { m.open(.agent(agent.id)) } else { m.beginSetup() }
-          } label: {
-            HStack {
-              Text(agent.title).font(.headline)
-              if active { Image(systemName: "chevron.right").foregroundStyle(.tertiary) }
-            }
-          }.buttonStyle(.plain)
-          Spacer()
-          if agent["conflict"].flag { Text("Managed elsewhere").foregroundStyle(.secondary) }
+          IdentityRow(
+            icon: MarkBook.client(client.id), title: client.title,
+            detail: "Setup entry saved on this Mac", caption: "Configured", fallback: "display"
+          ) {
+            m.open(.agent(client.id))
+          }.selected(m.selection == client.id).id(client.id).controlID("manage-" + client.id)
           Toggle(
-            agent.title,
-            isOn: Binding(
-              get: { active },
-              set: { on in
-                if on {
-                  m.setup = Setup()
-                  m.setup.agent = agent.id
-                  m.setup.agentName = agent.title
-                  m.open(.setup(1))
-                } else {
-                  m.disconnect(agent)
-                }
-              })
-          ).labelsHidden().toggleStyle(.switch).disabled(agent["conflict"].flag || m.busy)
-        }.padding(15).selected(m.selection == agent.id).id(agent.id)
+            "Configured",
+            isOn: Binding(get: { client["active"].flag }, set: { if !$0 { m.disconnect(client) } })
+          )
+          .labelsHidden().toggleStyle(.switch).accessibilityLabel("Disconnect " + client.title)
+          .disabled(m.busy)
+          .padding(.trailing, 14)
+        }
       }
     }
-    Text(
-      "Select an active agent to review its services. Connecting shows the plan before changing client files."
-    ).foregroundStyle(.secondary)
+    if m.snapshot["agentError"].present {
+      Text(m.snapshot.text("agentError")).foregroundStyle(.orange)
+    }
+    if m.agents.contains(where: { $0["conflict"].flag }) {
+      Text(
+        "Some client entries are unmanaged or target another workspace. Review them in Setup guides."
+      ).foregroundStyle(.secondary)
+    }
+    let events = m.library["seen"].rows
+    Cluster(title: "Recent client activity") {
+      if events.isEmpty {
+        Label("No requests seen", systemImage: "clock").foregroundStyle(.secondary).padding(15)
+      }
+      ForEach(Array(events.enumerated()), id: \.offset) { i, event in
+        if i > 0 { Divider() }
+        IdentityRow(
+          icon: event.mark, title: event.text("name"),
+          detail: event.text("operation") + " · " + event.text("transport")
+            + (event["reported"].flag ? " · Self-reported" : ""), caption: seenTime(event),
+          fallback: "waveform.path.ecg"
+        ) {
+          m.result = event
+          m.open(.panel(.activity(i)))
+        }.controlID("observed-" + String(i))
+      }
+    }
+    Text("A saved setup is separate from recent activity. Client names never grant access.")
+      .foregroundStyle(.secondary)
   }
 }
 struct AgentView: View {
@@ -236,7 +284,17 @@ struct AgentView: View {
 struct SkillsView: View {
   @ObservedObject var m: Workspace
   var body: some View {
-    Heading("Shared skills", "Reusable instructions for your agents.")
+    HStack {
+      Heading("Skills", "Reusable instructions, available on demand.")
+      Spacer()
+      if m.canPublish {
+        Button {
+          m.open(.panel(.newSkill))
+        } label: {
+          Label("New skill", systemImage: "plus")
+        }.buttonStyle(.borderedProminent).controlSize(.large).controlID("new-skill")
+      }
+    }
     if m.snapshot["skillsError"].present {
       Text(m.snapshot.text("skillsError")).foregroundStyle(.orange)
     }
@@ -282,7 +340,17 @@ struct SkillView: View {
   var body: some View {
     if let skill = m.skills.first(where: { $0.id == id }) {
       Heading(skill.title, skill.text("description"))
-      if m.detail["content"].present { CodeBlock(text: m.detail.text("content")) }
+      if m.detail["content"].present {
+        CodeBlock(text: m.detail.text("content"))
+        if !m.paired && !m.choices.isEmpty && id.hasPrefix("standalone/")
+          && !m.library["shared"].flag
+        {
+          Button("Share a copy") {
+            m.copySource = m.detail
+            m.open(.panel(.sharedCopy(id)))
+          }.controlID("share-skill")
+        }
+      }
       if m.technical {
         Facts(
           "Source",
@@ -292,7 +360,7 @@ struct SkillView: View {
           ])
       }
       if !skill["agents"].rows.isEmpty {
-        Cluster(title: "Agent access") {
+        Cluster(title: "Optional client access") {
           ForEach(skill["agents"].rows) { row in
             if let agent = m.connected.first(where: { $0.id == row.id }) {
               Toggle(

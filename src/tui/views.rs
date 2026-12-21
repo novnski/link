@@ -241,11 +241,38 @@ impl TuiState {
                         Action::Use(name.clone()),
                     );
                 }
+                if !self.paired()
+                    && !self.detached
+                    && self.library["shared"] == false
+                    && !self.workspaces.is_empty()
+                {
+                    d.group("Browse together");
+                    for (name, profile) in &self.workspaces {
+                        d.row(
+                            "",
+                            format!("Personal + {name}"),
+                            format!("Browse both catalogs on this computer · {profile}"),
+                            "View",
+                            Tone::Normal,
+                            Action::Library("browse", json!(name)),
+                        );
+                    }
+                }
                 if let Some(err) = &self.workspaces_error {
                     d.warn(err)
                 }
                 if self.workspaces.is_empty() {
                     d.note("Pair a gateway with mlink remote add NAME URL --device DEVICE.")
+                }
+                if !self.paired() && !self.detached {
+                    d.row(
+                        "+",
+                        "Add work access",
+                        "Enter a gateway address and single-use invitation.",
+                        "Pair",
+                        Tone::Normal,
+                        Action::Library("pair", Value::Null),
+                    );
                 }
                 d.note("Switching here leaves the command-line default unchanged.");
             }
@@ -282,6 +309,7 @@ impl TuiState {
                     ("Back", Action::Back, false),
                 ]);
             }
+            Page::Entry(key) | Page::Panel(key) => self.panel_doc(&mut d, key),
             Page::Find => self.find_doc(&mut d),
             Page::Service(id) => self.service_doc(&mut d, id),
             Page::Tool(path) => self.tool_doc(&mut d, path),
@@ -349,7 +377,7 @@ impl TuiState {
                 if self.paired() {
                     "Your workspace has no visible services."
                 } else {
-                    "Start with one service and choose which agent can use it."
+                    "Start with a service and test it here. Client setup is optional."
                 },
             );
             d.group("Get started");
@@ -662,6 +690,36 @@ impl TuiState {
             Tone::Normal,
             Action::Open(Page::Diagnostics),
         );
+        d.row(
+            "",
+            "Theme",
+            "Press t to switch",
+            if self.light { "Light" } else { "Dark" },
+            Tone::Normal,
+            Action::Theme,
+        );
+        d.row(
+            "",
+            "Inline icons",
+            "Press i to change. Names are always visible.",
+            if self.graphics && render::images_supported() {
+                "On"
+            } else {
+                "Text only"
+            },
+            Tone::Normal,
+            Action::Icons,
+        );
+        if self.library["admin"] == true {
+            d.row(
+                "",
+                "Team administration",
+                "Manage workspace access in the web console.",
+                "Details",
+                Tone::Normal,
+                Action::Library("admin", Value::Null),
+            );
+        }
         d.group("More");
         for t in [Tab::Apps, Tab::Playground, Tab::Accounts] {
             d.row(
@@ -684,13 +742,15 @@ impl TuiState {
             ("/  Ctrl+F", "Find anything · filter the current list"),
             (
                 "1 – 7",
-                "Home, Connections, Skills, Agents, Approvals, Activity, Settings",
+                "Overview, Connections, Skills, Clients, Approvals, Activity, Settings",
             ),
             ("8 · 9 · 0", "Apps & Tools · Execute · Accounts"),
             ("m  g  r", "Menu · switch workspace · reload"),
             ("?  q  Ctrl+C", "Help · quit · interrupt"),
             ("p  f", "Edit access or refresh a local connection"),
-            ("a  b  x", "Renew, browser sign-in or cancel sign-in"),
+            ("a  +  o", "Test access or sign in · add · change icon"),
+            ("u  b  x", "Renew, browser sign-in or cancel sign-in"),
+            ("t  i", "Toggle theme or inline icons"),
             ("a  s  w  x", "Review once, session, always or decline"),
             ("c", "Clear session grants in Approvals"),
             ("[ ]  Enter", "Select app tool and load it into Execute"),

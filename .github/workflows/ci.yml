@@ -164,11 +164,13 @@ jobs:
       - name: Verify signed directory claims, group changes and offboarding
         if: runner.os == 'Linux'
         run: python tests/directory_e2e.py target/debug/mlink target/directory-e2e.json
-      - name: Verify the mobile console and scoped desktop catalog
+      - name: Verify independent connections, terminal icons and the mobile console
         if: runner.os == 'Linux'
         run: |
           npm --prefix tests/browser ci --ignore-scripts --no-audit --no-fund
           npm --prefix tests/browser run check
+          python tests/connection_first_e2e.py target/debug/mlink target/connection-first-e2e.json
+          python tests/terminal_icons_e2e.py target/debug/mlink target/terminal-icons-e2e.json
           python tests/console_e2e.py target/debug/mlink target/console-e2e.json
       - name: Verify promoted operations, projection and live caller permissions
         if: runner.os != 'Windows'
@@ -187,7 +189,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: link-e2e-${{ runner.os }}
-          path: target/*-e2e.json
+          path: |
+            target/*-e2e.json
+            target/*-e2e.geometry.json
           if-no-files-found: ignore
           retention-days: 7
 

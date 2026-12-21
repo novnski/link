@@ -96,7 +96,9 @@ impl LinkEngine {
 }
 pub(crate) fn page(html: String) -> Response {
     let help = if html.contains("<form") {
-        if html.contains("name=code ") {
+        if html.contains("name=invite ") {
+            ""
+        } else if html.contains("name=code ") {
             "Your sign-in code expires in two minutes."
         } else {
             "This request can be used once and expires in ten minutes."
@@ -175,13 +177,13 @@ pub async fn serve(e: LinkEngine, req: Request, external: bool) -> Response {
         return crate::directory::browser(&e, req).await;
     }
     if path == "/session" {
-        if !external || !e.shared() {
+        if !external || !(e.shared() || crate::console::enabled(&e)) {
             return StatusCode::NOT_FOUND.into_response();
         }
         return crate::browser::login(e, req).await;
     }
     let approval = path.starts_with("/approve/");
-    let (viewer, session_id) = if e.shared() {
+    let (viewer, session_id) = if e.shared() || req.headers().contains_key("x-link-console") {
         match e.browser_user(req.headers()) {
             Ok(current) => current,
             Err(status) => {

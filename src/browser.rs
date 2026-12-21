@@ -172,12 +172,13 @@ impl LinkEngine {
             .ok_or("Use the running gateway")?;
         Ok(format!(
             "owner:{}",
-            sha256_hex(format!("{key}:{}", self.external_base()?).as_bytes())
+            sha256_hex(format!("{key}:{}:{}", self.external_base()?, self.shared()).as_bytes())
         ))
     }
 
     pub(crate) fn login_code(&self, actor: Option<&Actor>) -> Result<Value, String> {
-        if self.config.public_origin.is_none() || !self.shared() {
+        if self.config.public_origin.is_none() || !(self.shared() || crate::console::enabled(self))
+        {
             return Err("Configure a shared HTTPS gateway first".into());
         }
         let binding = match actor {
@@ -236,8 +237,13 @@ pub async fn login(e: LinkEngine, req: Request) -> Response {
         } else {
             ""
         };
+        let offer = if e.shared() && crate::console::enabled(&e) {
+            r#"<small>Sign-in codes expire after two minutes.</small><details><summary>Have an invitation?</summary><p>Join this workspace for one browser session of up to 15 minutes. This uses the code once. To keep access on your computer, accept it in the Link app or terminal instead.</p><form method=post><label>Invitation code<input type=password name=invite autocomplete=off required maxlength=80></label><button>Accept invitation</button></form></details>"#
+        } else {
+            ""
+        };
         return crate::web::page(format!(
-            "<h1>Sign in to Link</h1>{directory}<form method=post><label>One-time code from your device<input type=password name=code autocomplete=off required></label><button>Sign in</button></form>"
+            "<h1>Sign in to Link</h1>{directory}<form method=post><label>One-time code from your device<input type=password name=code autocomplete=off required></label><button>Sign in</button></form>{offer}"
         ));
     }
     if req.method() != "POST" {
@@ -246,11 +252,22 @@ pub async fn login(e: LinkEngine, req: Request) -> Response {
     let Ok(body) = axum::body::to_bytes(req.into_body(), 2048).await else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let Some(code) =
-        url::form_urlencoded::parse(&body).find_map(|(k, v)| (k == "code").then_some(v))
-    else {
+    let fields = url::form_urlencoded::parse(&body).collect::<Vec<_>>();
+    let [(key, code)] = fields.as_slice() else {
         return StatusCode::BAD_REQUEST.into_response();
     };
+    if key == "invite" && e.shared() && crate::console::enabled(&e) {
+        let Ok(member) = e.accept_browser_invite(code.trim().to_string()) else {
+            let mut response=crate::web::page(r#"<h1>Invitation unavailable</h1><p>Check the workspace address or ask for a new code.</p><a href="/session">Try again</a>"#.into());
+            *response.status_mut() = StatusCode::UNAUTHORIZED;
+            return response;
+        };
+        let ttl = (member.expires_at - chrono::Utc::now().timestamp()).clamp(1, 900);
+        return session(&e, &member.policy.binding, ttl, None);
+    }
+    if key != "code" {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let path = format!("/login/{code}");
     let Some((_, data)) = e.pending_page(&path) else {
         return StatusCode::UNAUTHORIZED.into_response();

@@ -32,7 +32,10 @@ impl TuiState {
             self.focus,
             FocusMode::PlaygroundInput | FocusMode::SearchInput
         ) || self.view.filtering
-            || matches!(self.view.page, Page::Find | Page::Answer(_) | Page::Custom)
+            || matches!(
+                self.view.page,
+                Page::Find | Page::Answer(_) | Page::Custom | Page::Entry(_)
+            )
     }
     fn editor(&mut self) -> &mut GraphemeInput {
         match self.focus {
@@ -121,6 +124,14 @@ impl TuiState {
                     return Err(());
                 }
                 if self.editing() {
+                    if self.view.page == Page::Entry("pair")
+                        && self.view.info["field"] == "url"
+                        && k.code == KeyCode::Char('t')
+                        && k.modifiers.contains(KeyModifiers::CONTROL)
+                    {
+                        self.view.info["customCA"] = json!(self.view.info["customCA"] != true);
+                        return Ok(None);
+                    }
                     if k.code == KeyCode::Esc {
                         return Ok(Some(Action::Back));
                     }
@@ -194,6 +205,26 @@ impl TuiState {
             KeyCode::Char('q') => return Err(()),
             KeyCode::Esc => Some(Action::Back),
             KeyCode::Char('m') => Some(Action::Open(Page::Menu)),
+            KeyCode::Char('t') => Some(Action::Theme),
+            KeyCode::Char('i') => Some(Action::Icons),
+            KeyCode::Char('+') if self.tab == Tab::Connections => Some(Action::Open(Page::Setup)),
+            KeyCode::Char('+') if self.tab == Tab::Agents => {
+                Some(Action::Library("guides", Value::Null))
+            }
+            KeyCode::Char('+') if self.tab == Tab::Skills => {
+                Some(Action::Library("new-skill", Value::Null))
+            }
+            KeyCode::Char('o') if svc && !self.paired() && !self.detached => self
+                .selection()
+                .filter(|(s, _)| s["generation"].is_i64())
+                .map(|(s, _)| Action::Library("icon", s["address"].clone())),
+            KeyCode::Char('a') if svc => self.selection().map(|(s, _)| {
+                if connections::paused(s) {
+                    Action::Open(Page::SignIn(val(s, "address").into()))
+                } else {
+                    Action::Library("probe", s["address"].clone())
+                }
+            }),
             KeyCode::Char('g') => Some(Action::Open(Page::Workspaces)),
             KeyCode::Char('?') => Some(Action::Open(Page::Help)),
             KeyCode::Char('/') => Some(Action::Open(Page::Find)),
@@ -211,13 +242,13 @@ impl TuiState {
             KeyCode::Enter if app => Some(Action::LoadTool(self.selected_tool)),
             KeyCode::Char('s') if app => Some(Action::Filter),
             KeyCode::Char('p') if svc => Some(Action::Access),
-            KeyCode::Char(key @ ('f' | 'a' | 'b' | 'x')) if svc => {
+            KeyCode::Char(key @ ('f' | 'u' | 'b' | 'x')) if svc => {
                 self.selection().map(|(service, _)| {
                     Action::Manage(
                         val(service, "address").into(),
                         match key {
                             'f' => "refresh",
-                            'a' => "auto",
+                            'u' => "auto",
                             'b' => "browser",
                             _ => "cancel",
                         },
@@ -315,9 +346,11 @@ impl Session {
     ) -> Result<bool> {
         let title = match &action {
             Action::Setup(_) | Action::CustomNext => "Checking the service",
-            Action::Connect => "Testing and connecting the agent",
+            Action::Connect => "Testing and connecting the client",
+            Action::Save => "Saving connection",
+            Action::Library("probe", _) => "Reading the provider tool list",
             Action::Execute => "Executing code",
-            Action::Use(_) => "Opening workspace",
+            Action::Use(_) | Action::Visit(..) => "Opening workspace",
             Action::Apply | Action::Rule(_) => "Saving your decision",
             Action::Manage(_, _) => "Updating the connection",
             _ => "Reading from the gateway",
@@ -327,6 +360,9 @@ impl Session {
             Action::Apply
                 | Action::Rule(_)
                 | Action::Connect
+                | Action::Next
+                | Action::Save
+                | Action::Library("commit-skill" | "send-copy", _)
                 | Action::Execute
                 | Action::Manage(..)
         );
@@ -387,6 +423,27 @@ impl Session {
                     || tab == Tab::Skills
                 {
                     s.sync(engine, config).await;
+                }
+            }
+            Action::Library(op, value) => s.library_action(engine, config, op, value).await?,
+            Action::Next => s.next_field(config, engine).await?,
+            Action::Save => s.save_only(config, engine).await?,
+            Action::Theme => {
+                s.light = !s.light;
+                crate::cli::clients::private_write(
+                    &s.preference_path(config).with_extension("theme"),
+                    if s.light { b"light" } else { b"dark" },
+                )?;
+            }
+            Action::Icons => {
+                s.graphics = !s.graphics;
+                crate::cli::clients::private_write(
+                    &s.preference_path(config).with_extension("icons"),
+                    if s.graphics { b"on" } else { b"off" },
+                )?;
+                if s.graphics && !render::images_supported() {
+                    s.status_msg =
+                        "Text fallback · inline icons require a Kitty graphics terminal.".into();
                 }
             }
             Action::Select(_) => {}
@@ -454,6 +511,52 @@ impl Session {
                 if let Some(input) = query {
                     s.view.query = input
                 }
+            }
+            Action::Visit(name, page) => {
+                if s.browsing().as_ref() != Some(&name) {
+                    return Err("Choose the workspace again.".into());
+                }
+                let mut next = config.clone();
+                let remote = crate::cli::remotes::resolve(&next, Some(&name))?
+                    .ok_or("Pair the workspace again.")?;
+                let known = &s.view.info["identity"];
+                if known["workspace"] != remote.workspace
+                    || known["profile"] != remote.profile
+                    || known["deviceId"] != remote.device_id
+                {
+                    return Err("The workspace changed. Reload before opening.".into());
+                }
+                next.remote = Some(remote);
+                let target = Backend::load(&next).await?;
+                let mut state = TuiState::for_target(&next, &target);
+                state.sync(&target, &next).await;
+                if !state.online || state.identity != *known {
+                    s.view.info = json!({"remote":name,"unavailable":true});
+                    return Err("Work access changed. Reload the workspace.".into());
+                }
+                match &page {
+                    Page::Service(id) if state.service(id).is_some() => {
+                        state.open(page);
+                    }
+                    Page::Skill(key) => {
+                        let skill = state
+                            .skills
+                            .iter()
+                            .find(|v| v["key"] == *key)
+                            .ok_or("Skill no longer available.")?;
+                        let info = target
+                            .skills(json!({"key":key,"revision":skill["revision"]}))
+                            .await?;
+                        state.home(Tab::Skills);
+                        state.open(page);
+                        state.view.info = info;
+                    }
+                    _ => return Err("This item changed. Reload the workspace.".into()),
+                }
+                self.switched = true;
+                self.engine = target;
+                self.config = next;
+                self.state = state;
             }
             Action::Use(name) => {
                 let mut next = config.clone();

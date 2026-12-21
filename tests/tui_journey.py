@@ -17,10 +17,14 @@ def journey(binary, profile, cli, policy, require, output):
             timeout=5,
         ).stdout
 
-    def screen(needle):
+    def screen(needle, copies=1, min_width=0):
         for _ in range(80):
             actual = tmux("capture-pane", "-p")
-            if needle in actual:
+            if (
+                actual.count(needle) >= copies
+                and max((len(line) for line in actual.splitlines()), default=0)
+                >= min_width
+            ):
                 return actual
             time.sleep(0.05)
         raise RuntimeError(f"Expected {needle!r} in terminal\n{actual}")
@@ -43,6 +47,8 @@ def journey(binary, profile, cli, policy, require, output):
             str(profile),
             "tui",
         )
+        screen("LINK")
+        keys("1")
         screen("NEEDS ATTENTION")
         keys("2", "Enter")
         first = screen("Always run")
@@ -85,7 +91,10 @@ def journey(binary, profile, cli, policy, require, output):
         tmux("send-keys", "-l", '界"')
         keys("Enter")
         screen("Execution completed")
-        actual = screen("é日本語界")
+        # tmux may still expose the compact frame before SIGWINCH is handled.
+        actual = screen("é日本語界", copies=2, min_width=100)
+        if output:
+            output.with_suffix(".unicode.txt").write_text(actual)
         keys("Escape")
         require(actual.count("é日本語界") >= 2, "tui_unicode_roundtrip_after_resize")
         keys("q")

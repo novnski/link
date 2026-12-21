@@ -32,7 +32,16 @@ python3 bench/footprint.py "$exe" --journey --runs 1 --servers 130 \
 
 The journey exercises expansion, inspection, access changes and restoration, discovery, browser handoff, cancellation, silent renewal, filtering, keyboard actions and normal close. It checks the actual AppKit content area at 715 × 501, 1096 × 792, 1640 × 1000 and 970 × 714 points. The [cross-client journey](../README.md#verification) uses real Link services and HTTP test providers.
 
-The SwiftUI build **exceeds the 20 MB threshold**. The observer writes its report and exits nonzero when the limit is exceeded. The app and its bundled CLI run in separate processes. The memory samples cover the app process only. On an Apple silicon test Mac the initial SwiftUI prototype itself peaked at 47.2 MB without a live gateway. A 300-tool interaction run of the integrated app peaked at 68.5 MB. With 3,000 tools and 1,500 additional transitions, the first run peaked at 95.2 MB. After avoiding repeated search indexing and suppressing unchanged snapshots the next run peaked at 89.2 MB. These are individual runs with a synthetic catalog.
+The SwiftUI build **exceeds the 20 MB threshold**. The observer writes a report and exits nonzero. On a Mac with Apple silicon and macOS 27.2.1, three 3-second launches per catalog size produced these peak physical footprints. The startup measurements used the extracted release bundle. Each interaction measurement used a separate journey build.
+
+| Servers | Tools | Startup range (MB) | Interaction peak (MB) |
+| ---: | ---: | ---: | ---: |
+| 0 | 0 | 37.68–38.13 | |
+| 1 | 2 | 43.50–43.75 | |
+| 13 | 300 | 47.84–48.19 | 53.84 |
+| 130 | 3,000 | 48.87–49.01 | 83.05 |
+
+Both journeys closed normally after the seven expected operations. The larger run included 1,500 further transitions and took 95.92 seconds. Its final sample was 58.52 MB. Initial direct launches of the new interface peaked at 118.92 MB during this workload. Keeping the split view through search, limiting row updates and respecting the existing bundle allocator preference in direct launches reduced that peak. The earlier interface at `48f84af` took 58.66 seconds and peaked at 92.03 MB in a prior stress run. Durations include the scripted waits and layout work. They are not per-action latency measurements.
 
 For the original low-memory desktop, use `./build-macos.sh --gpui` and substitute `target/Link-GPUI.app/Contents/MacOS/Link` in the startup commands. Two 300-tool checks of that build stayed below 13.1 MB. The Cargo `window-bench` feature and `bench/journey.rs` continue to exercise the original GPUI renderer separately.
 
@@ -68,4 +77,4 @@ macOS 27.2.1, ARM64, 2× display, GPUI 0.3.0, release builds. Decimal MB, rounde
 | Interaction journey, 300 tools | 10 | 15.17 MB |
 | 3,000 tools and 1,500 extra transitions | 1 | 15.25 MB |
 
-The standard macOS launch path requests the system allocator's space-efficient mode through [LSEnvironment](https://developer.apple.com/documentation/bundleresources/information-property-list/lsenvironment). A direct invocation can bypass Launch Services. In that case Link selects the same local setting before app initialization using a single process-image replacement. An explicit allocator preference is respected. This affects only the desktop process. No persistent system settings change.
+Both the SwiftUI and original GPUI bundles request the system allocator's space-efficient mode through [LSEnvironment](https://developer.apple.com/documentation/bundleresources/information-property-list/lsenvironment). A direct invocation can bypass Launch Services. In that case Link selects the same local setting before app initialization using a single process-image replacement. An explicit allocator preference is respected. This affects only the desktop process. No persistent system settings change.

@@ -2,7 +2,9 @@
 //! The same document drives keyboard focus, hit testing and terminal painting.
 pub(crate) mod backend;
 mod connections;
+mod graphics;
 mod input;
+mod library;
 pub(crate) mod native;
 mod render;
 mod review;
@@ -153,7 +155,7 @@ impl Tab {
             Self::Home => "Home",
             Self::Connections => "Connections",
             Self::Skills => "Skills",
-            Self::Agents => "Agents",
+            Self::Agents => "Clients",
             Self::Approvals => "Approvals",
             Self::Activity => "Activity",
             Self::Settings => "Settings",
@@ -207,6 +209,8 @@ enum Page {
     Policy(String, Value),
     SignIn(String),
     Setup,
+    Panel(&'static str),
+    Entry(&'static str),
     Custom,
     Pick,
     Test,
@@ -230,6 +234,7 @@ enum Action {
     Technical,
     Reload,
     Use(String),
+    Visit(String, Page),
     Select(usize),
     Scroll(i32),
     ReadMore,
@@ -247,6 +252,11 @@ enum Action {
     Rule(&'static str),
     Setup(setup::Service),
     CustomNext,
+    Library(&'static str, Value),
+    Next,
+    Save,
+    Theme,
+    Icons,
     Agent(String),
     Connect,
 }
@@ -275,6 +285,8 @@ pub struct TuiState {
     gateway: bool,
     paired: Option<String>,
     identity: Value,
+    library: Value,
+    client_dir: String,
     requesters: BTreeMap<String, Value>,
     workspaces: Vec<(String, String)>,
     workspaces_error: Option<String>,
@@ -283,6 +295,8 @@ pub struct TuiState {
     origin: String,
     detached: bool,
     technical: bool,
+    light: bool,
+    graphics: bool,
     online: bool,
     services: Vec<Value>,
     skills: Vec<Value>,
@@ -322,6 +336,9 @@ impl TuiState {
     pub fn new() -> Self {
         Self {
             name: "Local user".into(),
+            tab: Tab::Connections,
+            light: true,
+            graphics: true,
             playground: GraphemeInput::new("return await tools.link.status.get({})"),
             playground_output: "Press e to edit. Run the program with Ctrl+R.".into(),
             rss_kb: current_phys_footprint_kb().unwrap_or_else(current_rss_kb),
@@ -330,6 +347,7 @@ impl TuiState {
     }
     fn for_target(config: &Config, engine: &Backend) -> Self {
         let mut s = Self::new();
+        s.client_dir = config.data_dir.to_string_lossy().into_owned();
         s.gateway = matches!(engine, Backend::Remote { .. });
         if let Some(r) = &config.remote {
             s.paired = Some(r.name.clone());
@@ -349,8 +367,42 @@ impl TuiState {
             Ok(items) => s.workspaces = items,
             Err(e) => s.workspaces_error = Some(e),
         }
+        s.light = std::fs::read(s.preference_path(config).with_extension("theme")).map_or_else(
+            |_| {
+                std::env::var("COLORFGBG").map_or(true, |x| {
+                    x.split(';')
+                        .next_back()
+                        .and_then(|n| n.parse::<u8>().ok())
+                        .is_none_or(|n| n >= 7)
+                })
+            },
+            |b| b == b"light",
+        );
+        s.graphics = std::fs::read(s.preference_path(config).with_extension("icons"))
+            .map_or(true, |b| b == b"on");
         s.technical = std::fs::read(s.preference_path(config)).is_ok_and(|data| data == b"on");
         s
+    }
+    fn library_view(&self) -> Value {
+        let mut view = self.library.clone();
+        if !view.is_object() {
+            view = json!({});
+        }
+        let mut args = vec![];
+        if !self.client_dir.is_empty() {
+            args.extend(["--data-dir", self.client_dir.as_str()]);
+        }
+        args.extend(["--remote", self.paired.as_deref().unwrap_or("local"), "mcp"]);
+        let url = if self.paired() {
+            Some(format!("{}/mcp/{}", self.origin, self.profile))
+        } else if self.gateway {
+            Some(format!("{}/mcp", self.origin))
+        } else {
+            None
+        };
+        view["manual"] =
+            json!({"command":"mlink","args":args,"url":url,"available":!self.detached});
+        view
     }
     fn preference_path(&self, config: &Config) -> std::path::PathBuf {
         let scope = crate::ids::sha256_hex(
@@ -385,6 +437,9 @@ impl TuiState {
         self.status_msg.clear();
     }
     fn open(&mut self, page: Page) {
+        if self.view.page == Page::Panel("browse") {
+            self.view.info = json!({"remote":self.view.info["remote"]});
+        }
         let tab = match &page {
             Page::Service(_)
             | Page::Tool(_)
@@ -439,6 +494,7 @@ impl TuiState {
             self.setup = setup::Wizard::default();
             self.awaiting_sign_in = None;
             self.identity = Value::Null;
+            self.library = Value::Null;
             self.accounts.clear();
             self.services.clear();
             self.skills.clear();
@@ -467,10 +523,29 @@ impl TuiState {
         self.sync(&backend, &engine.config).await;
         self.refresh_selected_app_tools(&backend).await;
     }
+    fn browsing(&self) -> Option<String> {
+        if self.view.page == Page::Panel("browse") && !self.paired() && !self.detached {
+            self.view.info["remote"].as_str().map(str::to_owned)
+        } else {
+            None
+        }
+    }
+    fn receive_index(&mut self, name: String, reply: Result<Value>) {
+        if self.browsing().as_ref() == Some(&name) {
+            self.view.info = match reply {
+                Ok(v) if self.online && self.library["shared"] == false => v,
+                _ => json!({"remote":name,"unavailable":true}),
+            };
+        }
+    }
     async fn sync(&mut self, backend: &Backend, config: &Config) {
         let app = self.current_manifest();
         let data = backend.refresh(config, self.detached, app).await;
         self.receive(config, data);
+        if let Some(name) = self.browsing() {
+            let index = native::paired_index(config, &name).await;
+            self.receive_index(name, index);
+        }
         if self.online && self.tab == Tab::Apps && self.loaded_tools.is_none() {
             self.refresh_selected_app_tools(backend).await;
         }
@@ -512,6 +587,7 @@ impl TuiState {
         }
         self.online = true;
         self.identity = snap.identity;
+        self.library = snap.library;
         self.requesters = snap.requesters;
         self.apps = snap.apps;
         self.accounts = snap.accounts;
@@ -711,6 +787,7 @@ async fn run(engine: Backend, config: Config) -> Result<()> {
     let mut pulse = tokio::time::interval(Duration::from_secs(3));
     pulse.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     pulse.tick().await;
+    let mut images = graphics::Layer::default();
     let mut screen = render::Screen::default();
     let mut dirty = true;
     let mut watch_done = false;
@@ -719,6 +796,7 @@ async fn run(engine: Backend, config: Config) -> Result<()> {
             terminal
                 .draw(|frame| screen = render::draw(frame, &session.state))
                 .map_err(|e| e.to_string())?;
+            images.paint(&screen.images).map_err(|e| e.to_string())?;
             dirty = false;
         }
         tokio::select! {
@@ -730,6 +808,7 @@ async fn run(engine: Backend, config: Config) -> Result<()> {
                     Ok(Some(action))=>{
                         // Never merge a response that predates an explicit decision or a target switch.
                         refresh = tokio::task::JoinSet::new();
+                        images.paint(&[]).map_err(|e|e.to_string())?;
                         if session.process(action,&screen,&mut terminal,&mut input).await?{break}
                         if session.switched || watch_done{
                             listener.abort();
@@ -748,8 +827,9 @@ async fn run(engine: Backend, config: Config) -> Result<()> {
                 if !session.state.paired() && session.state.editing() && session.state.awaiting_sign_in.is_none() { continue; }
             }
             Some(reply)=refresh.join_next(), if !refresh.is_empty()=>{
-                if let Ok(data)=reply{
+                if let Ok((data,extra))=reply{
                     session.state.receive(&session.config,data);
+                    if let Some((name,index))=extra{session.state.receive_index(name,index);}
                     dirty=true;
                 }
                 if watch_done{
@@ -764,7 +844,15 @@ async fn run(engine: Backend, config: Config) -> Result<()> {
             let config = session.config.clone();
             let detached = session.state.detached;
             let app = session.state.current_manifest();
-            refresh.spawn(async move { engine.refresh(&config, detached, app).await });
+            let browsing = session.state.browsing();
+            refresh.spawn(async move {
+                let extra = async {
+                    let name = browsing?;
+                    let index = native::paired_index(&config, &name).await;
+                    Some((name, index))
+                };
+                tokio::join!(engine.refresh(&config, detached, app), extra)
+            });
         }
     }
     listener.abort();

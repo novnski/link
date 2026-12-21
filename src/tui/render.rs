@@ -110,6 +110,7 @@ fn wrap(s: &str, w: usize) -> Vec<String> {
 #[derive(Default)]
 pub(super) struct Screen {
     pub actions: Vec<Action>,
+    pub images: Vec<graphics::Image>,
     pub hits: Vec<(Rect, Action)>,
     pub top: usize,
     pub max: usize,
@@ -469,7 +470,7 @@ impl Canvas {
                 Part::Progress(step) => {
                     let mut x = 0;
                     let y = self.line();
-                    for (i, label) in ["Choose a service", "Pick an agent", "Test connection"]
+                    for (i, label) in ["Choose a service", "Pick a client", "Test connection"]
                         .iter()
                         .enumerate()
                     {
@@ -520,148 +521,550 @@ fn write(f: &mut Frame, x: usize, y: usize, w: usize, text: &str, style: Style) 
 fn fill(f: &mut Frame, r: Rect, color: Color) {
     f.render_widget(Block::default().style(Style::default().bg(color)), r);
 }
+pub(super) use super::graphics::supported as images_supported;
+
 fn top(f: &mut Frame, s: &TuiState, screen: &mut Screen, y: usize, w: usize) {
-    let short = w < 60;
-    let brand = if short {
-        " LINK"
-    } else {
-        "  ▟▘▟▘ LINK"
-    };
-    let offset = if short { 7 } else { 15 };
-    write(f, 0, y, w, brand, strong(CYAN));
-    screen.add(0, y, width(brand) + 1, 1, Action::Go(Tab::Home));
-    if !short {
-        write(f, 12, y, 1, "│", ink(rgb(0x46596b)));
-    }
-    let mut right = w.saturating_sub(if short { 1 } else { 2 });
-    let status = if !s.online {
-        "● Offline"
-    } else if !s.gateway {
-        "● Local"
-    } else {
-        "● Online"
-    };
-    if !short || !s.online {
-        right = right.saturating_sub(width(status));
-        write(
-            f,
-            right,
-            y,
-            w,
-            status,
-            ink(if s.online { GREEN } else { WARN }),
-        );
-        screen.add(right, y, width(status), 1, Action::Reload);
-        right = right.saturating_sub(2);
-    }
-    if s.view.page != Page::Find && (!short || s.online) {
-        let text = if w >= 96 { "Find anything" } else { "Find" };
-        right = right.saturating_sub(width(text) + 4);
-        write(f, right, y, 3, " / ", strong(CYAN).bg(rgb(0x263745)));
-        write(f, right + 4, y, w, text, ink(DIM));
-        screen.add(right, y, width(text) + 4, 1, Action::Open(Page::Find));
-        right = right.saturating_sub(2)
-    }
-    let scope = if s.paired() && w >= 64 {
+    let brand = if w < 50 { " LINK" } else { "  ▞ LINK" };
+    write(f, 0, y, w, brand, strong(WHITE));
+    screen.add(0, y, width(brand), 1, Action::Go(Tab::Connections));
+    let start = width(brand) + 2;
+    let scope = if s.paired() {
         format!("{} / {}", s.workspace(), s.profile)
     } else {
         s.workspace().into()
     };
-    let room = right.saturating_sub(offset);
-    let label = format!("{} ⌄", truncate(&scope, room.saturating_sub(2)));
-    write(f, offset, y, room, &label, strong(WHITE));
-    if w > 82 {
-        let extra = if s.paired() {
-            " · Team workspace"
-        } else if s.detached {
-            " · Explicit server"
+    let mut right = w - 1;
+    let mut controls = vec![];
+    if w >= 61 {
+        controls.push(("? Help", Action::Open(Page::Help)))
+    }
+    if w >= 50 {
+        controls.push(("/ Find", Action::Open(Page::Find)))
+    }
+    if w >= 93 {
+        controls.push((
+            if s.graphics && images_supported() {
+                "Icons on"
+            } else {
+                "Text only"
+            },
+            Action::Icons,
+        ))
+    }
+    controls.push((
+        if !s.online {
+            "Offline"
+        } else if !s.gateway {
+            "Local"
         } else {
-            " · This computer"
-        };
-        if width(&label) + width(extra) <= room {
-            write(f, offset + width(&label), y, w, extra, ink(DIM));
+            "Online"
+        },
+        Action::Reload,
+    ));
+    for (label, action) in controls {
+        right = right.saturating_sub(width(label) + 2);
+        write(
+            f,
+            right,
+            y,
+            width(label),
+            label,
+            if action == Action::Reload && !s.online {
+                strong(WARN)
+            } else {
+                ink(DIM)
+            },
+        );
+        screen.add(right, y, width(label), 1, action);
+    }
+    write(
+        f,
+        start,
+        y,
+        right.saturating_sub(start + 1),
+        &format!("/  {scope}"),
+        ink(DIM),
+    );
+    screen.add(
+        start,
+        y,
+        right.saturating_sub(start),
+        1,
+        Action::Open(Page::Workspaces),
+    );
+}
+fn tabs(f: &mut Frame, s: &TuiState, screen: &mut Screen, y: usize, w: usize) {
+    let mut x = if w >= 70 { 2 } else { 1 };
+    let entries = &Tab::ALL[1..7];
+    let total: usize = entries.iter().map(|t| width(t.title()) + 3).sum();
+    let start = if total > w {
+        entries
+            .iter()
+            .position(|v| *v == s.tab)
+            .unwrap_or_default()
+            .saturating_sub(usize::from(w >= 47))
+    } else {
+        0
+    };
+    for tab in entries.iter().skip(start) {
+        let current = s.tab == *tab;
+        let mut name = tab.title().to_owned();
+        if *tab == Tab::Approvals && !s.approvals.is_empty() && w > 82 {
+            name.push_str(&format!(" ({})", s.approvals.len()))
+        }
+        let len = width(&name);
+        if x + len >= w {
+            break;
+        }
+        write(
+            f,
+            x,
+            y,
+            len,
+            &name,
+            if current { strong(WHITE) } else { ink(DIM) },
+        );
+        if current {
+            write(f, x, y + 1, len, &"━".repeat(len), ink(WHITE))
+        }
+        screen.add(x.saturating_sub(1), y, len + 2, 2, Action::Go(*tab));
+        x += len + if w > 86 { 4 } else { 2 };
+    }
+    if w > 87 && !entries.contains(&s.tab) {
+        let label = s.tab.title();
+        write(
+            f,
+            w - width(label) - 2,
+            y,
+            width(label),
+            label,
+            strong(WHITE),
+        );
+    }
+}
+// Map semantic ink to the user's chosen appearance in one pass. The same
+// cell coordinates and hit targets are used by both themes and NO_COLOR.
+fn appearance(f: &mut Frame, s: &TuiState) {
+    let plain = std::env::var_os("NO_COLOR").is_some_and(|s| !s.is_empty());
+    let (bg, fg, dim, edge, panel, good, warn) = if s.light {
+        (
+            rgb(0xffffff),
+            rgb(0x171717),
+            rgb(0x626262),
+            rgb(0xe5e5e5),
+            rgb(0xf5f5f5),
+            rgb(0x06764e),
+            rgb(0x904500),
+        )
+    } else {
+        (
+            rgb(0x111111),
+            rgb(0xf5f5f5),
+            rgb(0xaaaaaa),
+            rgb(0x404040),
+            rgb(0x1c1c1c),
+            rgb(0x6fdbad),
+            rgb(0xffc476),
+        )
+    };
+    for cell in &mut f.buffer_mut().content {
+        let selected = cell.bg == FOCUS || cell.bg == CYAN;
+        if plain {
+            if selected {
+                cell.modifier.insert(ratatui::style::Modifier::REVERSED)
+            }
+            cell.bg = Color::Reset;
+            cell.fg = Color::Reset;
+        } else if selected {
+            cell.bg = fg;
+            cell.fg = bg
+        } else {
+            cell.fg = match cell.fg {
+                DIM => dim,
+                BORDER => edge,
+                GREEN => good,
+                WARN => warn,
+                _ => fg,
+            };
+            cell.bg = if matches!(cell.bg, QUOTE | SIDE) {
+                panel
+            } else {
+                bg
+            };
         }
     }
-    screen.add(offset, y, room, 1, Action::Open(Page::Workspaces));
 }
-fn side(f: &mut Frame, s: &TuiState, screen: &mut Screen, r: Rect) {
-    fill(f, r, SIDE);
-    let w = r.width as usize;
-    let h = r.height as usize;
-    let top = r.y as usize;
-    for row in top..top + h {
-        write(f, w - 1, row, 1, "│", ink(BORDER));
+/// All six main views share the same cell grid. Rows are indexed by the
+/// existing document so mouse targets, confirmation IDs and keys stay in sync.
+struct Listing<'a> {
+    name: &'a str,
+    source: &'a str,
+    account: &'a str,
+    status: &'a str,
+    detail: &'a str,
+    hint: &'a str,
+    mark: &'a str,
+    count: Option<String>,
+    color: Color,
+}
+fn listing<'a>(s: &'a TuiState, doc: &'a Document) -> Option<Vec<Listing<'a>>> {
+    use views::{rows, val};
+    if !matches!(
+        s.tab,
+        Tab::Connections
+            | Tab::Skills
+            | Tab::Agents
+            | Tab::Approvals
+            | Tab::Activity
+            | Tab::Settings
+    ) || doc.actions.is_empty()
+        || (s.tab == Tab::Connections && s.services.is_empty())
+    {
+        return None;
     }
-    let spaced = h >= 22;
-    let mut y = top + usize::from(h >= 17);
-    for (i, t) in Tab::ALL.into_iter().take(7).enumerate() {
-        if i == 0 || i == 4 {
-            if i == 4 && h >= 18 {
-                y += 1;
+    let base = if s.paired() {
+        s.workspace()
+    } else if s.library["shared"] == true {
+        "Workspace"
+    } else {
+        "Personal"
+    };
+    let mut group = "";
+    let mut output = Vec::new();
+    for part in &doc.parts {
+        match part {
+            Part::Group(name) => group = name,
+            Part::Row {
+                idx,
+                title,
+                description,
+                tag,
+                tone: state,
+                ..
+            } => {
+                if output.len() != *idx {
+                    return None;
+                }
+                let action = doc.actions.get(*idx)?;
+                let mut row = Listing {
+                    name: title,
+                    source: base,
+                    account: description,
+                    status: tag,
+                    detail: description,
+                    hint: "",
+                    mark: "",
+                    count: None,
+                    color: tone(*state),
+                };
+                match (s.tab, action) {
+                    (Tab::Connections, Action::Open(Page::Service(address))) => {
+                        let svc = s.services.get(*idx).filter(|v| &v["address"] == address)?;
+                        row.name = val(svc, "label");
+                        row.mark = val(svc, "brand");
+                        row.account = library::account(svc);
+                        row.status = library::state(svc);
+                        row.count = Some(if connections::paused(svc) {
+                            "—".to_string()
+                        } else {
+                            rows(svc, "tools")
+                                .iter()
+                                .filter(|v| v["policy"] != "block")
+                                .count()
+                                .to_string()
+                        });
+                        row.color = if row.status == "Ready" { WHITE } else { WARN };
+                        row.detail = if s.technical {
+                            address
+                        } else if s.paired() {
+                            s.profile.as_str()
+                        } else if s.library["shared"] == true {
+                            "Workspace  /  Gateway operator"
+                        } else {
+                            "Only you  /  On this computer"
+                        };
+                        row.hint = if connections::paused(svc) {
+                            connections::reason(svc)
+                        } else if row.status == "Ready" {
+                            "Test this connection directly in Link."
+                        } else {
+                            "Refresh tools or review changes before use."
+                        };
+                    }
+                    (Tab::Connections, _) => {
+                        row.name = "+ Add a connection";
+                        row.account = "Client setup is optional.";
+                    }
+                    (Tab::Skills, Action::Open(Page::Skill(key))) => {
+                        let skill = s.skills.get(*idx).filter(|v| &v["key"] == key)?;
+                        if !s.technical {
+                            row.name = val(skill, "name");
+                        }
+                        if let Some(source) = skill["app"]["slug"].as_str() {
+                            row.source = source;
+                        }
+                        row.account = if s.paired() {
+                            &s.profile
+                        } else if s.library["shared"] == true {
+                            "Workspace"
+                        } else {
+                            "Only you"
+                        };
+                        row.hint =
+                            "AVAILABLE INSTRUCTIONS  ·  A skill never grants access to a tool.";
+                    }
+                    (Tab::Agents, Action::Library("observed", v)) => {
+                        row.mark = val(v, "brand");
+                        row.source = "Reported";
+                        row.hint = "RECENT CLIENT ACTIVITY  ·  Client names are self-reported.";
+                    }
+                    (Tab::Agents, Action::Open(Page::Agent(id))) => {
+                        row.source = "This computer";
+                        row.mark = crate::library::marks::client(id);
+                        row.hint = "RECENT CLIENT ACTIVITY  ·  Configuration does not imply use.";
+                    }
+                    (Tab::Agents, _) => {
+                        row.source = "Setup";
+                        row.account = if matches!(action, Action::Library("manual", _)) {
+                            "stdio / HTTP"
+                        } else {
+                            "Optional"
+                        };
+                        row.hint = if rows(&s.library, "seen").is_empty() {
+                            "RECENT CLIENT ACTIVITY  ·  No requests seen."
+                        } else {
+                            "RECENT CLIENT ACTIVITY  ·  Select a reported request for details."
+                        };
+                    }
+                    (Tab::Approvals, Action::Open(Page::Review(id))) => {
+                        let context = s.requesters.get(id).unwrap_or(&s.identity);
+                        row.account = rows(context, "accounts")
+                            .first()
+                            .and_then(Value::as_str)
+                            .or_else(|| context["subject"].as_str())
+                            .unwrap_or("Not recorded");
+                        row.status = if s.request(id).is_some_and(|p| p.status == "input-required")
+                        {
+                            "Input required"
+                        } else {
+                            "Pending"
+                        };
+                        row.hint = if s.paired() {
+                            "An independent reviewer must confirm this request."
+                        } else {
+                            "Enter to review  ·  c to clear session approvals."
+                        };
+                    }
+                    (Tab::Activity, _) => {
+                        row.source = group;
+                        row.hint = "Enter to inspect the complete activity record."
+                    }
+                    (Tab::Settings, _) => {
+                        row.source = group;
+                        row.hint = "Press ? for all keyboard shortcuts.";
+                        row.account = match action {
+                            Action::Open(Page::Workspaces) => "Current gateway",
+                            Action::Technical => "Tool names and rules",
+                            Action::Open(Page::Help) => "Navigation and actions",
+                            Action::Open(Page::Diagnostics) => "Health and memory",
+                            Action::Theme => "Appearance",
+                            Action::Icons => "Service marks",
+                            Action::Go(_) => "Developer tools",
+                            Action::Library("admin", _) => "Access and membership",
+                            _ => description,
+                        };
+                    }
+                    (Tab::Skills, Action::Library("new-skill", _)) => {
+                        row.account = if s.library["shared"] == true {
+                            "For review"
+                        } else {
+                            "Only you"
+                        };
+                        row.status = "Create";
+                    }
+                    _ => {}
+                }
+                output.push(row);
             }
+            Part::Note(_, Tone::Warn) | Part::Buttons(_) | Part::Input(..) | Part::Code(_) => {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    (output.len() == doc.actions.len()).then_some(output)
+}
+
+fn list_table(
+    f: &mut Frame,
+    s: &TuiState,
+    screen: &mut Screen,
+    start: usize,
+    footer: usize,
+    w: usize,
+    items: &[Listing],
+) {
+    let services = s.tab == Tab::Connections;
+    let left = if w < 60 { 1 } else { 2 };
+    let room = w - 2 * left;
+    let status_w = if room >= 67 { 16 } else { 12 };
+    let status_x = w - left - status_w;
+    let tools_x = status_x.saturating_sub(if services && w >= 58 { 9 } else { 0 });
+    let source = (w >= 78).then_some(left + room * 27 / 100);
+    let account = (w >= 58).then_some(left + room * if w >= 78 { 49 } else { 33 } / 100);
+    let name_x = left + 3;
+    let name_end = source.or(account).unwrap_or(status_x);
+    let area = footer.saturating_sub(start);
+    let preview = if area >= 13 {
+        6
+    } else if area >= 8 {
+        4
+    } else {
+        0
+    };
+    let active = s.view.at.min(items.len() - 1);
+    // The add shortcut is always available in the key bar. Reveal its extra
+    // keyboard row on selection, including after End and cycling upward.
+    let n = if services && active < s.services.len() {
+        s.services.len()
+    } else {
+        items.len()
+    };
+    let list_height = area.saturating_sub(preview + 1);
+    let stride = if list_height >= 12 && n <= list_height / 2 {
+        2
+    } else {
+        1
+    };
+    let visible = (list_height / stride).max(1);
+    let first = active
+        .saturating_sub(visible - 1)
+        .min(n.saturating_sub(visible));
+    let header = if services {
+        "SERVICE".into()
+    } else {
+        s.tab.title().to_ascii_uppercase()
+    };
+    write(f, name_x, start, room, &header, ink(DIM));
+    if let Some(x) = source {
+        write(f, x, start, room, "SOURCE", ink(DIM));
+    }
+    if let Some(x) = account {
+        let heading = match s.tab {
+            Tab::Settings => "SETTING",
+            Tab::Agents => "DETAILS",
+            Tab::Activity => "WHEN / DETAILS",
+            Tab::Skills => "ACCESS",
+            _ => "ACCOUNT",
+        };
+        write(
+            f,
+            x,
+            start,
+            tools_x.saturating_sub(x + 1),
+            heading,
+            ink(DIM),
+        );
+        if services {
+            write(f, tools_x, start, 8, "TOOLS", ink(DIM));
+        }
+    }
+    write(f, status_x, start, status_w, "STATUS", ink(DIM));
+    let graphics = s.graphics && images_supported();
+    for (i, item) in items.iter().enumerate().take(n).skip(first).take(visible) {
+        let y = start + 1 + (i - first) * stride;
+        if i == active {
+            fill(f, Rect::new(left as u16, y as u16, room as u16, 1), FOCUS);
+            write(f, left + 1, y, 1, "›", strong(WHITE));
+        }
+        let mut x = name_x;
+        if graphics && crate::library::marks::names().get(item.mark).is_some() {
+            screen.images.push((item.mark.to_owned(), name_x, y));
+            x += 3;
+        }
+        write(
+            f,
+            x,
+            y,
+            name_end.saturating_sub(x + 1),
+            item.name,
+            strong(WHITE),
+        );
+        if let Some(x) = source {
             write(
                 f,
-                2,
+                x,
                 y,
-                w - 3,
-                if i == 0 { "WORKSPACE" } else { "MANAGE" },
-                strong(rgb(0xa1b8c9)),
+                account.unwrap_or(status_x).saturating_sub(x + 1),
+                item.source,
+                ink(DIM),
             );
-            y += 1;
         }
-        let selected = s.tab == t;
-        if selected {
-            fill(f, Rect::new(1, y as u16, (w - 3) as u16, 1), FOCUS);
+        if let Some(x) = account {
+            write(
+                f,
+                x,
+                y,
+                tools_x.saturating_sub(x + 1),
+                item.account,
+                ink(WHITE),
+            );
+            if let Some(n) = &item.count {
+                write(f, tools_x, y, 8, n, ink(DIM));
+            }
         }
-        write(
-            f,
-            2,
-            y,
-            2,
-            &t.key().to_string(),
-            ink(if selected { CYAN } else { rgb(0x8195a6) }),
-        );
-        write(
-            f,
-            5,
-            y,
-            w - 6,
-            t.title(),
-            if selected { strong(CYAN) } else { ink(WHITE) },
-        );
-        if t == Tab::Approvals && !s.approvals.is_empty() {
-            let n = s.approvals.len().min(999).to_string();
-            write(f, w - 3 - width(&n), y, width(&n), &n, ink(WARN));
-        }
-        screen.add(1, y, w - 2, 1, Action::Go(t));
-        y += if spaced { 2 } else { 1 };
+        write(f, status_x, y, status_w, item.status, ink(item.color));
+        screen.add(left, y, room, 1, Action::Select(i));
     }
-    if y + 4 <= top + h {
-        let choice = if matches!(s.tab, Tab::Apps | Tab::Playground | Tab::Accounts) {
-            format!("{}  {}", s.tab.key(), s.tab.title())
+    screen.top = first;
+    screen.max = n.saturating_sub(visible);
+    screen.height = visible;
+    if first > 0 {
+        write(f, w - 1, start + 1, 1, "↑", ink(DIM));
+    }
+    if first + visible < n {
+        write(f, w - 1, footer - preview - 1, 1, "↓", ink(DIM));
+    }
+    if preview > 0 {
+        let y = footer - preview;
+        let item = &items[active];
+        write(f, 0, y, w, &"─".repeat(w), ink(BORDER));
+        let extra = if item.account == item.detail || item.account.is_empty() {
+            item.source
         } else {
-            "m  More".into()
+            item.account
         };
         write(
             f,
-            2,
-            y,
-            w - 4,
-            &choice,
-            ink(if choice == "m  More" { DIM } else { CYAN }),
+            left,
+            y + 1,
+            room,
+            &format!("{}  /  {}", item.name, extra),
+            strong(WHITE),
         );
-        screen.add(1, y, w - 2, 1, Action::Open(Page::Menu));
-    }
-    if y + 3 <= top + h {
-        write(f, 2, top + h - 3, w - 4, &s.name, ink(WHITE));
-        let role = if s.paired() {
-            views::human(views::val(&s.identity, "role"))
-        } else if s.detached {
-            "Server operator".into()
+        let description = if services && s.paired() && !s.technical {
+            format!("{}  /  {} · {}", s.workspace(), s.name, s.profile)
         } else {
-            "Local profile".into()
+            item.detail.to_string()
         };
-        write(f, 2, top + h - 2, w - 4, &role, ink(DIM));
+        write(f, left, y + 2, room, &description, ink(DIM));
+        if preview >= 6 {
+            write(f, left, y + 3, room, item.hint, ink(WHITE));
+            if s.tab == Tab::Agents
+                && s.clients
+                    .iter()
+                    .any(|c| c["connected"] == true && c["current"] != true)
+            {
+                write(
+                    f,
+                    left,
+                    y + 4,
+                    room,
+                    "Unmanaged or modified client entries will be preserved.",
+                    ink(DIM),
+                );
+            }
+        }
     }
 }
 fn bottom(f: &mut Frame, s: &TuiState, screen: &mut Screen, y: usize, w: usize, show_menu: bool) {
@@ -724,7 +1127,36 @@ fn bottom(f: &mut Frame, s: &TuiState, screen: &mut Screen, y: usize, w: usize, 
             primary,
         ));
     }
-    if !main || s.tab != Tab::Home || editing {
+    if main && !editing {
+        if s.tab == Tab::Connections {
+            if let Some((service, _)) = s.selection() {
+                if connections::paused(service) {
+                    hints.push((
+                        "a",
+                        "Sign in",
+                        Action::Open(Page::SignIn(views::val(service, "address").into())),
+                    ))
+                } else {
+                    hints.push((
+                        "a",
+                        "Test access",
+                        Action::Library("probe", service["address"].clone()),
+                    ))
+                }
+            }
+            hints.push(("+", "Add", Action::Open(Page::Setup)));
+        } else if s.tab == Tab::Skills && s.library["publish"] == true {
+            hints.push(("+", "Add", Action::Library("new-skill", Value::Null)))
+        } else if s.tab == Tab::Agents {
+            hints.push(("+", "Add", Action::Library("guides", Value::Null)))
+        }
+        hints.push((
+            "m",
+            if w < 85 { "Menu" } else { "More" },
+            Action::Open(Page::Menu),
+        ));
+    }
+    if !main || s.tab == Tab::Home || editing {
         hints.push(("Esc", "Back", Action::Back));
     }
     if !editing
@@ -743,7 +1175,7 @@ fn bottom(f: &mut Frame, s: &TuiState, screen: &mut Screen, y: usize, w: usize, 
                 if service["auth"]["pendingUntil"].is_string() {
                     hints.push(("x", "Cancel", Action::Manage(id.into(), "cancel")));
                 } else {
-                    hints.push(("a", "Renew", Action::Manage(id.into(), "auto")));
+                    hints.push(("u", "Renew", Action::Manage(id.into(), "auto")));
                     hints.push(("b", "Sign in", Action::Manage(id.into(), "browser")));
                 }
             }
@@ -795,23 +1227,11 @@ pub(super) fn draw(f: &mut Frame, s: &TuiState) -> Screen {
     let message = !s.status_msg.is_empty();
     let footer = bottom_y - 1 - usize::from(message);
     write(f, 0, footer, w, &"─".repeat(w), ink(BORDER));
-    let nav = if w >= 84 && footer - top_y >= 16 {
-        if w >= 102 { 23 } else { 20 }
-    } else {
-        0
-    };
-    if nav > 0 {
-        side(
-            f,
-            s,
-            &mut screen,
-            Rect::new(
-                0,
-                (top_y + 2) as u16,
-                nav as u16,
-                (footer - top_y - 2) as u16,
-            ),
-        );
+    let nav = 0;
+    let has_tabs = h >= 14;
+    if has_tabs {
+        write(f, 0, top_y + 3, w, &"─".repeat(w), ink(BORDER));
+        tabs(f, s, &mut screen, top_y + 2, w);
     }
     let horizontal_pad = if w >= 102 {
         4
@@ -821,7 +1241,25 @@ pub(super) fn draw(f: &mut Frame, s: &TuiState) -> Screen {
         1
     };
     let mut left = nav + horizontal_pad;
-    let start = top_y + 2 + usize::from(h >= 18);
+    let start = top_y + 2 + usize::from(h >= 18) + if has_tabs { 2 } else { 0 };
+    let doc = s.document();
+    if s.view.page == Page::Main
+        && !s.show_help
+        && !s.view.filtering
+        && s.view.query.text.is_empty()
+        && s.delete.is_none()
+        && s.online
+        && let Some(items) = listing(s, &doc)
+    {
+        list_table(f, s, &mut screen, start, footer, w, &items);
+        screen.actions = doc.actions;
+        if message {
+            write(f, 1, footer + 1, w - 2, &s.status_msg, ink(WARN));
+        }
+        bottom(f, s, &mut screen, bottom_y, w, false);
+        appearance(f, s);
+        return screen;
+    }
     if s.tab == Tab::Apps && s.view.page == Page::Main && s.delete.is_none() && w >= 108 && h >= 16
     {
         // The application and selected tool remain visible together on wide terminals.
@@ -851,7 +1289,6 @@ pub(super) fn draw(f: &mut Frame, s: &TuiState) -> Screen {
         }
         left += side + 3;
     }
-    let doc = s.document();
     let active = if s.tab == Tab::Apps && s.view.page == Page::Main {
         doc.actions
             .iter()
@@ -871,7 +1308,7 @@ pub(super) fn draw(f: &mut Frame, s: &TuiState) -> Screen {
         .focus
         .map(|(a, b)| b.saturating_sub(height).min(a))
         .unwrap_or_default();
-    let auto = if screen.horizontal && !s.editing() && s.view.at == 0 {
+    let auto = if screen.horizontal && !s.editing() && s.view.at == 0 && !s.view.more {
         0
     } else {
         auto
@@ -924,16 +1361,8 @@ pub(super) fn draw(f: &mut Frame, s: &TuiState) -> Screen {
     if message {
         write(f, 1, footer + 1, w - 2, &s.status_msg, ink(WARN));
     }
-    bottom(f, s, &mut screen, bottom_y, w, nav == 0);
-    if std::env::var_os("NO_COLOR").is_some_and(|s| !s.is_empty()) {
-        for cell in &mut f.buffer_mut().content {
-            if cell.bg == CYAN {
-                cell.modifier.insert(ratatui::style::Modifier::REVERSED);
-            }
-            cell.bg = Color::Reset;
-            cell.fg = Color::Reset;
-        }
-    }
+    bottom(f, s, &mut screen, bottom_y, w, false);
+    appearance(f, s);
     screen
 }
 

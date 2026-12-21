@@ -14,6 +14,8 @@ pub async fn run_stdio_server(engine: LinkEngine) -> Result<(), String> {
     let mut lines = BufReader::new(stdin).lines();
 
     let mut events = streams::Streams::new();
+    let mut reported = crate::library::clients::Reported::default();
+    let installer = std::env::var_os("LINK_SETUP_PROBE").is_some();
     while let Some(line) = events.next(&mut lines, &mut stdout).await? {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -49,12 +51,16 @@ pub async fn run_stdio_server(engine: LinkEngine) -> Result<(), String> {
             continue;
         }
         let modern = super::modern::selected(&parsed);
+        let observation = crate::library::clients::Observation::new(&parsed, &reported, "stdio");
         let packet = if modern {
             parsed
         } else {
             prompts.input(parsed)
         };
         if let Some(resp) = handle_mcp_payload(&engine, packet).await {
+            if !installer && let Some(event) = observation {
+                event.finish_stdio(&engine, &mut reported);
+            }
             let resp = if modern { resp } else { prompts.output(resp) };
             let out = format!("{resp}\n");
             stdout
@@ -143,6 +149,14 @@ pub async fn run_stdio_proxy(
             } else {
                 headers.clone()
             })
+            .header(
+                "x-link-source",
+                if std::env::var_os("LINK_SETUP_PROBE").is_some() {
+                    "installer"
+                } else {
+                    "stdio"
+                },
+            )
             .header("Accept", "application/json, text/event-stream")
             .json(&parsed);
         let request = if let Some(s) = &sync {

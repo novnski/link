@@ -360,6 +360,20 @@ def browser_consent(h, view):
     )
     view.act(key="2")
     view.act(press="service-tools.slack.user.default")
+    view.shot("reconnected-service")
+    prior = calls.count("tools/list"), calls.count("tools/call")
+    view.act(press="test-connection")
+    view.shot("first-catalog")
+    require(
+        "first sign-in can test an uncached provider without changing its catalog",
+        calls.count("tools/list") > prior[0]
+        and calls.count("tools/call") == prior[1]
+        and any(
+            x["label"] == "Slack" and x["toolCount"] == 0
+            for x in h.admin("/v1/tui")["servers"]
+        ),
+    )
+    view.act(key="escape")
     view.act(press="refresh-tools")
     require(
         "native refresh discovered two tools",
@@ -372,14 +386,75 @@ def browser_consent(h, view):
 
 def local(h, base):
     with App(h.root) as view:
-        require("fresh native Home", view.act(waitFor="Home")["services"] == [])
+        require(
+            "fresh native Connections",
+            view.act(waitFor="Connections")["services"] == [],
+        )
+        view.act(appearance="Light")
+        view.shot("empty")
         view.act(appearance="Dark")
         view.act(press="start-setup")
         view.shot("setup")
         view.act(press="custom-server")
         view.act(serviceName="github", endpoint=base + "/mcp")
         view.act(press="discover")
-        view.act(press="pick-codex")
+        view.shot("save-review")
+        path = h.root / ".codex/config.toml"
+        assert not path.exists()
+        view.act(press="save-connection")
+        view.shot("saved")
+        require(
+            "standalone connection saved before client setup",
+            not path.exists() and len(h.admin("/v1/tui")["servers"]) == 1,
+        )
+        before = calls.count("tools/list")
+        view.act(press="test-saved")
+        view.shot("probe")
+        require(
+            "built-in discovery goes to provider with no client",
+            not path.exists()
+            and calls.count("tools/list") > before
+            and "tools/call" not in calls
+            and not h.admin("/v1/tui")["library"]["seen"],
+        )
+        view.act(press="probe-done")
+        view.act(key="3")
+        view.act(press="new-skill")
+        view.act(
+            newSkill=["standup", "Daily notes", "Summarize the last update · 東京"]
+        )
+        view.act(press="save-skill")
+        require(
+            "macOS created skill without any client",
+            h.cli("skills", "show", "standup")["version"] == 1 and not path.exists(),
+        )
+        view.act(key="4")
+        view.shot("clients-empty")
+        view.act(press="manual-setup")
+        require(
+            "private manual stdio entry",
+            "local" in view.act(press="copy-stdio")["clipboard"],
+        )
+        require(
+            "manual HTTP address matches selected gateway",
+            view.act(press="copy-http")["clipboard"]
+            == f"http://127.0.0.1:{h.port}/mcp",
+        )
+        view.shot("manual")
+        view.act(key="2")
+        view.act(press="service-tools.github.user.default")
+        view.act(press="change-icon")
+        view.act(iconQuery="GitHub")
+        view.act(press="icon-github")
+        require(
+            "native icon selection saved",
+            h.admin("/v1/tui")["servers"][0]["brand"] == "github",
+        )
+        view.act(key="4")
+        view.act(press="setup-guides")
+        view.act(press="guide-codex")
+        view.act(press="existing-tools.github.user.default")
+        view.act(waitFor="Connections")
         view.shot("test")
         path = h.root / ".codex/config.toml"
         require("preview left client untouched", not path.exists())
@@ -388,6 +463,57 @@ def local(h, base):
             "actual gateway connection and verified bridge",
             path.is_file() and "tools/list" in calls and "tools/call" not in calls,
         )
+        require(
+            "configuration remains separate from activity",
+            not h.admin("/v1/tui")["library"]["seen"],
+        )
+        h.admin(
+            "/mcp",
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "Claude Code", "version": "1.1"},
+                },
+            },
+            raw=True,
+        )
+        h.admin(
+            "/mcp",
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/list",
+                "params": {
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                    }
+                },
+            },
+            headers={"Mcp-Method": "tools/list", "MCP-Protocol-Version": "2026-07-28"},
+            raw=True,
+        )
+        view.act(key="cmd-r")
+        require(
+            "real client activity follows optional setup",
+            view.act(press="nav-clients")["observedCount"] == 2,
+        )
+        view.shot("recent-clients")
+        require(
+            "unknown client stays unnamed",
+            not view.act(press="observed-0")["hasReportedName"],
+        )
+        view.act(key="escape")
+        known = view.act(press="observed-1")
+        require(
+            "known client mark is display-only",
+            known["hasReportedName"] and known["observedMark"] == "claudecode",
+        )
+        view.shot("client-info")
         view.close()
     h.admin(
         "/api/gateway/manage",
@@ -441,9 +567,20 @@ def local(h, base):
         "---\nname: release-notes\ndescription: Summarize GitHub pull requests.\n---\nReview the complete change list."
     )
     h.cli("skills", "import", skill)
+    for slug in ("slack", "linear"):
+        h.admin(
+            "/v1/library",
+            {
+                "action": "icon",
+                "address": "tools." + slug + ".user.default",
+                "icon": slug,
+            },
+        )
     first = create_request(h, "Fix the sign-in loop on mobile")
     with App(h.root) as view, Terminal(h.root) as terminal:
+        terminal.run("send-keys", "1")
         terminal.wait("Review", "GitHub")
+        view.act(key="1")
         home = view.act(waitFor="Home", appearance="Dark")
         require("pending identity matches both clients", first in home["pending"])
         accessibility.update(view.act(accessibility=True)["accessibility"])
@@ -493,6 +630,33 @@ def local(h, base):
             view.act(key="2")["page"] == "Connections",
         )
         view.shot("connections")
+        view.act(appearance="Light", size=[1046, 676])
+        view.shot("personal")
+        frames = view.act(
+            layout=[
+                "service-tools.github.user.default",
+                "service-tools.slack.user.default",
+                "test-connection",
+                "refresh-tools",
+                "change-icon",
+                "inspect-tools.github.user.default.findIssues",
+            ]
+        )["layout"]
+        buttons = [
+            frames[k] for k in ("test-connection", "refresh-tools", "change-icon")
+        ]
+        centers = [y + h / 2 for _, y, _, h in buttons]
+        require(
+            "native control baseline and list alignment",
+            max(centers) - min(centers) <= 1
+            and abs(
+                frames["service-tools.github.user.default"][0]
+                - frames["service-tools.slack.user.default"][0]
+            )
+            <= 1,
+        )
+        accessibility["geometry"] = frames
+        view.act(appearance="Dark")
         require(
             "attention filter selected only the blocked service",
             view.act(press="needs-attention")["visible"] == ["Slack"],
@@ -586,7 +750,7 @@ def local(h, base):
         view.act(press="toggle-skill-standalone/release-notes")
         view.act(confirmDecision=True)
         terminal.run("send-keys", "r")
-        terminal.wait("release-notes", "Preview")
+        terminal.wait("release-notes", "Available")
         require(
             "desktop skill withdrawal reached terminal",
             not any(
@@ -607,7 +771,7 @@ def local(h, base):
             view.act(key="cmd-j")["page"] == "Developer Tools",
         )
         view.shot("developer")
-        view.act(key="1")
+        view.act(key="2")
         for w, height in [(715, 501), (760, 540), (1360, 900), (1050, 704)]:
             data = view.act(size=[w, height])
             print("Measured window", data["width"], data["height"], flush=True)
@@ -635,6 +799,7 @@ def protected_setup(h, base):
         view.act(press="custom-server")
         view.act(serviceName="protected", endpoint=base + "/protected")
         view.act(press="discover")
+        view.act(press="optional-client")
         view.act(press="pick-cursor")
         require(
             "OAuth preview has zero writes",
@@ -645,13 +810,22 @@ def protected_setup(h, base):
             "registration once, no agent file before consent",
             calls.count("register") == 1 and not client.exists(),
         )
-        view.act(press="reconnect")
+        view.shot("protected-ready")
+        pending = view.act(press="reconnect")
+        require(
+            "protected provider proceeds to explicit browser consent",
+            pending["status"] == "Continue in your browser." and not client.exists(),
+        )
         file = h.root / "browser"
         for _ in range(100):
             if file.exists() and file.stat().st_size:
                 break
             time.sleep(0.025)
+        assert file.exists() and file.stat().st_size, (
+            "No browser launched for the protected provider"
+        )
         state = parse_qs(urlsplit(file.read_text()).query)["state"][0]
+        secrets_used.append(state)
         file.unlink()
         result = h.request(
             "/api/oauth/callback?"
@@ -694,32 +868,114 @@ def paired(h, team):
         )
     team.cli("profiles", "create", "worker", "--allow", "shared")
     team.cli("workspace", "add", "alex")
+    team.cli("workspace", "group", "writers")
+    team.cli("workspace", "join", "alex", "--group", "writers")
+    team.cli("policy", "set", "member:alex", "admin", "publish", "--effect", "allow")
     team.cli("policy", "set", "member:alex", "app", "shared", "--effect", "allow")
     code = team.workspace("invite", member="alex", profile="worker")["invite"]
     secrets_used.append(code)
-    info = h.cli(
-        "remote",
-        "add",
-        "studio",
-        team.origin,
-        "--device",
-        "desktop",
-        "--ca-file",
-        team.root / "tls.pem",
-        stdin=code,
+    with App(h.root) as view:
+        view.act(waitFor="Connections")
+        view.act(press="nav-settings")
+        view.act(press="pair-workspace")
+        view.act(press="pair-ca")
+        view.shot("add-work-access")
+        view.act(
+            invitation=[
+                "studio",
+                team.origin,
+                "desktop",
+                str(team.root / "tls.pem"),
+                code,
+            ]
+        )
+        require(
+            "native pairing leaves the personal session and default unchanged",
+            view.act(press="accept-work")["workspace"] == "local"
+            and h.cli("remote", "list")["active"] is None,
+        )
+        view.close()
+    info = h.cli("remote", "test", "studio")
+    require(
+        "native invitation reached the correct workspace profile",
+        info["profile"] == "worker",
     )
+    local_skill = h.cli("skills", "show", "standup")
+    with App(h.root) as view:
+        view.act(waitFor="Connections")
+        view.act(press="nav-settings")
+        view.act(press="browse-studio")
+        view.shot("together")
+        items = view.act(
+            layout=[
+                "work-service-tools.shared",
+                "work-service-tools.private",
+                "personal-service-tools.github.user.default",
+            ]
+        )["layout"]
+        require(
+            "local and authorized work rows are available together",
+            "work-service-tools.shared" in items
+            and "work-service-tools.private" not in items
+            and "personal-service-tools.github.user.default" in items,
+        )
+        opened = view.act(press="work-service-tools.shared")
+        require(
+            "opening a work row verifies its target before inspection",
+            opened["workspace"] == "studio"
+            and opened["selected"] == "tools.shared"
+            and opened["services"] == ["Shared service"],
+        )
+        view.act(switchTo="local")
+        view.act(press="nav-skills")
+        view.act(press="skill-standalone/standup")
+        view.act(press="share-skill")
+        view.act(press="share-to-studio")
+        view.shot("copy-team")
+        require(
+            "native share awaits final confirmation",
+            view.act(press="review-copy")["confirming"],
+        )
+        view.act(cancelDecision=True)
+        assert not team.admin("/v1/library", {"action": "admin"})["skills"]
+        view.act(press="review-copy")
+        saved = view.act(confirmDecision=True)
+        require(
+            "native share queued for review and kept the original",
+            "submitted" in saved["status"]
+            and h.cli("skills", "show", "standup") == local_skill
+            and not team.admin("/v1/library", {"action": "admin"})["skills"],
+        )
+        view.close()
     with App(h.root, remote="studio") as view:
-        data = view.act(waitFor="Home")
+        data = view.act(waitFor="Connections")
         require(
             "remote identity and catalog scoped",
             data["subject"] == "alex" and data["services"] == ["Shared service"],
         )
         view.act(key="2")
         view.shot("paired")
+        view.act(key="4")
+        view.act(press="manual-setup")
+        require(
+            "paired setup uses saved alias",
+            "studio" in view.act(press="copy-stdio")["clipboard"],
+        )
+        require(
+            "paired HTTP uses scoped profile",
+            view.act(press="copy-http")["clipboard"] == team.origin + "/mcp/worker",
+        )
+        view.act(key="2")
         view.act(press="add-connection")
         view.act(press="existing-tools.shared")
         view.act(press="pick-zed")
-        view.act(press="test-connect")
+        view.shot("paired-install")
+        connected = view.act(press="test-connect")
+        if not (h.root / ".config/zed/settings.json").is_file():
+            view.shot("install-error")
+            raise AssertionError(
+                ("Zed installation missing", connected["page"], connected["status"])
+            )
         require(
             "paired client configured on the chosen profile",
             "studio" in (h.root / ".config/zed/settings.json").read_text(),
@@ -756,6 +1012,34 @@ def paired(h, team):
             and state["workspace"] == "studio",
         )
         view.shot("revoked")
+        view.close()
+    owner = team.root / "local-ui"
+    data = owner / "data"
+    data.mkdir(parents=True)
+    (data / "gateway.token").write_text(team.owner)
+    (data / "service.json").write_bytes((team.data / "service.json").read_bytes())
+
+    def memberships():
+        return next(
+            m["groups"]
+            for m in team.workspace("list")["members"]
+            if m["subject"] == "alex"
+        )
+
+    with App(owner) as view:
+        view.act(waitFor="Connections")
+        view.act(press="nav-settings")
+        view.act(press="open-admin")
+        view.shot("team-admin")
+        assert view.act(press="membership-alex")["confirming"]
+        view.act(cancelDecision=True)
+        require("cancel preserves team membership", memberships() == ["writers"])
+        view.act(press="membership-alex")
+        view.act(confirmDecision=True)
+        require(
+            "native owner action removed only the selected team membership",
+            memberships() == [],
+        )
         view.close()
 
 

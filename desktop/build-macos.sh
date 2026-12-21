@@ -32,6 +32,7 @@ case "${1:-}" in
             set --
         fi
         mkdir -p "$bundle/Contents/Helpers"
+        cp ../src/library/art/index.json ../src/library/art/marks.json ../src/library/art/NOTICE.txt Geist-Variable.ttf "$bundle/Contents/Resources/"
         install -m 755 "$helper" "$bundle/Contents/Helpers/mlink"
         codesign --force --sign - "$bundle/Contents/Helpers/mlink"
         xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 -Osize -whole-module-optimization \

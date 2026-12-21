@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "node --check console.mjs && node --check ../../src/console/client.js && node --check ../../src/console/connections.js && node --check ../../src/console/review.js && node --check ../../src/console/skills.js && prettier --check console.mjs \"../../src/console/*.{js,css}\""
+    "check": "node --check console.mjs && node --check geometry.mjs && node --check ../../src/console/client.js && node --check ../../src/console/connections.js && node --check ../../src/console/review.js && node --check ../../src/console/skills.js && node --check ../../src/console/teams.js && prettier --check console.mjs geometry.mjs \"../../src/console/*.{js,css}\""
   },
   "devDependencies": {
     "playwright-core": "1.66.1",

@@ -218,7 +218,9 @@ impl LinkEngine {
         if input["url"].is_string() {
             input["preview"] = json!(false);
             input["reviewed"] = d["preview"]["discovery"]["reviewDigest"].clone();
-            return self.discover_url(&input).await;
+            let mut actor = self.clone();
+            actor.audit.added_by = d["subject"].as_str().map(str::to_owned);
+            return actor.discover_url(&input).await;
         }
         let address = current["address"].as_str().ok_or("Missing address")?;
         let lock = self.gateway.auth.lock(address);
@@ -278,7 +280,8 @@ impl LinkEngine {
         if d["package"] == true && viewer.actor.is_none() && d["subject"] == "local" {
             return StatusCode::FORBIDDEN.into_response();
         }
-        if !viewer.operator_for(grant)
+        if d["preview"]["teamCopy"].is_string() && viewer.actor.is_some()
+            || !viewer.operator_for(grant)
             || viewer
                 .actor
                 .as_ref()

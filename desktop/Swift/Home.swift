@@ -7,7 +7,7 @@ struct HomeView: View {
     let n = m.pending.count + issues.count
     if n == 0 {
       return m.services.isEmpty
-        ? "Start by choosing a service for your agent." : "Everything is up to date."
+        ? "Save and test a service. Client setup is optional." : "Everything is up to date."
     }
     if n == 1 { return "One thing needs your attention." }
     if n == 2 { return "Two things need your attention." }
@@ -35,7 +35,9 @@ struct HomeView: View {
           if m.pending.count > 4 { Button("Show all requests") { m.go(.approvals) }.padding(12) }
           ForEach(issues) { item in
             if !m.pending.isEmpty || item.id != issues.first?.id { Divider().padding(.leading, 64) }
-            let auth = item["auth"]["canRefresh"].flag
+            let auth =
+              item["auth"]["canRefresh"].flag
+              && (item.loginNeeded || item["auth"]["pendingUntil"].present)
             let name = item.title
             let text = auth ? "Reconnect " + name : "Review " + name
             let note =
@@ -152,8 +154,20 @@ struct SettingsView: View {
           LabeledContent("Member", value: m.user + " · " + m.accountRole + " · " + m.profileLine)
         }
         LabeledContent("Version", value: m.snapshot.text("version"))
+        if !m.paired {
+          Button("Add work access") { m.open(.panel(.pair)) }.controlID("pair-workspace")
+          if !m.library["shared"].flag {
+            ForEach(m.choices) { c in
+              Button("Browse Personal + " + c.title) { m.browse(c.title) }.controlID(
+                "browse-" + c.title
+              ).disabled(m.busy)
+            }
+          }
+        }
+        if m.canAdmin { Button("Team administration") { m.openAdmin() }.controlID("open-admin") }
       }
       Section("Display") {
+        Button("Artwork and font licenses") { m.open(.panel(.licenses)) }
         Picker("Appearance", selection: $m.theme) {
           ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
         }

@@ -95,7 +95,7 @@ impl TuiState {
         Ok(
             json!({"workspace":self.workspace(),"paired":self.paired(),"identity":self.identity,
             "workspaces":workspaces(config)?,"endpoint":endpoint,"technical":self.technical,
-            "user":self.name,"services":self.services,"skills":skills,"agents":agents,
+            "library":self.library_view(),"user":self.name,"services":self.services,"skills":skills,"agents":agents,
             "pending":pending,"activity":self.activity,"memory":self.rss_kb,
             "skillsError":self.skills_error,"agentError":self.client_error,"presets":presets,
             "version":env!("CARGO_PKG_VERSION")}),
@@ -103,26 +103,123 @@ impl TuiState {
     }
 }
 
+async fn verify_remote(remote: &remotes::Resolved) -> Result<()> {
+    let me = crate::cli::skills::response(
+        remote
+            .client
+            .get(format!("{}/v1/me", remote.url))
+            .timeout(Duration::from_secs(6)),
+    )
+    .await?;
+    if me["workspace"] != remote.workspace
+        || me["deviceId"] != remote.device_id
+        || me["profile"] != remote.profile
+    {
+        return Err("Device identity changed. Pair again.".into());
+    }
+    Ok(())
+}
+
+/// Only local front ends can read a private skill. The preflight sends no
+/// source data. Confirming pins the pairing as well as the reviewed revision.
+pub(super) async fn share(
+    config: &Config,
+    source: &Backend,
+    body: &Value,
+    submit: bool,
+) -> Result<Value> {
+    if config.remote.is_some() {
+        return Err("Select a personal skill on this computer.".into());
+    }
+    let alias = field(body, "remote")?;
+    let remote = remotes::resolve(config, Some(alias))?.ok_or("Choose a paired workspace.")?;
+    let pairing = digest(&json!([
+        remote.url,
+        remote.workspace,
+        remote.device_id,
+        remote.profile
+    ]));
+    if submit && (body["pairing"] != pairing || body["workspace"] != remote.workspace) {
+        return Err("The destination changed. Choose a workspace again.".into());
+    }
+    verify_remote(&remote).await?;
+    let target = Backend::Remote {
+        base: format!("{}/client", remote.url),
+        client: remote.client,
+    };
+    let mut destination = target.library(&json!({"action":"share-target"})).await?;
+    if destination["workspace"] != remote.workspace || rows(&destination, "groups").is_empty() {
+        return Err("Choose a workspace where you belong to a team and can publish.".into());
+    }
+    destination["pairing"] = json!(pairing);
+    if !submit {
+        return Ok(destination);
+    }
+    let team = field(body, "team")?;
+    if !rows(&destination, "groups").iter().any(|g| g == team) {
+        return Err("Team access changed. Select a team again.".into());
+    }
+    let key = field(body, "key")?;
+    let name = key
+        .strip_prefix("standalone/")
+        .filter(|s| crate::skill_registry::name_ok(s))
+        .ok_or("Only personal standalone skills can be copied.")?;
+    let revision = field(body, "revision")?;
+    let from = source
+        .library(&json!({"action":"personal-instructions","name":name,"revision":revision}))
+        .await?;
+    if from["key"] != key || from["revision"] != revision {
+        return Err("The original changed. Review it again.".into());
+    }
+    target.library(&json!({"action":"share-instructions","name":name,"text":field(&from,"content")?,"team":team})).await
+}
+
+/// Selected explicitly on the computer. Only catalog metadata crosses
+/// this boundary. The paired gateway never receives a personal search or ID.
+pub(super) async fn paired_index(config: &Config, alias: &str) -> Result<Value> {
+    if config.remote.is_some() {
+        return Err("Open this view from this computer.".into());
+    }
+    let remote = remotes::resolve(config, Some(alias))?.ok_or("Choose a work gateway.")?;
+    let backend = Backend::Remote {
+        base: format!("{}/client", remote.url),
+        client: remote.client,
+    };
+    let (snap, skills) = tokio::try_join!(backend.snapshot(), backend.catalog())?;
+    let identity = &snap.identity;
+    if identity["workspace"] != remote.workspace
+        || identity["deviceId"] != remote.device_id
+        || identity["profile"] != remote.profile
+    {
+        return Err("The paired workspace changed. Pair again.".into());
+    }
+    let services = snap
+        .servers
+        .iter()
+        .map(|s| {
+            json!({"label":s["label"],"address":s["address"],"brand":s["brand"],
+        "account":library::account(s),"status":library::state(s),
+        "count":rows(s,"tools").iter().filter(|t|t["policy"]!="block").count()})
+        })
+        .collect::<Vec<_>>();
+    let skills = skills
+        .iter()
+        .map(|s| json!({"name":s["name"],"key":s["key"],"description":s["description"]}))
+        .collect::<Vec<_>>();
+    Ok(json!({"remote":alias,"identity":identity,"skills":skills,"services":services}))
+}
+
 pub(crate) async fn request(config: &Config, v: Value) -> Result<Value> {
     let op = field(&v, "operation")?;
     let body = &v["body"];
+    if op == "pair" && config.remote.is_none() {
+        return remotes::pair(config, body).await;
+    }
     if op == "workspaces" {
         return workspaces(config);
     }
     let url = if let Some(remote) = &config.remote {
-        let me = crate::cli::skills::response(
-            remote
-                .client
-                .get(format!("{}/v1/me", remote.url))
-                .timeout(Duration::from_secs(6)),
-        )
-        .await?;
-        if me["workspace"] != remote.workspace
-            || me["deviceId"] != remote.device_id
-            || me["profile"] != remote.profile
-        {
-            return Err("Device identity changed. Pair again.".into());
-        }
+        verify_remote(remote).await?;
         remote.url.clone()
     } else {
         let rec = daemon::read_service_record(config)
@@ -140,6 +237,11 @@ pub(crate) async fn request(config: &Config, v: Value) -> Result<Value> {
     };
     let local = config.remote.is_none();
     match op {
+        "browse" if local => return paired_index(config, field(body, "remote")?).await,
+        "share-target" | "share" if local => {
+            return share(config, &engine, body, op == "share").await;
+        }
+        "library" => return engine.library(body).await,
         "describe" => return engine.describe(field(body, "path")?.into()).await,
         "skills" => {
             return engine
@@ -263,6 +365,14 @@ pub(crate) async fn request(config: &Config, v: Value) -> Result<Value> {
                 return Err("Sign in to this service before pairing.".into());
             }
             Ok(s.setup.preview)
+        }
+        "save" if local => {
+            let target = service(body)?;
+            let preview = &body["preview"];
+            if preview["registration"] == "dynamic" && body["register"] != true {
+                return Err("Confirm provider registration first.".into());
+            }
+            s.save_service(&engine, &target, preview).await
         }
         "plan" | "connect" => {
             let target = service(body)?;

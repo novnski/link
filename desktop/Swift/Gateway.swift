@@ -34,9 +34,11 @@ struct Record: Identifiable {
   var requirementKey: String { text("scope") + "/" + text("name") }
   var title: String { text("label", text("name", text("path", text("slug")))) }
   var needsAttention: Bool {
-    ["expired", "failed", "sign_in_required", "waiting_for_browser"].contains(
-      self["auth"].text("state"))
-      || text("reviewState") == "quarantined" || self["tools"].rows.contains { $0["changed"].flag }
+    ["expired", "failed", "sign_in_required", "waiting_for_browser", "exchanging", "refreshing"]
+      .contains(
+        self["auth"].text("state"))
+      || text("reviewState") == "quarantined" || availableCount == 0
+      || self["tools"].rows.contains { $0["changed"].flag }
   }
   var status: String {
     if text("reviewState") == "quarantined" { return "Quarantined" }
@@ -44,7 +46,7 @@ struct Record: Identifiable {
     if ["expired", "failed", "sign_in_required"].contains(self["auth"].text("state")) {
       return "Sign in again"
     }
-    if self["toolCount"].number == 0 { return "No tools" }
+    if availableCount == 0 { return "No tools" }
     return "Connected"
   }
 }
@@ -96,6 +98,9 @@ struct Gateway {
       proc.executableURL = url
       proc.arguments = ["--data-dir", folder.path, "--remote", workspace, "desktop", "--request"]
       var env = ProcessInfo.processInfo.environment
+      if env.removeValue(forKey: "LINK_MALLOC_BOOTSTRAPPED") != nil {
+        env["MallocSpaceEfficient"] = nil
+      }
       for k in [
         "LINK_SERVER", "LINK_SERVER_TOKEN", "LINK_GATEWAY_TOKEN", "LINK_GATEWAY_TOKEN_FILE",
         "LINK_ENCRYPTION_KEY", "LINK_ENCRYPTION_KEY_FILE", "EXECUTOR_ENCRYPTION_KEY",

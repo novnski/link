@@ -204,6 +204,7 @@ impl Remote {
             client
                 .post(format!("{}/mcp/{}", self.url, self.profile))
                 .headers(crate::mcp::modern::headers(&req)?)
+                .header("x-link-source", "installer")
                 .header("accept", "application/json, text/event-stream")
                 .json(&req)
                 .timeout(Duration::from_secs(12)),
@@ -244,6 +245,38 @@ pub(crate) fn resolve(c: &Config, selected: Option<&str>) -> Result<Option<Resol
 }
 
 pub async fn manage(c: &Config, action: Action) -> Result<Value> {
+    manage_with_code(c, action, None).await
+}
+pub(crate) async fn pair(c: &Config, body: &Value) -> Result<Value> {
+    let value = |k: &str| {
+        body[k]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+            .ok_or("Missing pairing field")
+    };
+    let ca_file = body["caFile"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    if let Some(path) = &ca_file
+        && (!path.is_absolute()
+            || !path
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= 65536))
+    {
+        return Err("Choose an absolute path to a public CA certificate of at most 64 KiB.".into());
+    }
+    let command = Action::Add {
+        name: value("name")?,
+        url: value("url")?,
+        device: value("device")?,
+        ca_file,
+    };
+    manage_with_code(c, command, Some(value("invite")?)).await
+}
+async fn manage_with_code(c: &Config, action: Action, supplied: Option<String>) -> Result<Value> {
     let local = c.clone().with_data_dir(folder(c));
     let _guard = super::daemon::profile_lock(&local)?;
     let mut list = Inventory::open(c)?;
@@ -276,11 +309,16 @@ pub async fn manage(c: &Config, action: Action) -> Result<Value> {
             let client = http(ca.as_deref(), None)?;
             store(c)?;
             eprintln!("Pairing device {device} with {url} as {name}");
-            let mut raw = String::new();
-            std::io::stdin()
-                .take(512)
-                .read_to_string(&mut raw)
-                .map_err(|_| "Read a pairing code from stdin")?;
+            let raw = if let Some(raw) = supplied {
+                raw
+            } else {
+                let mut input = String::new();
+                std::io::stdin()
+                    .take(512)
+                    .read_to_string(&mut input)
+                    .map_err(|_| "Read a pairing code from stdin")?;
+                input
+            };
             let code = raw.trim();
             if !code.starts_with("invite_") || code.len() > 160 {
                 return Err("Expected a single-use pairing code on stdin".into());

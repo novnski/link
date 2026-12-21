@@ -142,7 +142,8 @@ extension Workspace {
     return false
   }
   func openConsole() {
-    guard paired, online, var c = URLComponents(string: endpoint), c.scheme == "https",
+    guard online, var c = URLComponents(string: paired ? endpoint : library.text("console")),
+      c.scheme == "https",
       c.host != nil
     else { return }
     c.path = "/console"

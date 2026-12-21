@@ -1,0 +1,332 @@
+Link interface assets
+
+Artwork identifies compatible products. Product names and trademarks belong to their respective owners. No endorsement is implied. Icon identifiers are for display only.
+
+SVG Logos by Gil Barbara via @iconify-json/logos 1.2.21 · CC0-1.0
+https://github.com/gilbarbara/logos
+
+Simple Icons 16.41.0 · CC0-1.0
+https://github.com/simple-icons/simple-icons/blob/develop/DISCLAIMER.md
+
+Devicon via @iconify-json/devicon 1.2.94
+The MIT License (MIT)
+
+Copyright (c) 2015 konpa
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Lobe Icons via @lobehub/icons-static-svg 1.107.0
+MIT License
+
+Copyright (c) 2023 LobeHub
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Geist and Geist Mono
+Copyright (c) 2023 Vercel, in collaboration with basement.studio
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+http://scripts.sil.org/OFL
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION AND CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+
+Lucide
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+Rendered interface marks, by local identifier
+1password — Simple Icons / 1password
+airtable — SVG Logos / airtable
+android — SVG Logos / android-icon
+antigravity — Lobe Icons / antigravity-color
+apple — SVG Logos / apple
+asana — SVG Logos / asana-icon
+atlassian — SVG Logos / atlassian
+aws — SVG Logos / aws
+bitbucket — SVG Logos / bitbucket
+brave — SVG Logos / brave
+buildkite — SVG Logos / buildkite-icon
+bun — SVG Logos / bun
+canva — Devicon / canva
+chrome — SVG Logos / chrome
+claude — Lobe Icons / claude-color
+claudecode — Lobe Icons / claudecode-color
+clickup — SVG Logos / clickup-icon
+cloudflare — SVG Logos / cloudflare-icon
+cloudinary — SVG Logos / cloudinary-icon
+codex — Lobe Icons / codex-color
+confluence — SVG Logos / confluence
+cursor — Lobe Icons / cursor
+datadog — SVG Logos / datadog-icon
+deno — SVG Logos / deno
+devin — SVG Logos / devin
+digitalocean — SVG Logos / digital-ocean-icon
+discord — SVG Logos / discord-icon
+docker — SVG Logos / docker-icon
+dropbox — SVG Logos / dropbox
+duckdb — SVG Logos / duckdb-icon
+expo — SVG Logos / expo-icon
+facebook — SVG Logos / facebook
+figma — SVG Logos / figma
+firefox — SVG Logos / firefox
+flickr — SVG Logos / flickr-icon
+gemini — Lobe Icons / gemini-color
+geminicli — Lobe Icons / geminicli-color
+git — SVG Logos / git-icon
+github — SVG Logos / github-icon
+githubcopilot — SVG Logos / github-copilot
+gitlab — SVG Logos / gitlab-icon
+gmail — SVG Logos / google-gmail
+go — SVG Logos / go
+google — SVG Logos / google-icon
+googleanalytics — SVG Logos / google-analytics
+googlecalendar — SVG Logos / google-calendar
+googlecloud — SVG Logos / google-cloud
+googledocs — Simple Icons / googledocs
+googledrive — SVG Logos / google-drive
+googlesheets — Simple Icons / googlesheets
+gradle — SVG Logos / gradle
+grafana — SVG Logos / grafana
+grok — SVG Logos / grok-icon
+heroku — SVG Logos / heroku-icon
+homeassistant — Simple Icons / homeassistant
+homebrew — SVG Logos / homebrew
+hubspot — SVG Logos / hubspot
+huggingface — Lobe Icons / huggingface-color
+instagram — SVG Logos / instagram-icon
+intercom — SVG Logos / intercom-icon
+jira — SVG Logos / jira
+jupyter — SVG Logos / jupyter
+kiro — SVG Logos / kiro
+kotlin — SVG Logos / kotlin-icon
+kubernetes — SVG Logos / kubernetes
+linear — SVG Logos / linear-icon
+linkedin — SVG Logos / linkedin-icon
+loom — SVG Logos / loom-icon
+microsoft — SVG Logos / microsoft-icon
+microsoftazure — SVG Logos / microsoft-azure
+microsoftteams — SVG Logos / microsoft-teams
+miro — SVG Logos / miro
+mistral — Lobe Icons / mistral-color
+monday — SVG Logos / monday-icon
+mongodb — SVG Logos / mongodb-icon
+n8n — SVG Logos / n8n-icon
+neon — SVG Logos / neon-icon
+neovim — SVG Logos / neovim
+netlify — SVG Logos / netlify-icon
+nextjs — SVG Logos / nextjs-icon
+nodejs — SVG Logos / nodejs-icon
+notion — SVG Logos / notion-icon
+npm — SVG Logos / npm-icon
+obsidian — SVG Logos / obsidian-icon
+ollama — SVG Logos / ollama
+onedrive — SVG Logos / microsoft-onedrive
+openai — Lobe Icons / openai
+openclaw — SVG Logos / openclaw-icon
+opencode — Lobe Icons / opencode
+paypal — SVG Logos / paypal
+perplexity — Lobe Icons / perplexity-color
+plausible — Simple Icons / plausibleanalytics
+podman — Devicon / podman
+postgresql — SVG Logos / postgresql
+posthog — SVG Logos / posthog-icon
+postman — SVG Logos / postman-icon
+python — SVG Logos / python
+railway — SVG Logos / railway
+react — SVG Logos / react
+reddit — SVG Logos / reddit-icon
+redis — SVG Logos / redis
+render — Simple Icons / render
+rust — SVG Logos / rust
+salesforce — SVG Logos / salesforce
+sentry — SVG Logos / sentry-icon
+shopify — SVG Logos / shopify
+signal — Simple Icons / signal
+slack — SVG Logos / slack-icon
+snowflake — SVG Logos / snowflake-icon
+spotify — SVG Logos / spotify-icon
+sqlite — SVG Logos / sqlite
+stackoverflow — SVG Logos / stackoverflow-icon
+stripe — Simple Icons / stripe
+supabase — SVG Logos / supabase-icon
+swift — SVG Logos / swift
+tailscale — SVG Logos / tailscale
+telegram — SVG Logos / telegram
+terraform — SVG Logos / terraform-icon
+todoist — SVG Logos / todoist-icon
+trello — SVG Logos / trello
+twilio — SVG Logos / twilio-icon
+twitch — SVG Logos / twitch
+vercel — SVG Logos / vercel-icon
+vim — SVG Logos / vim
+vite — SVG Logos / vite-icon
+vscode — SVG Logos / visual-studio-code
+whatsapp — SVG Logos / whatsapp-icon
+wikipedia — Simple Icons / wikipedia
+windsurf — Lobe Icons / windsurf
+x — Simple Icons / x
+youtube — SVG Logos / youtube-icon
+zapier — SVG Logos / zapier-icon
+zed — SVG Logos / zed-icon
+zendesk — SVG Logos / zendesk-icon
+zig — SVG Logos / zig
+zoom — SVG Logos / zoom-icon

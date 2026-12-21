@@ -103,30 +103,56 @@ function compare(before, after, draft = false) {
 async function skills() {
   if (page.name === "Skills") {
     view.append(
-      h1("Skills"),
-      p("Reusable instructions shared through this gateway."),
+      title(
+        "Skills",
+        "Reusable instructions for your agents.",
+        data.publish
+          ? primary("New skill", () => go("New skill"), "plus")
+          : null,
+      ),
     );
+    if (data.publish && data.library.groups?.length) {
+      view.append(
+        actions(
+          button(
+            "Import a copy",
+            () => go("Import a copy"),
+            "action",
+            "file-text",
+          ),
+        ),
+      );
+    }
     if (!data.skills.length) {
       view.append(
-        section("No shared skills"),
-        note("The current profile has no visible standalone skills."),
+        box(
+          "empty",
+          glyph("file-text"),
+          tag("h2", "No skills here"),
+          p(
+            data.publish
+              ? "Write the steps you want an agent to follow."
+              : "No shared instructions are visible on this profile.",
+          ),
+        ),
       );
-      return;
-    }
-    view.append(section("Team skills"));
-    for (const s of data.skills)
+    } else
       view.append(
-        row(
-          "Skills",
-          s.name,
-          s.description,
-          () => go("Skill", { key: s.name }),
-          { tag: "Version " + s.version, label: "Open " + s.name },
+        frame(
+          ...data.skills.map((s) =>
+            row(
+              "file-text",
+              s.name,
+              s.description,
+              () => go("Skill", { key: s.name }),
+              { tag: "Version " + s.version, label: "Open " + s.name },
+            ),
+          ),
         ),
       );
     view.append(
       note(
-        "Local copies update through skill sync. Check them with mlink skills status on your computer.",
+        "Skills are available on demand. Tool access is set separately. Local copies update through skill sync.",
       ),
     );
     return;
@@ -149,7 +175,9 @@ async function skills() {
     view.append(
       h1(name),
       p(
-        "Team skill · Version " +
+        (data.library.shared
+          ? "Team skill · Version "
+          : "Personal skill · Version ") +
           head.version +
           " · " +
           count(head.files, "file"),
@@ -162,6 +190,11 @@ async function skills() {
         actions(
           primary("Edit instructions", () => go("Edit", { key: name, head })),
           button("Request retirement", () => go("Retire", { key: name, head })),
+          !data.library.shared
+            ? button("Share a copy", () =>
+                go("Share a copy", { key: name, head }),
+              )
+            : null,
         ),
       );
     if (drafts.has(name))
@@ -292,4 +325,167 @@ async function skills() {
       ),
     );
   }
+}
+
+function newSkill() {
+  if (!data.publish) throw Error("Publishing permission required.");
+  if (page.saved) {
+    view.append(
+      h1("Skill saved"),
+      hero("file-text", page.saved, "Available on demand"),
+      p("Your instructions are ready. No external client is required."),
+      actions(primary("Done", dismiss)),
+    );
+    return;
+  }
+  const [nf, name] = inputField("Short name", "release-notes"),
+    [df, description] = inputField(
+      "Description",
+      "When should this skill be used?",
+    ),
+    [tf, text] = inputField("Instructions", "Write the steps…", "textarea");
+  view.append(
+    h1("New skill"),
+    p("Give your agents reusable instructions."),
+    nf,
+    df,
+    tf,
+    note("A skill does not grant permission to use a service."),
+    actions(
+      button("Cancel", back),
+      primary(
+        data.library.shared ? "Submit for review" : "Save skill",
+        async () => {
+          const label = name.value.trim();
+          if (!label || !description.value.trim() || !text.value.trim())
+            throw Error("Complete the name, description and instructions.");
+          const res = await library("write-skill", {
+            name: label,
+            description: description.value.trim(),
+            text: text.value,
+          });
+          if (res.pending)
+            return completed(
+              "Awaiting independent review",
+              "A different person must approve this skill before it’s published.",
+            );
+          await snapshot();
+          return show({ ...page, saved: label });
+        },
+      ),
+    ),
+  );
+  name.focus();
+}
+
+// Transfers between web workspaces always use an explicit user copy and
+// paste. No origin can read a second gateway, device or clipboard.
+function skillCopy() {
+  if (!data.publish) throw Error("Publishing permission required.");
+  if (page.name === "Share a copy") {
+    if (data.library.shared || !page.head)
+      throw Error("Select a personal skill.");
+    const [field, text] = inputField(
+      "Instructions to share",
+      "",
+      "textarea",
+      page.head.text,
+    );
+    text.readOnly = true;
+    view.append(
+      h1("Share a copy"),
+      p(
+        "Check these instructions for private information. Attachments stay here.",
+      ),
+      field,
+      note(
+        "In your work tab open Skills, choose Import a copy and paste this text. Your original stays private.",
+      ),
+      actions(
+        button("Back to skill", back),
+        primary("Copy instructions", async () => {
+          text.select();
+          try {
+            await navigator.clipboard.writeText(text.value);
+            banner("Instructions copied");
+          } catch {
+            banner("Use your device’s Copy command with this selection.");
+          }
+        }),
+      ),
+    );
+    return;
+  }
+  const teams = data.library.groups;
+  if (!teams?.length) throw Error("Select a team workspace.");
+  if (page.name === "Review copy") {
+    const { name, text, team } = page.copy;
+    view.append(
+      h1("Review copy"),
+      facts(["New skill", name], ["Workspace", workspace()], ["Team", team]),
+      tag("pre", text),
+      note(
+        "Only SKILL.md will be submitted. The workspace owner will review the text and team access. This cannot overwrite an existing skill.",
+      ),
+      actions(
+        button("Go back", back),
+        primary("Submit for review", async () => {
+          const result = await library("share-instructions", page.copy);
+          if (!result.pending)
+            throw Error(
+              "Review unavailable. Check the queue before trying again.",
+            );
+          return completed(
+            "Awaiting independent review",
+            "The workspace owner must approve this copy before the team can read it.",
+          );
+        }),
+      ),
+    );
+    return;
+  }
+  const [nf, name] = inputField(
+    "Short name",
+    "release-notes",
+    "text",
+    page.copy?.name || "",
+  );
+  const [tf, text] = inputField(
+    "SKILL.md",
+    "Paste the full file including the name and description.",
+    "textarea",
+    page.copy?.text || "",
+  );
+  const team = chooseField(
+    "Share with",
+    teams.map((g) => [g, g]),
+    page.copy?.team,
+  );
+  view.append(
+    h1("Import a copy"),
+    p(
+      "Share instructions with a team on this gateway. Personal attachments and tool permissions stay separate.",
+    ),
+    nf,
+    tf,
+    group("label", "field", span("Share with", "fieldname"), team),
+    actions(
+      button("Cancel", back),
+      primary("Review copy", () => {
+        if (
+          !name.value.trim() ||
+          !text.value.trim() ||
+          !teams.includes(team.value)
+        )
+          throw Error("Enter the skill name, instructions and team.");
+        page.copy = {
+          name: name.value.trim(),
+          text: text.value,
+          team: team.value,
+        };
+        return go("Review copy", { copy: page.copy });
+      }),
+    ),
+  );
+  name.focus();
 }

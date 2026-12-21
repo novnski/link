@@ -89,6 +89,7 @@ pub(crate) struct Registry {
     total: AtomicUsize,
 }
 struct Legacy {
+    client: Mutex<crate::library::clients::Reported>,
     route: String,
     binding: String,
     until: Instant,
@@ -121,6 +122,7 @@ impl Registry {
         sessions.insert(
             key.clone(),
             Arc::new(Legacy {
+                client: Mutex::default(),
                 route: path.into(),
                 binding,
                 until: Instant::now() + LIFETIME,
@@ -500,6 +502,7 @@ pub(super) struct LocalLegacy(Arc<Legacy>);
 impl LocalLegacy {
     pub(super) async fn open(e: &LinkEngine) -> Result<(Self, Listener)> {
         let s = Arc::new(Legacy {
+            client: Mutex::default(),
             route: "stdio".into(),
             binding: identity(e)?,
             until: Instant::now() + LIFETIME,
@@ -528,6 +531,25 @@ impl LocalLegacy {
         )
         .await
     }
+}
+
+pub(crate) fn client(
+    e: &LinkEngine,
+    path: &str,
+    h: &HeaderMap,
+    reported: Option<crate::library::clients::Reported>,
+) -> crate::library::clients::Reported {
+    let Some(session) = identity(e)
+        .ok()
+        .and_then(|binding| e.gateway.streams.find(h, path, &binding))
+    else {
+        return Default::default();
+    };
+    let mut label = session.client.lock().unwrap();
+    if let Some(value) = reported {
+        *label = value;
+    }
+    label.clone()
 }
 
 pub(super) fn register(e: &LinkEngine, path: &str) -> Result<String> {

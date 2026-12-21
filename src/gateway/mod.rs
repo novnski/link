@@ -110,6 +110,25 @@ pub fn failure(code: &str) -> Value {
     json!({"ok":false,"error":{"code":code,"message":code.replace('_'," ")}})
 }
 
+/// Use the same defaults at install, live discovery and dispatch. A provider
+/// may describe an operation differently for each account. It may not change
+/// its schema or turn a reviewed read into a write under the old grant.
+pub(crate) fn provider_kind(tool: &Value) -> &'static str {
+    if tool["annotations"]["readOnlyHint"] == true && tool["annotations"]["destructiveHint"] != true
+    {
+        "query"
+    } else {
+        "mutation"
+    }
+}
+pub(crate) fn compatible_definition(live: &Value, input: &Value, kind: &str) -> bool {
+    kind == provider_kind(live)
+        && live.get("inputSchema").map_or_else(
+            || input == &json!({"type":"object"}),
+            |schema| schema == input,
+        )
+}
+
 pub fn builtins() -> Vec<DiscoveredTool> {
     let mut out = Vec::new();
     for (name, desc, write) in [
@@ -212,6 +231,9 @@ impl LinkEngine {
                 "template":c.template,"provider":c.provider,"transport":c.transport,"expiresAt":c.expires_at,
                 "override":self.access_override(&c.address)?,"toolCount":self.connection_count(&c.address)?,"reauth":c.reauth,"auth":auth,
                 "lastHealth":if c.reauth{json!({"status":"expired"})}else{Value::Null}});
+            if details {
+                self.presentation(&c, &mut item)?;
+            }
             if c.transport == "stdio" {
                 let scope = c.receipt["processScope"].as_str().unwrap_or("Unscoped");
                 item["scope"] = json!(scope);
@@ -327,8 +349,24 @@ impl LinkEngine {
                 }
                 Err(error) => return Err(error),
             };
-            if !visible.iter().any(|t| t["name"] == upstream) {
-                return Err("Operation unavailable to this account".into());
+            let mut matches = visible.iter().filter(|t| t["name"] == upstream);
+            let live = matches
+                .next()
+                .ok_or("Operation unavailable to this account")?;
+            let (schema,kind):(String,String)=self.db.lock().query_row(
+                "SELECT input, kind FROM gateway_tools WHERE path=? AND upstream=? AND address=?",
+                rusqlite::params![path,upstream,connection.address],|row|Ok((row.get(0)?,row.get(1)?))
+            ).map_err(|_|"Catalog changed")?;
+            if matches.next().is_some()
+                || !compatible_definition(
+                    live,
+                    &serde_json::from_str(&schema).map_err(|_| "Invalid stored schema")?,
+                    &kind,
+                )
+            {
+                return Err(
+                    "Provider tool changed. Ask the owner to refresh and review it.".into(),
+                );
             }
         }
         let changed=self.db.lock().query_row("SELECT EXISTS(SELECT 1 FROM tool_review WHERE path=? AND approved_schema_hash!=current_hash)",[&path],|r|r.get::<_,bool>(0)).map_err(err)?;
@@ -342,7 +380,11 @@ impl LinkEngine {
         if changed && explicit {
             self.db.lock().execute("UPDATE tool_review SET approved=current,approved_schema_hash=current_hash WHERE path=?",[&path]).map_err(err)?;
         }
-        if policy != "approve" && !approved {
+        let team_review = self
+            .actor
+            .as_ref()
+            .is_some_and(|a| a.policy.requires_review(&path));
+        if team_review && !explicit || policy != "approve" && !approved {
             return Ok(ToolExecOutcome::ApprovalRequired {
                 message: format!("Run {path}?"),
             });
@@ -363,7 +405,10 @@ impl LinkEngine {
             }
             Ok(data) => json!({"ok":true,"data":data}),
             Err(message) if message.starts_with("insufficient_scope:") => {
-                let mut v = self.missing_scope(&connection, &message[19..])?;
+                let personal = self.employee_connection(&connection, false)?;
+                let mut v =
+                    self.missing_scope(personal.as_ref().unwrap_or(&connection), &message[19..])?;
+                v["error"]["address"] = json!(connection.address);
                 self.add_consent(&connection, &mut v)?;
                 v
             }
@@ -385,7 +430,11 @@ impl LinkEngine {
         params: Value,
     ) -> Result<Value> {
         self.revalidate()?;
-        let (live, private) = if let Some(bound) = self.member_connection(c)? {
+        let (live, private) = if let Some(personal) = self.employee_connection(c, false)? {
+            let live = self.ensure_token(&personal).await?;
+            let private = self.secret_for(&live)?;
+            (live, private)
+        } else if let Some(bound) = self.member_connection(c)? {
             (c.clone(), bound)
         } else {
             let live = self.ensure_token(c).await?;
@@ -427,7 +476,7 @@ impl LinkEngine {
                 .iter()
                 .find(|v| v["name"] == upstream)
             {
-                if def["inputSchema"] != tool.input_schema {
+                if !compatible_definition(def, &tool.input_schema, &tool.kind) {
                     continue;
                 }
                 tool.description = def["description"].as_str().unwrap_or_default().to_string();

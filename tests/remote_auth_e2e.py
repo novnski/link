@@ -19,6 +19,9 @@ from shared_fixture import Hub
 stats = Counter()
 proofs = {}
 issued = {}
+# Each isolated provider login remains usable during the multi-member journey.
+active = set()
+observed = []
 
 
 class Issuer(http.server.BaseHTTPRequestHandler):
@@ -50,12 +53,14 @@ class Issuer(http.server.BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         if self.path == "/mcp":
             req = json.loads(raw)
-            if self.headers.get("Authorization") != "Bearer " + issued["access_token"]:
+            bearer = self.headers.get("Authorization")
+            if bearer != "Bearer " + issued["access_token"] and bearer not in active:
                 self.send({}, 401)
                 return
             m = req["method"]
             if m == "tools/call":
                 stats["calls"] += 1
+                observed.append(bearer)
                 if stats["escalate"]:
                     stats["escalate"] = 0
                     self.send_response(403)
@@ -407,6 +412,145 @@ with (
         hub.check(
             "removed actor cannot finish sign-in", stats["authorization_code"] == 4
         )
+
+        # Separate accounts must be independent of the owner's credentials,
+        # use the provider on every call and survive a sibling's reauthorization.
+        def review(**fields):
+            change = {"action": "team", **fields}
+            preview = hub.admin("/v1/library", change)
+            assert hub.admin("/v1/library", {**change, "confirm": preview["confirm"]})[
+                "applied"
+            ]
+
+        addr = "tools.mail.user.default"
+        hub.cli("policy", "remove", "member:alex", "account", "saved/" + addr)
+        hub.cli("workspace", "add", "ann")
+        ann = hub.enroll("ann", "laptop")["token"]
+        review(change="group", group="operations")
+        for who in ("ann", "sam"):
+            review(change="join", member=who, group="operations")
+        review(change="delivery", address=addr, mode="individual")
+        review(
+            change="rules",
+            address=addr,
+            group="operations",
+            tools={addr + ".read": "allow"},
+        )
+
+        def session_as(who):
+            code = (
+                hub.request("/v1/browser-login", {}, token=who, remote=True)
+                if who
+                else hub.admin("/v1/browser-login", {})
+            )["code"]
+            hub.canaries.append(code)
+            headers, _ = hub.request(
+                "/session",
+                urlencode({"code": code}).encode(),
+                remote=True,
+                headers={"Origin": hub.origin},
+                raw=True,
+            )
+            return headers["Set-Cookie"].split(";")[0]
+
+        def grant(link, who):
+            query, cookie = start(link, session_as(who))
+            callback(query, cookie, True)
+            auth = "Bearer " + issued["access_token"]
+            active.add(auth)
+            return auth
+
+        def info(who):
+            return hub.request("/client/v1/tui", token=who, remote=True)["servers"][0]
+
+        assert info(ann)["auth"]["state"] == "sign_in_required"
+        prior = len(observed)
+        assert "complete-ok" not in str(invoke(ann)) and len(observed) == prior
+        first = request_signin(ann)["data"]["authUrl"]
+        other_link = request_signin(sam)["data"]["authUrl"]
+        hub.request(
+            urlsplit(first).path,
+            headers={"Cookie": session_as(sam)},
+            remote=True,
+            status=403,
+            raw=True,
+        )
+        token_a = grant(first, ann)
+        assert info(ann)["auth"]["state"] == "connected"
+        assert info(sam)["auth"]["state"] == "waiting_for_browser"
+        token_b = grant(other_link, sam)
+        assert token_a != token_b
+        for who, want in [(ann, token_a), (sam, token_b), (ann, token_a)]:
+            assert "complete-ok" in str(invoke(who)) and observed[-1] == want
+            assert "member:" not in json.dumps(info(who))
+        hub.check("two employee logins isolated on the same service", True)
+        again = request_signin(ann)["data"]["authUrl"]
+        q, cookie = start(again, session_as(ann))
+        review(change="leave", member="ann", group="operations")
+        callback(q, cookie, False)
+        assert "complete-ok" not in str(invoke(ann))
+        assert "complete-ok" in str(invoke(sam)) and observed[-1] == token_b
+        hub.check("service membership removal invalidates pending provider login", True)
+        hub.cli("workspace", "join", "ann", "--group", "operations")
+        assert info(ann)["auth"]["state"] == "sign_in_required"
+        hub.cli(
+            "policy",
+            "set",
+            "member:sam",
+            "account",
+            "saved/" + addr,
+            "--effect",
+            "deny",
+        )
+        hub.cli("policy", "remove", "member:sam", "account", "saved/" + addr)
+        assert info(sam)["auth"]["state"] == "sign_in_required"
+        token_c = grant(request_signin(sam)["data"]["authUrl"], sam)
+        assert "complete-ok" in str(invoke(sam)) and observed[-1] == token_c
+        hub.cli("workspace", "leave", "sam", "--group", "operations")
+        hub.cli("workspace", "join", "sam", "--group", "operations")
+        assert info(sam)["auth"]["state"] == "sign_in_required"
+        hub.check(
+            "CLI deny and membership changes discard obsolete per-employee consent",
+            True,
+        )
+        del cfg["accountOwner"]
+        shared = "tools.common.user.default"
+        assert hub.admin(
+            "/api/gateway/manage", {"action": "add", "slug": "common", "config": cfg}
+        )["ok"]
+        org = grant(
+            hub.cli("auth", "refresh", "common", "--link", "--json")["connections"][0][
+                "authUrl"
+            ],
+            None,
+        )
+        hub.cli("refresh", "common")
+        hub.cli("profiles", "create", "limited", "--allow", "common")
+        shared_device = hub.enroll("sam", "shared-laptop", profile="limited")["token"]
+
+        def company_call():
+            return hub.rpc(
+                shared_device,
+                "tools/call",
+                {
+                    "name": "call",
+                    "arguments": {"calls": {"path": shared + ".read", "input": {}}},
+                },
+            )
+
+        assert "complete-ok" not in str(company_call())
+        review(change="delivery", address=shared, mode="shared", label="Support team")
+        assert "complete-ok" not in str(company_call())
+        review(
+            change="rules",
+            address=shared,
+            group="operations",
+            tools={shared + ".read": "allow"},
+        )
+        assert "complete-ok" in str(company_call()) and observed[-1] == org
+        assert info(shared_device)["providerAccount"] == "Support team"
+        assert not info(shared_device)["auth"]["canRefresh"]
+        hub.check("company credential requires explicit provision and team grant", True)
         hub.evidence["counts"] = dict(stats)
         hub.save(sys.argv[2])
     upstream.shutdown()

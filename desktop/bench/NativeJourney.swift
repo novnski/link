@@ -7,20 +7,20 @@
   struct ControlProbe: NSViewRepresentable {
     let name: String
     final class Anchor: NSView {
+      var identifierForJourney = ""
       override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
     func makeNSView(context: Context) -> Anchor {
       let view = Anchor()
-      Journey.controls.setObject(view, forKey: name as NSString)
+      view.identifierForJourney = name
       return view
     }
     func updateNSView(_ view: Anchor, context: Context) {
-      Journey.controls.setObject(view, forKey: name as NSString)
+      view.identifierForJourney = name
     }
   }
 
   @MainActor final class Journey {
-    static let controls = NSMapTable<NSString, NSView>.strongToWeakObjects()
     let m: Workspace
     let root: URL
     let window: NSWindow
@@ -196,8 +196,20 @@
             "clipboard": m.clipboard.string(forType: .string) ?? "", "expanded": m.expanded ?? "",
             "filtered": m.onlyIssues, "matches": m.matches.count, "busy": m.busy, "theme": m.theme,
             "visible": m.visible.map(\.title), "hasSkill": m.detail["content"].present,
+            "observedCount": m.library["seen"].rows.count,
+            "observedMark": m.result.text("brand"), "hasReportedName": m.result["reported"].flag,
           ]
           if v["accessibility"].flag { reply["accessibility"] = accessibility() }
+          if let keys = v["layout"].value as? [String] {
+            var geometry = [String: [CGFloat]]()
+            for key in keys {
+              guard let node = control(key), node.window == window
+              else { continue }
+              let rect = node.convert(node.bounds, to: nil)
+              geometry[key] = [rect.minX, window.frame.height - rect.maxY, rect.width, rect.height]
+            }
+            reply["layout"] = geometry
+          }
           if CommandLine.arguments.contains("--workspace") {
             reply["text"] = legacyText
           }
@@ -206,8 +218,30 @@
         try? JSONSerialization.data(withJSONObject: reply).write(to: result, options: .atomic)
       }
     }
+    // Inspect the mounted hierarchy at click time. When an inspector changes
+    // services, SwiftUI may update a departing view after its replacement.
+    func control(_ key: String) -> NSView? {
+      func find(_ node: NSView) -> NSView? {
+        guard !node.isHidden else { return nil }
+        if let anchor = node as? ControlProbe.Anchor, anchor.identifierForJourney == key,
+          !anchor.bounds.isEmpty
+        {
+          return anchor
+        }
+        for subview in node.subviews.reversed() {
+          if let found = find(subview) { return found }
+        }
+        return nil
+      }
+      for w in [window.attachedSheet, window] {
+        if let view = w?.contentView, let found = find(view.superview ?? view), found.window == w {
+          return found
+        }
+      }
+      return nil
+    }
     func press(_ key: String) throws {
-      guard let v = Self.controls.object(forKey: key as NSString), let w = v.window else {
+      guard let v = control(key), let w = v.window else {
         throw GatewayError("Missing control \(key) on \(m.page.rawValue). " + m.error)
       }
       v.scrollToVisible(v.bounds)
@@ -295,6 +329,18 @@
         m.setup.name = name
         m.setup.endpoint = v.text("endpoint")
       }
+      if let fields = v["newSkill"].value as? [String], fields.count == 3 {
+        m.draftName = fields[0]
+        m.draftDescription = fields[1]
+        m.draftInstructions = fields[2]
+      }
+      if let fields = v["invitation"].value as? [String], fields.count == 5,
+        m.route == .panel(.pair)
+      {
+        m.pairing = PairingInput(
+          name: fields[0], url: fields[1], device: fields[2], caFile: fields[3], code: fields[4])
+      }
+      if let text = v["iconQuery"].value as? String { m.iconQuery = text }
       if let marker = v["press"].value as? String { try press(marker) }
       if let q = v["search"].value as? String {
         m.query = q

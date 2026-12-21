@@ -184,7 +184,7 @@ impl LinkEngine {
     pub fn connections(&self) -> Result<Vec<Connection>> {
         let db = self.db.lock();
         let mut q = db
-            .prepare("SELECT public FROM gateway_connections ORDER BY address")
+            .prepare("SELECT public FROM gateway_connections WHERE address NOT LIKE 'member:%' ORDER BY address")
             .map_err(err)?;
         q.query_map([], |r| r.get::<_, String>(0))
             .map_err(err)?
@@ -301,7 +301,32 @@ impl LinkEngine {
             .map_err(err)
     }
     pub(super) fn connection_tools(&self, address: &str) -> Result<Vec<Value>> {
-        let db = self.db.lock();
+        Self::connection_tools_in(&self.db.lock(), address)
+    }
+
+    /// Test the first authenticated discovery against real aliases and policy.
+    /// Only an explicit catalog refresh can commit these results.
+    pub(crate) fn preview_first_catalog(
+        &self,
+        c: &Connection,
+        tools: &[Value],
+    ) -> Result<Vec<Value>> {
+        if self.actor.is_some() || self.scope.is_some() {
+            return Err("Operator action".into());
+        }
+        let mut db = self.db.lock();
+        let tx = db.transaction().map_err(err)?;
+        let empty=tx.query_row("SELECT EXISTS(SELECT 1 FROM gateway_connections WHERE address=?1 AND generation=?2 AND NOT EXISTS(SELECT 1 FROM gateway_tools WHERE address=?1))",params![c.address,c.generation],|r|r.get::<_,bool>(0)).map_err(err)?;
+        if !empty {
+            return Err("Connection changed. Reload and try again.".into());
+        }
+        Self::replace_tools_in(&tx, c, tools)?;
+        let preview = Self::connection_tools_in(&tx, &c.address)?;
+        tx.rollback().map_err(err)?;
+        Ok(preview)
+    }
+
+    fn connection_tools_in(db: &Sqlite, address: &str) -> Result<Vec<Value>> {
         let mut s=db.prepare("SELECT t.path,t.kind,t.policy,t.override,t.connection_policy,t.original,r.approved,r.current,r.approved_schema_hash,r.current_hash FROM effective_gateway_tools t LEFT JOIN tool_review r ON r.path=t.path WHERE t.address=?1 ORDER BY t.path").map_err(err)?;
         s.query_map([address],|r|{
             let p:String=r.get(0)?;
@@ -423,8 +448,7 @@ impl LinkEngine {
                 .map_err(err)?;
                 alias
             };
-            let readonly = item["annotations"]["readOnlyHint"] == true
-                && item["annotations"]["destructiveHint"] != true;
+            let readonly = provider_kind(item) == "query";
             let input = item
                 .get("inputSchema")
                 .cloned()

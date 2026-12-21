@@ -45,7 +45,9 @@ struct Cluster<Content: View>: View {
       if !title.isEmpty { Text(title).font(.headline).padding(.leading, 2) }
       VStack(spacing: 0) { content() }.frame(maxWidth: .infinity, alignment: .leading)
         .background(panelFill, in: RoundedRectangle(cornerRadius: 15))
-        .overlay(RoundedRectangle(cornerRadius: 15).stroke(.primary.opacity(0.075), lineWidth: 1))
+        .overlay(
+          RoundedRectangle(cornerRadius: 15).strokeBorder(.primary.opacity(0.075), lineWidth: 1)
+        )
         .clipShape(RoundedRectangle(cornerRadius: 15))
     }
   }
@@ -111,7 +113,7 @@ struct JSONEditor: View {
       Text(title).font(.headline)
       TextEditor(text: $text).font(.system(.body, design: .monospaced)).disableAutocorrection(true)
         .padding(8).frame(minHeight: 100, maxHeight: 210)
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.quaternary))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.quaternary))
         .accessibilityLabel(title)
     }
   }
@@ -141,4 +143,23 @@ func shortTime(_ raw: String) -> String {
   let format = Date.ISO8601FormatStyle(includingFractionalSeconds: raw.contains("."))
   guard let date = try? format.parse(raw) else { return raw }
   return date.formatted(date: .abbreviated, time: .standard)
+}
+
+/// A one-point inside stroke keeps both edges on the pixel grid at 1x and 2x.
+struct QuietAction: ButtonStyle {
+  @Environment(\.isEnabled) private var enabled
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.colorSchemeContrast) private var contrast
+  func makeBody(configuration: Configuration) -> some View {
+    let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+    let stroke: Double = contrast == .increased ? 0.68 : (scheme == .dark ? 0.22 : 0.16)
+    return configuration.label
+      .font(.custom("Geist", size: 13).weight(.medium)).foregroundStyle(.primary)
+      .padding(.horizontal, 10).frame(minHeight: 31)
+      .background(
+        shape.fill(.primary.opacity(configuration.isPressed ? 0.12 : scheme == .dark ? 0.045 : 0))
+      )
+      .overlay(shape.strokeBorder(.primary.opacity(stroke), lineWidth: 1)).contentShape(shape)
+      .opacity(enabled ? 1 : 0.5)
+  }
 }

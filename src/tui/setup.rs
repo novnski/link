@@ -25,7 +25,7 @@ impl Service {
             Self::Http { slug, .. } | Self::Stdio { slug, .. } => slug,
         }
     }
-    fn name<'a>(&'a self, s: &'a TuiState) -> &'a str {
+    pub(super) fn name<'a>(&'a self, s: &'a TuiState) -> &'a str {
         match self {
             Self::Existing(id) => s.service(id).map_or(self.slug(), |v| val(v, "label")),
             Self::Http { name, .. } => name,
@@ -173,35 +173,33 @@ impl TuiState {
         }
         match &self.view.page {
             Page::Setup => {
-                d.parts.push(Part::Progress(0));
                 d.title(
-                    if self.services.is_empty() {
-                        "Connect your first service"
-                    } else {
-                        "Connect a service"
-                    },
-                    "Choose what you want your agent to work with.",
+                    "Choose a service",
+                    "Save a service first. You can set up a client at any time.",
                 );
-                d.group("Step 1 of 3");
+                if !self.services.is_empty() {
+                    d.group("Client setup for an existing connection");
+                }
                 for s in &self.services {
                     d.row(
                         "",
                         val(s, "label"),
-                        format!("Use this {} connection.", val(s, "transport")),
+                        "",
                         connections::status(s),
                         Tone::Normal,
                         Action::Setup(Service::Existing(val(s, "address").into())),
                     );
                 }
                 if !self.paired() {
-                    for (name, desc, url) in PROVIDERS {
+                    d.group("Add a connection");
+                    for (name, _, url) in PROVIDERS {
                         let slug = name.to_lowercase();
                         if !self.services.iter().any(|s| s["integration"] == slug) {
                             d.row(
                                 "",
                                 name,
-                                desc,
                                 "",
+                                url,
                                 Tone::Normal,
                                 Action::Setup(Service::Http {
                                     slug,
@@ -225,7 +223,7 @@ impl TuiState {
                 }
             }
             Page::Custom => {
-                d.crumb("Connections", "Step 1 of 3");
+                d.crumb("Connections", "Add");
                 d.title(
                     "Custom server",
                     "Use an HTTPS MCP address or a trusted local program.",
@@ -243,8 +241,8 @@ impl TuiState {
             Page::Pick => {
                 d.parts.push(Part::Progress(1));
                 d.title(
-                    format!("Which agent should use {name}?"),
-                    "You can change access later in Agents.",
+                    format!("Which client should use {name}?"),
+                    "Optional setup · review the local file before connecting.",
                 );
                 d.group("Step 2 of 3");
                 for c in &self.clients {
@@ -326,7 +324,7 @@ impl TuiState {
                             {
                                 "Existing service policies apply"
                             } else {
-                                "Read only. Enable changes separately in Agents."
+                                "Read only. Enable changes separately in Clients."
                             },
                         );
                     }
@@ -366,14 +364,33 @@ impl TuiState {
     }
 
     pub(super) fn agents_doc(&self, d: &mut Document) {
-        d.title("Agents", "Choose an agent to manage its access.");
+        d.title(
+            "Clients",
+            "Use Link from any compatible MCP client. Setup is optional.",
+        );
+        d.row(
+            "",
+            "Any MCP client",
+            "Launch over stdio or use Streamable HTTP.",
+            "Manual setup",
+            Tone::Normal,
+            Action::Library("manual", Value::Null),
+        );
+        d.row(
+            "",
+            "Setup guides",
+            "Known clients and protected installers.",
+            views::count(self.clients.len(), "guide"),
+            Tone::Normal,
+            Action::Library("guides", Value::Null),
+        );
         if let Some(msg) = &self.client_error {
             d.warn(msg);
         }
         let mut added = false;
         for a in self.connected() {
             if !added {
-                d.group("Paired agents");
+                d.group("Configured on this computer");
                 added = true;
             }
             let list = self
@@ -392,11 +409,15 @@ impl TuiState {
                 } else {
                     &list
                 },
-                "Manage →",
+                "Configured",
                 Tone::Normal,
                 Action::Open(Page::Agent(id.into())),
             );
         }
+        if !added {
+            d.note("No configuration entries. Your services still work in Link.");
+        }
+        self.observed_doc(d);
         let untouched = self
             .clients
             .iter()
@@ -411,11 +432,7 @@ impl TuiState {
             d.group("Setup");
             d.row(
                 "+",
-                if added {
-                    "Connect another agent"
-                } else {
-                    "Connect your first service"
-                },
+                "Guided client setup",
                 "Preview and test the configuration before saving.",
                 "Start →",
                 Tone::Normal,
@@ -429,7 +446,7 @@ impl TuiState {
             return;
         };
         let p = self.owned_profile(id);
-        d.crumb("Agents", "");
+        d.crumb("Clients", "");
         d.title(
             label(id),
             if p.is_some() {
@@ -541,8 +558,6 @@ impl TuiState {
             }
             let tag = if self.enabled(skill) {
                 "Enabled"
-            } else if self.eligible(skill).next().is_some() {
-                "Preview"
             } else {
                 "Available"
             };
@@ -567,6 +582,16 @@ impl TuiState {
                 Action::Open(Page::Skill(key.into())),
             );
             n += 1;
+        }
+        if self.library["publish"] == true {
+            d.row(
+                "+",
+                "New skill",
+                "Write instructions without assigning a client.",
+                "+",
+                Tone::Normal,
+                Action::Library("new-skill", Value::Null),
+            );
         }
         if n == 0 {
             d.note(if self.skills.is_empty() {
@@ -612,7 +637,15 @@ impl TuiState {
         } else if self.paired() {
             d.note("Skill access is managed by your team.");
         } else {
-            d.note("Connect an agent to the source service to manage its skill access.");
+            d.note("Available on demand. Configuring a client is optional.");
+        }
+        if !self.paired()
+            && !self.detached
+            && !self.workspaces.is_empty()
+            && self.library["shared"] == false
+            && key.starts_with("standalone/")
+        {
+            buttons.push(("Share a copy",Action::Library("share",json!({"key":key,"revision":skill["revision"],"content":self.view.info["content"]})),false));
         }
         buttons.push(("Back", Action::Back, false));
         d.buttons(buttons);
@@ -714,12 +747,71 @@ impl TuiState {
             Service::Stdio { .. } if !self.paired() => {}
             _ => return Err("Only the gateway operator can add providers.".into()),
         }
+        let existing = matches!(service, Service::Existing(_));
         self.setup.service = Some(service);
         self.setup.preview = preview;
-        self.open(Page::Pick);
+        self.open(if existing {
+            Page::Pick
+        } else {
+            Page::Panel("save")
+        });
         Ok(())
     }
 
+    /// Save just the selected provider. No agent profile, installer or tool
+    /// call participates in this path. A later test never rolls back a save.
+    pub(super) async fn save_service(
+        &self,
+        engine: &Backend,
+        service: &Service,
+        preview: &Value,
+    ) -> Result<Value> {
+        if self.paired() || self.detached {
+            return Err("Select a local operator to save a service.".into());
+        }
+        let (body, stdio) = match service {
+            Service::Existing(_) => return Err("Connection already saved.".into()),
+            Service::Http { slug, url, name } => {
+                if !preview["reviewDigest"].is_string()
+                    || preview["endpoint"] != *url
+                    || preview["slug"] != *slug
+                {
+                    return Err("Review the current endpoint before saving.".into());
+                }
+                if preview["registration"] == "manual" {
+                    return Err(
+                        "Configure the provider’s private client registration first.".into(),
+                    );
+                }
+                (
+                    json!({"action":"add","slug":slug,"url":url,"label":name,"reviewed":preview["reviewDigest"],"register":preview["registration"]=="dynamic"}),
+                    false,
+                )
+            }
+            Service::Stdio {
+                slug,
+                command,
+                args,
+            } => (
+                json!({"action":"add","slug":slug,"config":{"label":slug,"transport":"stdio","command":command,"args":args}}),
+                true,
+            ),
+        };
+        let mut saved = engine.manage("manage", body).await?;
+        let address = saved["address"]
+            .as_str()
+            .ok_or("Service not saved. Check provider registration.")?
+            .to_owned();
+        if stdio
+            && engine
+                .manage("refresh", json!({"address":address}))
+                .await
+                .is_err()
+        {
+            saved["discoveryFailed"] = Value::Bool(true);
+        }
+        Ok(saved)
+    }
     pub(super) async fn prepare(&mut self, config: &Config, id: String) -> Result<()> {
         let Some(item) = self.clients.iter().find(|c| c["client"] == id) else {
             return Err("Agent unavailable".into());

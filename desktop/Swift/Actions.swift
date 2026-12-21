@@ -1,11 +1,14 @@
 import AppKit
 import SwiftUI
 
+private let toolBoundary = try? NSRegularExpression(pattern: "([a-z0-9])([A-Z])")
 func titleForTool(_ value: String) -> String {
-  let spaced = value.replacingOccurrences(
-    of: "([a-z0-9])([A-Z])", with: "$1 $2", options: .regularExpression
-  )
-  .replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+  let words =
+    toolBoundary?.stringByReplacingMatches(
+      in: value, range: NSRange(value.startIndex..., in: value), withTemplate: "$1 $2") ?? value
+  let spaced =
+    words
+    .replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
   return spaced.prefix(1).uppercased() + spaced.dropFirst().lowercased()
 }
 
@@ -24,16 +27,19 @@ extension Workspace {
     }
     for s in services {
       let transport = s.text("transport")
+      let serviceID = s.id
+      let serviceName = s.title
       append(
         SearchHit(
           id: s.id, title: s.title, note: brief(s), kind: "Connection", icon: "link", tint: .blue,
           route: .service(s.id)), s.id + " " + transport)
       for t in s["tools"].rows {
-        let name = t.text("name", t.id)
+        let path = t.id
+        let name = t.text("name", path)
         append(
           SearchHit(
-            id: t.id, title: titleForTool(name) + " · " + s.title, note: t.id, kind: "Tool",
-            icon: "wrench.and.screwdriver", tint: .blue, route: .service(s.id), tool: t.id),
+            id: path, title: titleForTool(name) + " · " + serviceName, note: path, kind: "Tool",
+            icon: "wrench.and.screwdriver", tint: .blue, route: .service(serviceID), tool: path),
           transport)
       }
     }
@@ -215,8 +221,10 @@ extension Workspace {
       setup.service = name
       setup.target = data
       setup.preview = preview
-      open(.setup(2))
-      if !setup.agent.isEmpty, let chosen = agents.first(where: { $0.id == self.setup.agent }) {
+      open(.setup(data["address"] == nil ? 4 : 2))
+      if data["address"] != nil, !setup.agent.isEmpty,
+        let chosen = agents.first(where: { $0.id == self.setup.agent })
+      {
         pick(chosen)
       }
     }
@@ -254,7 +262,7 @@ extension Workspace {
       }
       setup.resumeAddress = ""
       record(
-        "Connected " + setup.service,
+        "Configured " + setup.service,
         setup.agentName + " inspected " + reply.text("path") + " through Link.")
       go(.home)
     }

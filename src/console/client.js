@@ -1,86 +1,77 @@
-// Static artwork. Never place gateway or provider data in SVG markup.
-const icons = {
-  Home: "M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-8H9v8H4a1 1 0 0 1-1-1z",
-  Connections:
-    "M9 14l6-6m-6 2-2 0a5 5 0 0 0-3 1l-1 1a5 5 0 0 0 7 7l3-3m2-2h2a5 5 0 0 0 3-1l1-1a5 5 0 0 0-7-7l-3 3",
-  Skills: "M12 3 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5",
-  Agents: "M12 3v4M4 8h16v12H4zM1 12v4m22-4v4M9 12v2m6-2v2m-5 3h4",
-  Approvals:
-    "M12 2 3.5 5.5v6.1c0 5 5.3 8.8 8.5 10.2 3.2-1.4 8.5-5.2 8.5-10.2V5.5zM8 12l3 3 5-6",
-  Activity: "M2 12h5l3-8 4 16 3-8h5",
-  Settings: "M5 5h16M3 12h16M5 19h16M8 2v6m8 1v6m-8 1v6",
-  search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6",
-  right: "m9 6 6 6-6 6",
-  back: "m15 6-6 6 6 6",
-  updown: "m7 9 5-5 5 5M7 15l5 5 5-5",
-  help: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2m0 3v.05",
-  tool: "m8 6-6 6 6 6m8-12 6 6-6 6",
-  menu: "M3 4h18v16H3zM9 4v16",
-  warning: "M12 3 1.5 21h21zM12 10v4m0 3v.2",
-  check: "m4 12 5 5L20 6",
-  plus: "M12 4v16M4 12h16",
-  terminal: "m4 6 6 6-6 6m9-1h7",
-  refresh: "M20 10a8 8 0 1 0-1 7m1-13v6h-6",
-  arrow: "M4 12h16m-6-6 6 6-6 6",
-  filter: "M3 6h18M6 12h12m-9 6h6",
-  person: "M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 1 1 16 0",
-};
-function icon(n, size = 18) {
-  return (
-    '<svg width="' +
-    size +
-    '" height="' +
-    size +
-    '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true"><path d="' +
-    (icons[n] || icons.right) +
-    '"/></svg>'
-  );
-}
-const gh =
-  '<svg viewBox="0 0 24 24" width="23" height="23" fill="currentColor"><path d="M12 .8a11.4 11.4 0 0 0-3.6 22.2c.6.1.8-.25.8-.55v-2.1c-3.2.7-3.87-1.33-3.87-1.33-.52-1.33-1.27-1.69-1.27-1.69-1.04-.7.08-.7.08-.7 1.15.08 1.76 1.2 1.76 1.2 1.02 1.75 2.68 1.25 3.33.96.1-.74.4-1.25.73-1.53-2.55-.3-5.22-1.27-5.22-5.66 0-1.25.44-2.27 1.18-3.07-.12-.29-.51-1.45.11-3.03 0 0 .96-.3 3.14 1.17a10.9 10.9 0 0 1 5.72 0c2.18-1.47 3.14-1.17 3.14-1.17.62 1.58.23 2.74.11 3.03.74.8 1.18 1.82 1.18 3.07 0 4.4-2.69 5.35-5.24 5.63.42.36.78 1.06.78 2.13v3.09c0 .3.22.66.81.55A11.4 11.4 0 0 0 12 .8Z"/></svg>';
-const slack =
-  '<svg width="23" height="23" viewBox="0 0 24 24">' +
-  ["#36C5F0", "#2EB67D", "#ECB22E", "#E01E5A"]
-    .map(
-      (c, i) =>
-        '<g transform="rotate(' +
-        i * 90 +
-        ' 12 12)" fill="' +
-        c +
-        '"><rect x="1" y="6.7" width="10.4" height="4.7" rx="2.35"/><path d="M11.4 5.7H9a2.35 2.35 0 1 1 2.4-2.35z"/></g>',
-    )
-    .join("") +
-  "</svg>";
-const linear =
-  '<svg width="22" height="22" viewBox="0 0 24 24" fill="#8593ff"><path d="M2 6a12 12 0 0 1 16 16zM1 8l15 15-3 .6L.4 11zm-.6 6 9.6 9.6a12 12 0 0 1-9.6-9.6"/></svg>';
-icons.sun =
-  "M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1";
-icons.moon = "M21 14A9 9 0 0 1 10 3a9.4 9.4 0 1 0 11 11Z";
-icons.out = "M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5";
-icons.more = "M4 5h16M4 12h16M4 19h16";
-icons.close = "m6 6 12 12M18 6 6 18";
-const mark =
-  '<svg width="30" height="30" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="10" fill="currentColor"/><path d="M6 10h9l10 10M6 20h28M6 30h9l10-10" stroke="var(--bg)" stroke-width="4" fill="none" stroke-linejoin="round"/></svg>';
-
+// The only image sources are bundled marks. Responses, user-entered URLs
+// and reported client names enter the document through text nodes.
 const $ = (selector) => document.querySelector(selector);
 const work = $("#work"),
-  view = $("#view"),
-  notice = $("#status"),
+  main = $("#view"),
+  statusBar = $("#status"),
+  sheet = $("#sheet"),
   palette = $(".palette");
-const sidebar = $(".side"),
-  bottom = $(".webnav"),
-  toolbar = $(".top");
+const bottom = $(".bottomnav"),
+  toolbar = $(".webhead");
+let view = main,
+  notice = statusBar,
+  adminMode = false,
+  adminData = null;
 const csrf = $('meta[name="link-csrf"]').content;
 const tabs = [
   "Home",
   "Connections",
   "Skills",
-  "Agents",
+  "Clients",
   "Approvals",
   "Activity",
   "Settings",
 ];
-const mainTabs = ["Home", "Connections", "Skills", "Approvals"];
+const mainTabs = tabs.slice(1, 6),
+  teamTabs = [
+    "Teams",
+    "People",
+    "Services",
+    "Shared skills",
+    "Review queue",
+    "Team activity",
+  ];
+const clientList = [
+  ["codex", "Codex"],
+  ["claudecode", "Claude Code"],
+  ["cursor", "Cursor"],
+  ["vscode", "VS Code"],
+  ["claude", "Claude Desktop"],
+  ["geminicli", "Gemini CLI"],
+  ["antigravity", "Antigravity"],
+  ["zed", "Zed"],
+  ["windsurf", "Windsurf"],
+  ["opencode", "OpenCode"],
+];
+const symbol = {
+  Home: "house",
+  Connections: "plug",
+  Skills: "layers",
+  Clients: "monitor",
+  Approvals: "shield-check",
+  Activity: "activity",
+  Settings: "settings-2",
+  Teams: "users-round",
+  People: "user-round",
+  Services: "plug",
+  "Shared skills": "book-open",
+  "Review queue": "shield-user",
+  "Team activity": "activity",
+  help: "circle-question-mark",
+  back: "chevron-left",
+  right: "chevron-right",
+  arrow: "arrow-right",
+  out: "log-out",
+  person: "user-round",
+  terminal: "square-terminal",
+  refresh: "refresh-cw",
+  tool: "code-xml",
+  warning: "triangle-alert",
+  filter: "list-filter",
+  close: "x",
+  updown: "chevrons-up-down",
+  more: "ellipsis",
+};
 const drafts = new Map(),
   recent = [];
 const mobile = matchMedia("(max-width:700px)");
@@ -104,10 +95,8 @@ function preference(key, value) {
 }
 function appearance() {
   const theme = preference("theme");
-  document.body.classList.toggle(
-    "light",
-    theme ? theme === "light" : systemLight.matches,
-  );
+  document.documentElement.dataset.theme =
+    theme || (systemLight.matches ? "light" : "dark");
 }
 appearance();
 systemLight.addEventListener("change", appearance);
@@ -128,7 +117,7 @@ const span = (text, cls = "") => tag("span", text, cls);
 const p = (text, cls = "context") => tag("p", text, cls);
 const note = (text) => p(text, "note");
 const h1 = (text) => tag("h1", text);
-const section = (text) => tag("h2", text, "group");
+const section = (text) => tag("h2", text, "grouptitle");
 const actions = (...nodes) => box("actions", ...nodes);
 const word = (s = "") => s.charAt(0).toUpperCase() + s.slice(1);
 const count = (n, unit) => `${n} ${unit}${n === 1 ? "" : "s"}`;
@@ -156,30 +145,72 @@ const matches = (query, ...terms) => {
     .split(/\s+/)
     .every((w) => text.includes(w));
 };
-function image(key, size = 18) {
-  const template = tag("template");
-  template.innerHTML =
-    key === "GitHub"
-      ? gh
-      : key === "Slack"
-        ? slack
-        : key === "Linear"
-          ? linear
-          : key === "Link"
-            ? mark
-            : icon(Object.hasOwn(icons, key) ? key : "Connections", size);
-  const svg = template.content.firstElementChild;
+function image(key, size = 16) {
+  const shape = Object.hasOwn(symbol, key) ? symbol[key] : key;
+  const el = tag("template");
+  // Static, reviewed Lucide paths and Link wordmark. No server-supplied SVG.
+  el.innerHTML =
+    key === "Link"
+      ? '<svg width="26" height="26" viewBox="0 0 32 32" fill="none"><rect width="32" height="32" rx="8" fill="var(--ink)"/><path d="M4 8h7l8 8m-15 0h24M4 24h7l8-8" stroke="var(--canvas)" stroke-width="3.3" stroke-linejoin="round"/></svg>'
+      : '<svg class="ui" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75">' +
+        (Object.hasOwn(icons, shape) ? icons[shape] : icons.server) +
+        "</svg>";
+  const svg = el.content.firstElementChild;
   svg.setAttribute("aria-hidden", "true");
+  if (key !== "Link") {
+    svg.setAttribute("width", size);
+    svg.setAttribute("height", size);
+  }
   return svg;
 }
-function glyph(key, cls = "ico") {
-  const app = ["GitHub", "Slack", "Linear"].includes(key);
-  return group(
-    "span",
-    cls + (app ? " app" : "") + (key === "Slack" ? " white" : ""),
-    image(key, 20),
+function glyph(key, cls = "") {
+  if (Object.hasOwn(art, key)) {
+    const img = tag("img", "", "logo");
+    img.alt = "";
+    img.draggable = false;
+    img.width = img.height = cls === "big" ? 28 : 23;
+    img.src = "data:image/png;base64," + art[key];
+    return group("span", "badge " + cls, img);
+  }
+  return group("span", "tile " + cls, image(key, 18));
+}
+function title(text, subtitle, action) {
+  return box(
+    "titlearea" + (action ? " ctitle" : ""),
+    box("grow", h1(text), subtitle ? p(subtitle) : null),
+    action,
   );
 }
+function badge(text, tone = "") {
+  return span(text, "pip " + tone);
+}
+function hero(key, title, subtitle) {
+  return box(
+    "detailhero",
+    glyph(key, "big"),
+    box("grow", tag("h2", title), tag("small", subtitle)),
+  );
+}
+function inputField(label, placeholder = "", type = "text", value = "") {
+  const input = named(tag(type === "textarea" ? "textarea" : "input"), label);
+  if (type !== "textarea") input.type = type;
+  input.placeholder = placeholder;
+  input.value = value;
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  return [group("label", "field", span(label, "fieldname"), input), input];
+}
+function chooseField(label, choices, value) {
+  const el = named(tag("select"), label);
+  for (const [id, name] of choices) el.append(new Option(name, id));
+  if (value != null) el.value = value;
+  return el;
+}
+function frame(...items) {
+  return box("frame", ...items);
+}
+const library = (action, payload = {}) =>
+  api("library", { input: { ...payload, action } });
 function named(el, label) {
   el.setAttribute("aria-label", label);
   return el;
@@ -191,9 +222,17 @@ function link(label, href, cls = "") {
   return el;
 }
 function button(label, fn, cls = "action", symbol) {
-  const b = tag("button", label, cls);
+  const b = tag(
+    "button",
+    label,
+    cls
+      .replace("action primary", "solid")
+      .replace("action danger", "danger")
+      .replace(/\baction\b/, "btn")
+      .replace(/\bround\b/, "quiet sq"),
+  );
   b.type = "button";
-  if (symbol) b.prepend(image(symbol, 16));
+  if (symbol) b.prepend(image(symbol, 15));
   b.onclick = () => run(fn, b);
   return b;
 }
@@ -206,7 +245,7 @@ function iconButton(label, symbol, fn, cls = "round") {
   return b;
 }
 function row(key, title, subtitle, fn, opts = {}) {
-  const r = fn ? button("", fn, "row") : box("row");
+  const r = fn ? button("", fn, "card row") : box("card row");
   if (opts.active) r.classList.add("active");
   if (opts.label) named(r, opts.label);
   if (key) r.append(glyph(key));
@@ -215,31 +254,37 @@ function row(key, title, subtitle, fn, opts = {}) {
     group(
       "span",
       "grow",
-      tag("strong", title),
+      tag("strong", title, "ell"),
       subtitle ? tag("small", subtitle, opts.dim || "") : null,
     ),
   );
   if (opts.tag)
     r.append(
-      span(opts.tag, "tag " + (opts.tone || "") + (opts.cta ? " cta" : "")),
+      badge(
+        opts.tag,
+        opts.tone === "ok"
+          ? "green"
+          : opts.tone === "warn"
+            ? "amber"
+            : opts.tone || "",
+      ),
     );
-  if (fn)
-    r.append(group("span", "arrow", image(opts.kind ? "arrow" : "right", 15)));
+  if (fn) r.append(image("right", 15));
   return r;
 }
 function facts(...items) {
-  const list = box("facts");
-  for (const [key, value] of items) {
-    if (value == null || value === "") continue;
-    list.append(
+  const dl = tag("dl", "", "facts");
+  for (const [k, v] of items) {
+    if (v === null || v === undefined || v === "") continue;
+    dl.append(
       box(
-        "",
-        span(key, "label"),
-        value instanceof Node ? value : span(asText(value), "value"),
+        "pair",
+        tag("dt", k),
+        group("dd", "", v instanceof Node ? v : asText(v)),
       ),
     );
   }
-  return list;
+  return dl;
 }
 function technical(title, value, open = detailsOn) {
   const d = group(
@@ -255,7 +300,7 @@ function banner(message, error = false) {
   notice.hidden = !message;
   notice.className = error ? "error" : "";
   notice.textContent = message || "";
-  if (message) work.scrollTop = 0;
+  if (message) (sheet.open ? view : work).scrollTop = 0;
 }
 function feedback(message) {
   recent.unshift({ operation: message, timeMs: Date.now() });
@@ -270,7 +315,10 @@ function out(message) {
   recent.length = 0;
   palette.close();
   palette.replaceChildren();
-  for (const el of [toolbar, sidebar, bottom]) {
+  closeSheet();
+  adminData = null;
+  adminMode = false;
+  for (const el of [toolbar, bottom]) {
     el.hidden = true;
     el.replaceChildren();
   }
@@ -362,10 +410,15 @@ function snapshot() {
       if (!s.publish || !s.skills.some((k) => k.name === name))
         drafts.delete(name);
     data = s;
+    if (!s.library.admin) {
+      adminMode = false;
+      adminData = null;
+    }
     expiry();
   });
 }
 function workspace() {
+  if (!data.library.shared) return "Personal";
   const host = new URL(data.server).hostname;
   return /^[a-z]/i.test(host) && host !== "localhost"
     ? word(host.split(".")[0])
@@ -378,116 +431,218 @@ function providerStart(url) {
   location.assign(u.href);
 }
 function allowed(tab) {
+  if (teamTabs.includes(tab))
+    return (
+      data.library.admin &&
+      adminMode &&
+      (data.library.owner || ["People", "Teams"].includes(tab))
+    );
   return tab !== "Approvals" || data.review;
 }
 function navLink(tab, small = false) {
   const active = tab === page.tab;
   const a = named(
-    link("", "#" + tab.toLowerCase(), active ? "current" : ""),
+    link(
+      "",
+      "#" + tab.toLowerCase().replaceAll(" ", "-"),
+      (small ? "mnav" : "tab") + (active ? " on" : ""),
+    ),
     tab,
   );
-  a.append(image(tab, small ? 20 : 18), tab);
+  const name = group("span", "nav-label", span(tab));
+  name.dataset.measure = tab;
+  a.append(image(tab), name);
   if (active) a.setAttribute("aria-current", "page");
-  if (tab === "Approvals" && data.requests.length)
-    a.append(span(data.requests.length, "badge"));
-  else if (!small) a.append(span(tabs.indexOf(tab) + 1, "keyhint"));
+  if (["Approvals", "Review queue"].includes(tab) && data.requests.length)
+    a.append(span(data.requests.length, "count"));
   a.onclick = (e) => {
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     e.preventDefault();
     run(() => root(tab));
   };
   return a;
 }
 function chrome() {
-  const ws = workspace(),
-    host = new URL(data.server).host;
-  const selector = named(
-    button("", () => go("Switch workspace"), "workspace"),
-    "Workspace · " + ws,
+  const links = (adminMode ? teamTabs : mainTabs).filter(allowed);
+  const logo = button(
+    "Link",
+    () => root(adminMode ? "Teams" : "Connections"),
+    "brand",
   );
-  selector.append(
-    span(ws[0], "teamicon"),
-    group("span", "grow", tag("b", ws), tag("small", "Team workspace")),
-    image("updown", 15),
-  );
-  const gateway = named(
-    button("", () => go("Gateway & session"), "statusline"),
-    "Gateway & session",
-  );
-  gateway.append(tag("i", "", "dot"), span(host, "ellipsis"));
-  const signOut = () => go("Sign out");
-  const account = box(
-    "account",
-    span(data.subject.slice(0, 1).toUpperCase(), "avatar"),
-    group(
-      "span",
-      "grow",
-      tag("b", data.subject),
-      tag("small", word(data.role) + " · " + data.profile),
-    ),
-    iconButton("Sign out", "out", signOut),
-  );
-  sidebar.replaceChildren(
-    box("wordmark", image("Link"), "Link"),
-    selector,
-    box("cap", "Workspace"),
-    ...tabs.slice(0, 4).map((t) => navLink(t)),
-    box("cap", "Manage"),
-    ...tabs
-      .slice(4)
-      .filter(allowed)
-      .map((t) => navLink(t)),
-    box("grow"),
-    button("Help & shortcuts", () => go("Help & shortcuts"), "plain", "help"),
-    gateway,
-    account,
-  );
-  const more = button(
-    "More",
-    () => root("More"),
-    mainTabs.includes(page.tab) ? "plain" : "current",
-  );
-  more.prepend(image("more", 20));
-  bottom.replaceChildren(
-    ...mainTabs.filter(allowed).map((t) => navLink(t, true)),
-    more,
-  );
-  const brand = named(
-    button("", () => go("Switch workspace"), "webbrand"),
-    "Workspace · " + ws,
-  );
-  brand.append(image("Link"), span(ws + " ⌄"));
-  const find = named(button("", search, "global"), "Find anything");
+  logo.prepend(image("Link"));
+  const brand = box("cluster", logo);
+  if (data.library.shared) {
+    const identity = button(
+      workspace() + (adminMode ? " Admin" : ""),
+      () => go("Gateway & session"),
+      "identityaction",
+    );
+    const label = identity.textContent;
+    identity.title = label;
+    const display = span(label, "ell");
+    if (/^Team [0-9a-f]{6}$/.test(label)) {
+      display.replaceChildren(
+        span("Team ", "workspace-prefix"),
+        label.slice(5),
+      );
+      named(identity, label);
+    }
+    identity.replaceChildren(display, image("updown", 13));
+    brand.append(span("", "slash"), identity);
+  }
+  const find = named(button("", search, "btn jump"), "Find anything");
   find.append(
-    image("search", 16),
+    image("search"),
     span("Find anything", "grow"),
     tag("kbd", /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K"),
   );
-  const theme = iconButton(
-    "Switch appearance",
-    document.body.classList.contains("light") ? "moon" : "sun",
-    toggleTheme,
+  const profile = named(
+    button(
+      Array.from(data.subject).slice(0, 2).join("").toUpperCase(),
+      () => go("My profile"),
+      "face" + (adminMode ? " owner" : ""),
+    ),
+    "Your profile",
   );
-  toolbar.replaceChildren(brand);
-  if (page.parent)
-    toolbar.append(iconButton("Back", "back", back, "round back"));
-  toolbar.append(tag("b", page.tab, "titletext"), box("grow"), find, theme);
-  if (data.review)
-    toolbar.append(
-      iconButton(
-        "Open approvals",
-        "Approvals",
-        () => root("Approvals"),
-        "round help",
-      ),
+  const nav = group("nav", "nav", ...links.map((t) => navLink(t)));
+  named(nav, "Main");
+  if (adminMode)
+    nav.append(
+      button("Exit admin", exitAdmin, "linkbtn exitadmin", "arrow-left"),
     );
-  for (const el of [toolbar, sidebar, bottom]) el.hidden = false;
+  toolbar.replaceChildren(
+    box(
+      "tophead",
+      brand,
+      box(
+        "cluster",
+        find,
+        iconButton(
+          "Help and shortcuts",
+          "help",
+          () => go("Help & shortcuts"),
+          "quiet sq helpicon",
+        ),
+        iconButton(
+          "Switch appearance",
+          document.documentElement.dataset.theme === "light" ? "moon" : "sun",
+          toggleTheme,
+          "quiet sq appearance",
+        ),
+        iconButton(
+          "Settings",
+          "Settings",
+          () => root("Settings"),
+          "quiet sq gear",
+        ),
+        profile,
+      ),
+    ),
+    nav,
+  );
+  const more = button(
+    "More",
+    () => go("More"),
+    "mnav" + (links.slice(0, 4).includes(page.tab) ? "" : " on"),
+  );
+  more.prepend(image("more", 20));
+  bottom.replaceChildren(
+    ...links.slice(0, 4).map((t) => navLink(t, true)),
+    more,
+  );
+  toolbar.hidden = bottom.hidden = false;
 }
 function toggleTheme() {
-  const light = document.body.classList.toggle("light");
-  preference("theme", light ? "light" : "dark");
+  const next =
+    document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  preference("theme", next);
+  document.documentElement.dataset.theme = next;
   chrome();
   if (page.name === "Settings") return show(page);
+}
+function closeSheet() {
+  if (sheet.open) sheet.close();
+  sheet.replaceChildren();
+  view = main;
+  notice = statusBar;
+}
+function layer(page) {
+  const isRoot =
+    !page.parent ||
+    (page.name === page.tab && page.parent.name === "Home") ||
+    page.name === "Done";
+  if (isRoot) {
+    closeSheet();
+    return;
+  }
+  const drawer = [
+    "Service",
+    "Skill",
+    "Account",
+    "Tool",
+    "Edit",
+    "Compare",
+    "Review",
+    "Team",
+    "Person",
+    "Team access",
+    "Permissions",
+    "Effective access",
+  ].includes(page.name);
+  sheet.className = drawer
+    ? "drawer" +
+      (["Compare", "Edit", "Skill"].includes(page.name) ? " compare-sheet" : "")
+    : ["Setup", "Icons"].includes(page.name)
+      ? "widebox"
+      : "";
+  sheet.setAttribute("aria-label", page.name);
+  const head = box(
+    "modalhead",
+    iconButton("Back", "back", back, "quiet sq"),
+    tag("h2", page.name),
+    iconButton("Close", "close", dismiss, "quiet sq"),
+  );
+  notice = box("flash");
+  notice.setAttribute("role", "status");
+  notice.hidden = true;
+  view = box("modalbody");
+  sheet.replaceChildren(head, notice, view);
+  if (!sheet.open) sheet.showModal();
+  head.querySelector("button:last-child").focus({ preventScroll: true });
+}
+async function dismiss() {
+  let target = page;
+  while (
+    target.parent &&
+    !(target.name === target.tab && target.parent.name === "Home")
+  )
+    target = target.parent;
+  if (target.name === "Home" && page.tab !== "Home") target = topPage(page.tab);
+  history.replaceState(
+    null,
+    "",
+    "#" + target.tab.toLowerCase().replaceAll(" ", "-"),
+  );
+  await show(target);
+}
+sheet.addEventListener("cancel", (e) => {
+  e.preventDefault();
+  run(back);
+});
+function finishSheet() {
+  if (!sheet.open) return;
+  const heading = view.querySelector(":scope > h1");
+  if (heading) {
+    const title = sheet.querySelector(".modalhead h2");
+    heading.className = "sheettitle";
+    title.replaceWith(heading);
+    sheet.setAttribute("aria-label", heading.textContent);
+  }
+  const buttons = view.querySelector(":scope > .actions:last-child");
+  if (buttons) {
+    buttons.className = "modalfoot";
+    sheet.append(buttons);
+  }
 }
 
 // Only top-level names go into new history entries. Never store review URLs,
@@ -504,8 +659,10 @@ function topPage(tab, options = {}) {
 async function root(tab, options = {}) {
   await snapshot();
   if (ended) return;
+  if (mainTabs.includes(tab)) adminMode = false;
+  if (adminMode && teamTabs.includes(tab)) adminData = await library("admin");
   const next = topPage(tab, options);
-  const hash = "#" + next.tab.toLowerCase();
+  const hash = "#" + next.tab.toLowerCase().replaceAll(" ", "-");
   if (location.hash !== hash) history.pushState(null, "", hash);
   await show(next);
 }
@@ -519,7 +676,7 @@ async function fromAddress() {
       ? "Approvals"
       : section === "more"
         ? "More"
-        : "Home");
+        : "Connections");
   const base = topPage(tab);
   if (id) {
     let name;
@@ -532,7 +689,7 @@ async function fromAddress() {
       if (name === "add" && data.connections)
         return show({ name: "Setup", tab, parent: base });
       if (data.servers.some((s) => s.address === name))
-        return show({ ...base, address: name, parent: base });
+        return show({ ...base, name: "Service", address: name, parent: base });
     }
     if (tab === "Skills" && data.skills.some((s) => s.name === name))
       return show({ name: "Skill", key: name, tab, parent: base });
@@ -590,28 +747,77 @@ async function show(next) {
   document.title = page.name + " · Link";
   work.dataset.page = page.name;
   banner("");
-  work.scrollTop = 0;
+  const nextLayer =
+    page.parent && !(page.name === page.tab && page.parent?.name === "Home");
+  if (nextLayer && !main.querySelector("h1")) {
+    view = main;
+    if (page.tab === "Connections") connections();
+    else main.replaceChildren(h1(page.tab));
+  }
+  layer(page);
   view.replaceChildren();
-  const sectionRoot =
-    page.name === page.tab && !page.address && page.parent?.name === "Home";
-  if (page.parent && !sectionRoot)
-    view.append(button("Back", back, "mobileback", "back"));
-  if (!first) work.focus({ preventScroll: true });
+  if (!sheet.open) {
+    work.scrollTop = 0;
+    if (!first) work.focus({ preventScroll: true });
+  }
+  try {
+    await renderPage();
+  } finally {
+    if (!ended) finishSheet();
+  }
+}
+async function renderPage() {
   switch (page.name) {
     case "Home":
       return home();
     case "Connections":
       return connections();
-    case "Account":
-    case "Tool":
-      return serviceDetails();
     case "Setup":
     case "Custom server":
-    case "Agent profile":
     case "Test":
-      return setup();
+    case "Connection saved":
+    case "Connection test":
+    case "Service":
+    case "Account":
+    case "Tool":
+    case "Icons":
+    case "Options":
+    case "Filter":
+    case "Tool permissions":
+    case "Review access":
+      return connectionPage();
+    case "Clients":
+    case "Any MCP client":
+    case "Setup guides":
+    case "Guide":
+    case "Client activity":
+      return clientsPage();
     case "Approvals":
       return approvals();
+    case "New skill":
+      return newSkill();
+    case "Share a copy":
+    case "Import a copy":
+    case "Review copy":
+      return skillCopy();
+    case "Teams":
+    case "People":
+    case "Services":
+    case "Shared skills":
+    case "Team activity":
+    case "Review queue":
+    case "Team":
+    case "Person":
+    case "Team access":
+    case "Permissions":
+    case "Effective access":
+    case "Team change":
+    case "Provision account":
+    case "Invitation":
+    case "Team skill":
+    case "New team":
+    case "Add person":
+      return teamPage();
     case "Review":
     case "Confirm":
       return review();
@@ -627,34 +833,22 @@ async function show(next) {
       return settings();
     case "Done":
       return done();
-    case "Agents":
+    case "Paired devices":
       view.append(
-        h1("Agents"),
-        p(
-          data.role === "admin" || data.role === "owner"
-            ? "Devices paired with this workspace."
-            : "Your device and its current access profile.",
-        ),
-        section("Paired devices"),
+        h1("Paired devices"),
+        p("Devices and profiles authorized on this gateway."),
       );
-      for (const device of data.agents) {
+      for (const device of data.agents)
         view.append(
           row(
-            "Agents",
+            "laptop",
             device.name,
             device.subject + " · " + device.profile,
             () => go("Device", { device }),
-            { tag: device.current ? "This device" : "Paired", tone: "ok" },
+            { tag: device.current ? "This device" : "Paired" },
           ),
         );
-      }
-      if (!data.agents.length)
-        view.append(note("No paired devices are visible."));
-      view.append(
-        note(
-          "Open Agents in the Link app or terminal on the target computer to configure an agent.",
-        ),
-      );
+      if (!data.agents.length) view.append(note("No devices visible."));
       return;
     case "Device": {
       const d = page.device;
@@ -671,18 +865,28 @@ async function show(next) {
       return;
     }
     case "More":
-      view.append(
-        h1("More"),
-        p(workspace() + " · " + data.subject),
-        section("Workspace"),
-      );
-      for (const tab of ["Agents", "Activity", "Settings"])
-        view.append(row(tab, tab, "", () => go(tab), { label: tab }));
-      view.append(
-        section("Account"),
-        row("updown", "Workspaces", workspace(), () => go("Switch workspace"), {
-          label: "Workspaces",
+    case "My profile": {
+      const links = (adminMode ? teamTabs : mainTabs).filter(allowed);
+      view.append(h1(page.name), p(data.subject + " · " + workspace()));
+      const list = frame();
+      if (page.name === "More")
+        for (const name of links.slice(4))
+          list.append(row(name, name, "", () => go(name), { label: name }));
+      if (data.library.shared)
+        list.append(
+          row(
+            "laptop",
+            "Paired devices",
+            data.profile,
+            () => go("Paired devices"),
+            { label: "Paired devices" },
+          ),
+        );
+      list.append(
+        row("Settings", "Settings", "", () => go("Settings"), {
+          label: "Settings",
         }),
+        row("updown", "Switch workspace", "", () => go("Switch workspace")),
         row(
           "person",
           "Gateway & session",
@@ -691,9 +895,17 @@ async function show(next) {
           { label: "Gateway & session" },
         ),
         row("help", "Help & shortcuts", "", () => go("Help & shortcuts")),
-        row("out", "Sign out", "", () => go("Sign out")),
       );
+      if (data.library.admin)
+        list.append(
+          adminMode
+            ? row("arrow-left", "Exit admin", "", exitAdmin)
+            : row("shield-user", "Team administration", "", enterAdmin),
+        );
+      list.append(row("out", "Sign out", "", () => go("Sign out")));
+      view.append(list);
       return;
+    }
     case "Switch workspace":
       return switchWorkspace();
     case "Gateway & session":
@@ -752,7 +964,7 @@ async function show(next) {
         p("Link · " + workspace()),
         facts(
           ["Find anything", "⌘ K, Ctrl K or /"],
-          ["Open a section", "1–7 in sidebar order"],
+          ["Open a section", "1 Overview · 2–7 Connections through Settings"],
           ["Move selection", "↑ or ↓"],
           ["Open selection", "Enter"],
           ["Go back", "Esc"],
@@ -847,7 +1059,7 @@ function switchWorkspace() {
   );
 }
 function settings() {
-  const light = document.body.classList.contains("light");
+  const light = document.documentElement.dataset.theme === "light";
   const toggle = row(
     "tool",
     "Show technical details",
@@ -881,6 +1093,7 @@ function settings() {
     ),
     row("help", "Help & shortcuts", "", () => go("Help & shortcuts")),
   );
+  view.append(technical("Artwork and font licenses", credits, false));
 }
 function done() {
   view.append(
@@ -896,7 +1109,7 @@ function done() {
       page.tab === "Approvals" ? "View approvals" : "Return to " + page.tab,
       () => root(page.tab),
     ),
-    button("Home", () => root("Home")),
+    button("Connections", () => root("Connections")),
   );
   view.append(buttons);
 }
@@ -943,8 +1156,7 @@ function home() {
         brandFor(s),
         (login ? "Reconnect " : "Check ") + s.label,
         authHint(s),
-        () =>
-          root("Connections", { address: s.address, parent: topPage("Home") }),
+        () => go("Service", { address: s.address, tab: "Connections" }),
         {
           tag: login ? "Sign in" : "Inspect",
           tone: "warn",
@@ -975,7 +1187,7 @@ function home() {
       row(
         "plus",
         "Add your first connection",
-        "Choose a service, check your agent profile and run a read-only test.",
+        "Add a service and run a read-only test. Set up a client whenever you’re ready.",
         () => go("Setup", { tab: "Connections" }),
         { active: true, cta: true, tag: "Set up" },
       ),
@@ -1101,11 +1313,7 @@ function search() {
       brandFor(s),
       s.label,
       stateName(s),
-      () =>
-        root("Connections", {
-          address: s.address,
-          parent: topPage("Connections"),
-        }),
+      () => go("Service", { address: s.address, tab: "Connections" }),
       s.account + " " + s.address,
     );
     for (const t of s.tools)
@@ -1122,6 +1330,7 @@ function search() {
             path: t.path,
             parent: {
               ...topPage("Connections"),
+              name: "Service",
               address: s.address,
               parent: topPage("Connections"),
             },
@@ -1134,13 +1343,13 @@ function search() {
       go("Skill", { key: s.name, tab: "Skills" }),
     );
   for (const d of data.agents)
-    add("Device", "Agents", d.name, d.subject + " · " + d.profile, () =>
-      go("Device", { tab: "Agents", device: d }),
+    add("Device", "Clients", d.name, d.subject + " · " + d.profile, () =>
+      go("Device", { tab: "Clients", device: d }),
     );
   for (const tab of tabs.filter(allowed))
     add("Page", tab, tab, "", () => root(tab));
   if (data.connections)
-    add("Action", "plus", "Add connection", "Service, agent and test", () =>
+    add("Action", "plus", "Add connection", "Discover and save a service", () =>
       go("Setup", { tab: "Connections" }),
     );
   add("Page", "updown", "Switch workspace", workspace(), () =>
@@ -1162,7 +1371,7 @@ function search() {
       kind === "Request" ? "Review request" : "Open " + kind.toLowerCase();
     hint.append(
       tag("b", "↵ " + action),
-      span(item.querySelector(".tag")?.textContent || ""),
+      span(item.querySelector(".pip")?.textContent || ""),
     );
   }
   function update() {
@@ -1273,8 +1482,8 @@ document.addEventListener("keydown", (e) => {
   if (modified || palette.open) return;
   if (e.key === "Escape") {
     e.preventDefault();
-    if (page.name === "Connections" && !page.address && (page.q || page.att))
-      return run(() => show({ ...page, q: "", att: false }));
+    if (page.name === "Connections" && !page.address && (page.q || page.filter))
+      return run(() => show({ ...page, q: "", filter: null }));
     return run(back);
   }
   if (editing) return;
@@ -1330,3 +1539,222 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) expiry();
 });
 run(fromAddress);
+
+function clientsPage() {
+  const events = data.library.seen;
+  switch (page.name) {
+    case "Clients": {
+      const list = frame();
+      for (const entry of events)
+        list.append(
+          row(
+            entry.brand === "generic" ? "activity" : entry.brand,
+            entry.name,
+            entry.operation +
+              " · " +
+              entry.transport +
+              (entry.reported ? " · Self-reported" : ""),
+            () => go("Client activity", { entry }),
+            { tag: time(entry.timeMs) },
+          ),
+        );
+      if (!events.length)
+        list.append(
+          row(
+            "clock-3",
+            "No requests seen",
+            "Details appear when an MCP client makes a request.",
+          ),
+        );
+      view.append(
+        title(
+          "Clients",
+          "Use Link from any compatible MCP client. Setup is optional.",
+          primary("Setup guides", () => go("Setup guides"), "book-open"),
+        ),
+        frame(
+          row(
+            "terminal",
+            "Any MCP client",
+            "Launch Link over stdio or use its HTTP address.",
+            () => go("Any MCP client"),
+            { tag: "Manual setup", label: "Any MCP client" },
+          ),
+        ),
+        section("Configured on this computer"),
+        p(
+          "The web console can’t inspect or change local client files. Open Link on the computer to review installed entries.",
+        ),
+        section("Recent client activity"),
+        list,
+        note(
+          "A saved setup is separate from use. Client names are self-reported. Access comes from the authenticated identity and profile.",
+        ),
+      );
+      if (data.library.shared) {
+        view.append(section("Paired devices"));
+        const devices = frame();
+        for (const d of data.agents)
+          devices.append(
+            row(
+              "laptop",
+              d.name,
+              d.subject + " · " + d.profile,
+              () => go("Device", { device: d }),
+              { tag: d.current ? "Current" : "Paired" },
+            ),
+          );
+        view.append(devices);
+      }
+      return;
+    }
+    case "Client activity": {
+      const e = page.entry;
+      view.append(
+        h1(e.name),
+        p(
+          e.reported
+            ? "Self-reported client information"
+            : "The client supplied no usable name.",
+        ),
+        facts(
+          ["Request", e.operation],
+          ["Version", e.version],
+          ["Transport", e.transport],
+          ["When", dateTime(e.timeMs)],
+          ["Signed in as", e.subject || "Local"],
+          ["Device", e.device],
+          ["Profile", e.profile || "Default"],
+        ),
+        note("Client names and icons never grant access."),
+      );
+      return;
+    }
+    case "Setup guides": {
+      const guides = frame();
+      for (const [key, label] of clientList) {
+        const r = row(
+          key,
+          label,
+          "View setup instructions",
+          () => go("Guide", { key, label }),
+          { label },
+        );
+        r.classList.add("guide");
+        guides.append(r);
+      }
+      view.append(
+        h1("Connect a client"),
+        p(
+          "Choose a setup shortcut, or use the standard configuration for any compatible app.",
+        ),
+        section("Manual"),
+        frame(
+          row(
+            "terminal",
+            "Any MCP client",
+            "stdio or Streamable HTTP",
+            () => go("Any MCP client"),
+            { label: "Any MCP client" },
+          ),
+        ),
+        section("Setup shortcuts"),
+        guides,
+      );
+      return;
+    }
+    case "Guide": {
+      const key =
+        page.key === "claude"
+          ? "claude-desktop"
+          : page.key === "claudecode"
+            ? "claude-code"
+            : page.key === "geminicli"
+              ? "gemini"
+              : page.key;
+      const where = data.library.shared ? "NAME" : "local";
+      view.append(
+        h1("Set up " + page.label),
+        hero(page.key, page.label, "Optional local setup"),
+        p(
+          data.library.shared
+            ? "On the client computer, pair with this gateway and use your saved pairing name in place of NAME. Review the dry run before applying it."
+            : "Use these commands on the gateway computer. For another computer, use manual HTTP setup with a scoped profile.",
+        ),
+        tag(
+          "pre",
+          "mlink connect --remote " +
+            where +
+            " --client " +
+            key +
+            " --dry-run\nmlink connect --remote " +
+            where +
+            " --client " +
+            key,
+        ),
+        note(
+          "Restart the client and ask it to list Link’s tools. No files on this computer are changed here.",
+        ),
+        actions(button("Manual setup", () => go("Any MCP client"))),
+      );
+      return;
+    }
+    case "Any MCP client": {
+      const output = box(""),
+        buttons = box("actions"),
+        [field, name] = inputField("Saved pairing name", "e.g. work");
+      const stdio = button("stdio", () => choose(false)),
+        http = button("Streamable HTTP", () => choose(true));
+      buttons.append(stdio, http);
+      function choose(isHttp) {
+        stdio.className = isHttp ? "btn" : "solid";
+        http.className = isHttp ? "solid" : "btn";
+        const profile = data.library.owner
+          ? ""
+          : "/" + encodeURIComponent(data.profile);
+        const alias = !data.library.shared
+          ? "local"
+          : /^[a-z][a-z0-9_-]*$/.test(name.value) && name.value !== "local"
+            ? name.value
+            : "NAME";
+        const text = isHttp
+          ? data.server + "/mcp" + profile
+          : asText({
+              mcpServers: {
+                link: { command: "mlink", args: ["--remote", alias, "mcp"] },
+              },
+            });
+        field.hidden = isHttp || !data.library.shared;
+        output.replaceChildren(
+          tag("pre", text, "detailscopy"),
+          note(
+            isHttp
+              ? "Use the secure authorization settings of your MCP client. Supply a scoped profile credential or a paired device credential. Keep tokens out of URLs."
+              : data.library.shared
+                ? "Use the exact pairing name saved on the computer running the client. The web console has no access to your local pairings."
+                : "Use local only when the client runs on the gateway computer. Choose HTTP for another computer and use a scoped credential.",
+          ),
+        );
+        if (data.library.owner && isHttp)
+          output.append(
+            note(
+              "A private operator key is never accepted over the public endpoint. For a named MCP profile, append /PROFILE to the address and use that profile’s credential.",
+            ),
+          );
+      }
+      name.oninput = () => choose(false);
+      choose(false);
+      view.append(
+        h1("Any MCP client"),
+        p(
+          "Point the client at Link. Access follows the profile and its grants.",
+        ),
+        buttons,
+        field,
+        output,
+        actions(button("Setup shortcuts", () => go("Setup guides"))),
+      );
+      return;
+    }
+  }
+}

@@ -37,9 +37,7 @@ pub(crate) fn review_json(data: Value) -> Response {
 }
 
 pub(crate) fn enabled(e: &LinkEngine) -> bool {
-    std::env::var("LINK_WEB_CONSOLE").as_deref() == Ok("1")
-        && e.config.public_origin.is_some()
-        && e.shared()
+    std::env::var("LINK_WEB_CONSOLE").as_deref() == Ok("1") && e.config.public_origin.is_some()
 }
 
 fn console_services() -> Value {
@@ -54,9 +52,13 @@ fn console_services() -> Value {
 }
 
 impl LinkEngine {
+    fn console_permits(&self, grant: &str) -> bool {
+        self.operator_for(grant) || self.actor.is_none() && self.scope.is_none() && !self.shared()
+    }
     fn may_refresh_catalog(&self, c: &crate::gateway::Connection) -> bool {
         self.actor.is_none()
-            || self.operator_for("connections")
+            || self.console_permits("connections")
+                && !self.individual(c).unwrap_or(true)
                 && self.can_refresh(c)
                 && self.auth_owner(c).ok().as_deref() == Some(self.console_subject())
                 && matches!(self.member_connection(c), Ok(None))
@@ -85,7 +87,7 @@ impl LinkEngine {
             if let Some(c) = saved.iter().find(|c| row["address"] == c.address) {
                 let owns = self.can_refresh(c)
                     && self.auth_owner(c).ok().as_deref() == Some(self.console_subject());
-                if self.actor.is_some() && !owns && !matches!(self.member_connection(c), Ok(None)) {
+                if self.actor.is_some() && !owns && self.member_connection(c).is_err() {
                     continue;
                 }
                 row["account"] = if owns {
@@ -95,10 +97,19 @@ impl LinkEngine {
                 };
                 row["generation"] = json!(c.generation);
                 row["auth"]["canRefresh"] = json!(owns && c.method.is_some());
-                row["auth"]["canRefreshSilently"] = json!(owns && c.renewable && !c.reauth);
+                row["auth"]["canRefreshSilently"] =
+                    json!(owns && row["auth"]["canRefreshSilently"] == true);
                 row["capabilities"] = json!({"refresh":self.may_refresh_catalog(c),"auth":owns&&c.method.is_some(),"access":false});
                 if !owns && self.actor.is_some() {
-                    row["auth"] = json!({"state":"shared","canRefresh":false});
+                    let status = if matches!(
+                        row["auth"]["state"].as_str(),
+                        Some("expired" | "failed" | "sign_in_required")
+                    ) {
+                        "sign_in_required"
+                    } else {
+                        "shared"
+                    };
+                    row["auth"] = json!({"state":status,"canRefresh":false});
                 }
             } else {
                 row["account"] = json!(self.console_subject());
@@ -122,6 +133,14 @@ impl LinkEngine {
                     continue;
                 }
                 let mut item = t.clone();
+                if t["policy"] != "block"
+                    && self.actor.as_ref().is_some_and(|a| {
+                        a.policy
+                            .requires_review(t["path"].as_str().unwrap_or_default())
+                    })
+                {
+                    item["policy"] = json!("ask");
+                }
                 if let Some(m) = item.as_object_mut() {
                     m.retain(|k, _| {
                         matches!(
@@ -149,6 +168,12 @@ impl LinkEngine {
                             | "integration"
                             | "name"
                             | "label"
+                            | "accountMode"
+                            | "brand"
+                            | "host"
+                            | "icon"
+                            | "providerAccount"
+                            | "addedBy"
                             | "account"
                             | "auth"
                             | "transport"
@@ -169,7 +194,7 @@ impl LinkEngine {
     }
 
     fn console_requests(&self) -> Result<Vec<Value>> {
-        if !self.operator_for("review") {
+        if !self.console_permits("review") {
             return Ok(vec![]);
         }
         let now = chrono::Utc::now().timestamp_millis();
@@ -212,7 +237,8 @@ impl LinkEngine {
                 )
             } else if path.starts_with("/review/") {
                 let grant = d["kind"].as_str().unwrap_or_default();
-                if !self.operator_for(grant)
+                if d["preview"]["teamCopy"].is_string() && self.actor.is_some()
+                    || !self.operator_for(grant)
                     || !self
                         .request_owner(d["requester"].as_str().unwrap_or_default())
                         .is_ok_and(|e| e.operator_for(grant))
@@ -270,8 +296,8 @@ impl LinkEngine {
         }
         Ok(out)
     }
-    fn console_skill(&self, name: &str, prior: bool) -> Result<Value> {
-        if !self.visible_standalone(name) || prior && !self.operator_for("publish") {
+    pub(crate) fn console_skill(&self, name: &str, prior: bool) -> Result<Value> {
+        if !self.visible_standalone(name) || prior && !self.console_permits("publish") {
             return Err("Forbidden".into());
         }
         let db = self.db.lock();
@@ -304,9 +330,9 @@ impl LinkEngine {
         )
     }
 
-    fn console_edit(&self, v: &Value, retire: bool) -> Result<Value> {
+    pub(crate) fn console_edit(&self, v: &Value, retire: bool) -> Result<Value> {
         let name = v["name"].as_str().ok_or("Missing name")?;
-        if !self.operator_for("publish") || !self.visible_standalone(name) {
+        if !self.console_permits("publish") || !self.visible_standalone(name) {
             return Err("Forbidden".into());
         }
         let expected = v["expected"].as_str().ok_or("Missing revision")?;
@@ -334,11 +360,20 @@ impl LinkEngine {
                     .collect(),
             );
         }
+        if !self.shared() {
+            return self.registry_source(
+                serde_json::from_value(req).map_err(|_| "Invalid skill")?,
+                "link",
+            );
+        }
         self.skill_proposal(req)?;
         Ok(json!({"pending":true}))
     }
 
     fn console_devices(&self) -> Result<Value> {
+        if !self.shared() {
+            return Ok(json!([]));
+        }
         if let Some(a) = &self.actor
             && a.role != "admin"
         {
@@ -371,11 +406,14 @@ impl LinkEngine {
         let action = v["action"].as_str().ok_or("Missing action")?;
         match action {
             "home" => {
-                let workspace: String = self
-                    .db
-                    .lock()
-                    .query_row("SELECT id FROM workspace", [], |r| r.get(0))
-                    .map_err(|_| "No workspace")?;
+                let workspace: String = if self.shared() {
+                    self.db
+                        .lock()
+                        .query_row("SELECT id FROM workspace", [], |r| r.get(0))
+                        .map_err(|_| "No workspace")?
+                } else {
+                    "Personal".into()
+                };
                 let candidates = registry::search(&self.db.lock(), "")?;
                 let skills = candidates.into_iter()
                     .filter(|s| s["name"].as_str().is_some_and(|n| self.visible_standalone(n)))
@@ -394,10 +432,10 @@ impl LinkEngine {
                     "server":self.external_base()?, "workspace":workspace, "subject":self.console_subject(),
                     "role":self.actor.as_ref().map_or("owner", |a| a.role.as_str()),
                     "profile":self.actor.as_ref().map_or("Owner", |a| a.profile.as_str()),
-                    "agents":self.console_devices()?, "sessionExpires":until,
+                    "library":self.library_summary()?, "agents":self.console_devices()?, "sessionExpires":until,
                     "audit":self.operator_for("audit"), "templates":console_services(),
-                    "connections":self.operator_for("connections"), "publish":self.operator_for("publish"),
-                    "review":self.operator_for("review"), "servers":self.client_catalog()?,
+                    "connections":self.console_permits("connections"), "publish":self.console_permits("publish"),
+                    "review":self.console_permits("review"), "servers":self.client_catalog()?,
                     "skills":skills, "requests":self.console_requests()?
                 });
                 self.revalidate()?;
@@ -409,8 +447,9 @@ impl LinkEngine {
             ),
             "edit" | "retire" => self.console_edit(&v, action == "retire"),
             "activity" => self.console_activity(),
+            "library" => self.library_action(&v["input"]).await,
             "discover" => {
-                if !self.operator_for("connections") {
+                if !self.console_permits("connections") {
                     return Err("Forbidden".into());
                 }
                 let mut details = self
@@ -437,8 +476,22 @@ impl LinkEngine {
                 Ok(details)
             }
             "add" => {
-                if !self.operator_for("connections") {
+                if !self.console_permits("connections") {
                     return Err("Forbidden".into());
+                }
+                if !self.shared() {
+                    let digest = v["reviewed"]
+                        .as_str()
+                        .filter(|d| !d.is_empty())
+                        .ok_or("Discovery required")?;
+                    let res=self.discover_url(&json!({"action":"add","slug":v["slug"],"url":v["url"],"reviewed":digest,"register":v["register"]==true,"label":v["label"]})).await?;
+                    self.revalidate()?;
+                    if !res["address"].is_string() {
+                        return Err("Registration required".into());
+                    }
+                    return Ok(
+                        json!({"saved":true,"address":res["address"],"needsSignIn":res["needsSignIn"],"location":res["authUrl"]}),
+                    );
                 }
                 self.propose_reviewed(json!({"action":"add","slug":v["slug"],"url":v["url"],"register":v["register"]==true}),v["reviewed"].as_str())
                     .await?;
@@ -507,6 +560,23 @@ pub(crate) async fn serve(e: &LinkEngine, req: Request) -> Response {
             .replace("__NONCE__", &nonce)
             .replace("__CSS__", include_str!("console/styles.css"))
             .replace(
+                "__GEIST__",
+                &STANDARD.encode(include_bytes!("console/Geist.woff2")),
+            )
+            .replace(
+                "__MONO__",
+                &STANDARD.encode(include_bytes!("console/GeistMono.woff2")),
+            )
+            .replace("__INDEX__", include_str!("library/art/index.json"))
+            .replace("__ART__", include_str!("library/art/marks.json"))
+            .replace("__GLYPHS__", include_str!("console/glyphs.json"))
+            .replace(
+                "__CREDITS__",
+                &json!(include_str!("library/art/NOTICE.txt"))
+                    .to_string()
+                    .replace('<', "\\u003c"),
+            )
+            .replace(
                 "__JS__",
                 concat!(
                     include_str!("console/client.js"),
@@ -515,11 +585,13 @@ pub(crate) async fn serve(e: &LinkEngine, req: Request) -> Response {
                     "\n",
                     include_str!("console/review.js"),
                     "\n",
-                    include_str!("console/skills.js")
+                    include_str!("console/skills.js"),
+                    "\n",
+                    include_str!("console/teams.js")
                 ),
             );
         let mut r = Html(html).into_response();
-        r.headers_mut().insert("content-security-policy",format!("default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'").parse().unwrap());
+        r.headers_mut().insert("content-security-policy",format!("default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; connect-src 'self'; img-src 'self' data:; font-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'").parse().unwrap());
         r
     } else if !page && req.method() == "POST" {
         let h = req.headers();

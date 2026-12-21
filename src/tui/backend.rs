@@ -18,6 +18,8 @@ pub(crate) struct Snapshot {
     #[serde(default)]
     pub identity: Value,
     #[serde(default)]
+    pub library: Value,
+    #[serde(default)]
     pub requesters: BTreeMap<String, Value>,
 }
 impl Snapshot {
@@ -30,6 +32,7 @@ impl Snapshot {
         Ok(Self {
             requesters,
             identity: Value::Null,
+            library: engine.library_summary()?,
             apps: engine.db.list_apps().map_err(|e| e.to_string())?,
             accounts: engine.list_accounts_redacted(None)?,
             pending,
@@ -168,6 +171,33 @@ impl Backend {
                         .timeout(Duration::from_secs(4)),
                 )
                 .await
+            }
+        }
+    }
+    pub async fn library(&self, args: &Value) -> Result<Value, String> {
+        match self {
+            Self::Local(e) => e.library_action(args).await,
+            Self::Remote { base, client } => {
+                let res = client
+                    .post(format!("{base}/v1/library"))
+                    .timeout(Duration::from_secs(28))
+                    .json(args)
+                    .send()
+                    .await
+                    .map_err(|_| "Gateway unavailable")?;
+                let ok = res.status().is_success();
+                let body: Value = res
+                    .json()
+                    .await
+                    .map_err(|_| "Check gateway access and version.")?;
+                if ok {
+                    Ok(body)
+                } else {
+                    Err(body["error"]["message"]
+                        .as_str()
+                        .unwrap_or("Check access.")
+                        .to_owned())
+                }
             }
         }
     }

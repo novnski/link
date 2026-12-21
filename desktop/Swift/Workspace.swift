@@ -5,7 +5,7 @@ enum Page: String, CaseIterable, Hashable {
   case home = "Home"
   case connections = "Connections"
   case skills = "Skills"
-  case agents = "Agents"
+  case agents = "Clients"
   case approvals = "Approvals"
   case activity = "Activity"
   case settings = "Settings"
@@ -13,17 +13,28 @@ enum Page: String, CaseIterable, Hashable {
   var icon: String {
     switch self {
     case .home: return "house"
-    case .connections: return "link"
-    case .skills: return "square.stack.3d.up"
-    case .agents: return "cpu"
+    case .connections: return "powerplug"
+    case .skills: return "square.3.layers.3d"
+    case .agents: return "display"
     case .approvals: return "checkmark.shield"
     case .activity: return "waveform.path.ecg"
-    case .settings: return "gearshape"
+    case .settings: return "slider.horizontal.3"
     case .developer: return "terminal"
     }
   }
 }
 
+enum LibraryPanel: Hashable {
+  case manual, guides
+  case activity(Int)
+  case icon(String)
+  case newSkill, pair
+  case probe(String)
+  case access(String)
+  case licenses, administration
+  case sharedCopy(String)
+  case together(String)
+}
 enum Route: Hashable {
   case page(Page)
   case service(String)
@@ -32,6 +43,7 @@ enum Route: Hashable {
   case agent(String)
   case event(String)
   case setup(Int)
+  case panel(LibraryPanel)
   var page: Page {
     switch self {
     case .page(let p): return p
@@ -40,13 +52,20 @@ enum Route: Hashable {
     case .skill: return .skills
     case .agent: return .agents
     case .event: return .activity
+    case .panel(.manual), .panel(.guides), .panel(.activity): return .agents
+    case .panel(.icon), .panel(.probe), .panel(.access), .panel(.together): return .connections
+    case .panel(.newSkill), .panel(.sharedCopy): return .skills
+    case .panel(.pair), .panel(.licenses), .panel(.administration): return .settings
     }
   }
+}
+struct PairingInput {
+  var name = "", url = "", device = "", caFile = "", code = ""
 }
 struct Setup {
   var name = "", endpoint = "", agent = "", service = "", agentName = "", resumeAddress = ""
   var target: [String: Any] = [:]
-  var preview = Record(), plan = Record()
+  var preview = Record(), plan = Record(), saved = Record()
 }
 
 struct SearchHit: Identifiable {
@@ -67,7 +86,40 @@ enum DeveloperSection: String, CaseIterable, Identifiable {
 
 @MainActor
 final class Workspace: ObservableObject {
-  @Published var route: Route = .page(.home)
+  @Published var route: Route = .page(.connections)
+  @Published var localFilter = ""
+  @Published var toolFilter = ""
+  @Published var iconQuery = ""
+  @Published var result = Record()
+  @Published var copySource = Record()
+  @Published var pairedCatalog = Record()
+  @Published var draftName = ""
+  @Published var draftDescription = ""
+  @Published var draftInstructions = ""
+  @Published var admin = Record()
+  var library: Record { snapshot["library"] }
+  var canPublish: Bool { library["publish"].flag }
+  var canAdmin: Bool { library["admin"].flag }
+  var showsCatalog: Bool {
+    if !online || loading || services.isEmpty { return false }
+    switch route {
+    case .page(.connections), .service: return true
+    default: return false
+    }
+  }
+  var inspecting: String? {
+    if case .service(let address) = route { return address }
+    return nil
+  }
+  var highlighted: Record? {
+    if let address = inspecting, let s = service(address) { return s }
+    let items = visible
+    if let s = items.first(where: { $0.id == selection || selection.hasPrefix($0.id + ".") }) {
+      return s
+    }
+    return items.first
+  }
+
   @Published var target: String
   @Published var snapshot = Record()
   @Published var choices: [Record] = []
@@ -99,6 +151,7 @@ final class Workspace: ObservableObject {
   @Published var edit: RuleEdit?
   @Published var decision: DecisionPrompt?
   @Published var setup = Setup()
+  @Published var pairing = PairingInput()
   @Published var detail = Record()
   @Published var input = "{}"
   @Published var developer = DeveloperSection.playground
@@ -140,7 +193,16 @@ final class Workspace: ObservableObject {
   var accountRole: String {
     paired ? snapshot["identity"].text("role", "Member").capitalized : "Local profile"
   }
-  var visible: [Record] { onlyIssues ? attention : services }
+  var visible: [Record] {
+    let rows = onlyIssues ? attention : services
+    let terms = localFilter.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    guard !terms.isEmpty else { return rows }
+    return rows.filter { s in
+      let label = ([s.title, s.id, s.providerIdentity, s.text("host")] + s["tools"].rows.map(\.id))
+        .joined(separator: " ").lowercased()
+      return terms.allSatisfy { label.contains($0) }
+    }
+  }
   var connected: [Record] { agents.filter { $0["active"].flag } }
   var searching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
   var endpoint: String { snapshot.text("endpoint") }
@@ -168,6 +230,7 @@ final class Workspace: ObservableObject {
   }
   func go(_ page: Page) {
     history.removeAll()
+    localFilter = ""
     show(.page(page))
   }
   func open(_ next: Route) {
@@ -204,7 +267,7 @@ final class Workspace: ObservableObject {
       return
     }
     guard let previous = history.popLast() else {
-      go(.home)
+      go(.connections)
       return
     }
     show(previous.route)
@@ -215,9 +278,14 @@ final class Workspace: ObservableObject {
     focusSearch = searching
   }
   private func show(_ next: Route) {
+    if route == .panel(.pair) || next == .panel(.pair) { pairing = PairingInput() }
+    if case .panel(.together) = next {} else { pairedCatalog = Record() }
+    if case .panel(.sharedCopy) = next {} else { copySource = Record() }
     query = ""
     focusSearch = false
-    onlyIssues = false
+    if case .service = next {} else { onlyIssues = false }
+    toolFilter = ""
+    iconQuery = ""
     detail = Record()
     expanded = nil
     selection = ""
@@ -240,6 +308,17 @@ final class Workspace: ObservableObject {
   }
   func clear() {
     snapshot = Record()
+    admin = Record()
+    result = Record()
+    copySource = Record()
+    pairedCatalog = Record()
+    pairing = PairingInput()
+    localFilter = ""
+    toolFilter = ""
+    iconQuery = ""
+    draftName = ""
+    draftDescription = ""
+    draftInstructions = ""
     services = []
     agents = []
     skills = []
@@ -274,17 +353,50 @@ final class Workspace: ObservableObject {
     foundChanges = false
     status = ""
   }
-  func switchTo(_ newTarget: String) {
+  func browse(_ alias: String) {
+    guard online, !paired, !library["shared"].flag else { return }
+    let current = route
+    perform("browse", ["remote": alias], reload: false) { [weak self] catalog in
+      guard let self, route == current, online, !paired, !library["shared"].flag,
+        catalog.text("remote") == alias
+      else { return }
+      pairedCatalog = catalog
+      open(.panel(.together(alias)))
+    }
+  }
+
+  func switchTo(_ newTarget: String, inspect: Route? = nil, expected: Record = Record()) {
     guard !busy else { return }
     epoch += 1
     checking = false
     online = false
     clear()
     target = newTarget
-    route = .page(.home)
+    route = .page(.connections)
     loading = true
     error = ""
-    Task { await reload() }
+    let context = epoch
+    Task {
+      await reload()
+      guard let inspect, epoch == context, online, target == newTarget, route == .page(.connections)
+      else { return }
+      let identity = snapshot["identity"]
+      guard
+        ["workspace", "deviceId", "profile", "subject"].allSatisfy({
+          !expected.text($0).isEmpty && expected.text($0) == identity.text($0)
+        })
+      else {
+        error = "The workspace changed. Select the item again."
+        return
+      }
+      switch inspect {
+      case .service(let address) where service(address) != nil: open(inspect)
+      case .skill(let key) where skills.contains(where: { $0.id == key }):
+        go(.skills)
+        open(inspect)
+      default: error = "This item is no longer available."
+      }
+    }
   }
   func start() async {
     guard !started else { return }
@@ -329,9 +441,10 @@ final class Workspace: ObservableObject {
     } catch {
       guard epoch == context, tick == revision, !Task.isCancelled else { return }
       online = false
+      pairedCatalog = Record()
       if paired {
         clear()
-        route = .page(.home)
+        route = .page(.connections)
       }
       self.error = error.localizedDescription
       if let local = try? Gateway(target: "local"), let list = try? await local.send("workspaces"),
@@ -343,6 +456,7 @@ final class Workspace: ObservableObject {
   }
   private func accept(_ data: Record) {
     snapshot = data
+    if !canAdmin { admin = Record() }
     choices = data["workspaces"].rows
     technical = data["technical"].flag
     pending = data["pending"].rows
@@ -356,7 +470,9 @@ final class Workspace: ObservableObject {
     {
       awaiting = nil
       record("Reconnected " + item.title, "The gateway confirmed sign-in.")
-      if route == .service(address) { go(.home) }
+      if route == .service(address) {
+        if !setup.resumeAddress.isEmpty { go(.home) } else { status = "Reconnected " + item.title }
+      }
     }
     events = updates + data["activity"].rows
     searchIndex = []

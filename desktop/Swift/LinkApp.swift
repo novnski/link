@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SwiftUI
 
 final class ApplicationDelegate: NSObject, NSApplicationDelegate {
@@ -10,8 +11,28 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
   }
 }
 
-@main struct LinkDesktop: App {
+/// Finder supplies the bundle's LSEnvironment. Direct launches skip that
+/// step, and libmalloc reads its option before Swift enters main. Follow
+/// the original desktop launcher and replace this process image only once.
+@main enum LinkEntry {
+  @MainActor static func main() {
+    if getenv("MallocSpaceEfficient") == nil, getenv("LINK_MALLOC_BOOTSTRAPPED") == nil,
+      let executable = Bundle.main.executablePath, executable.hasPrefix("/"),
+      setenv("LINK_MALLOC_BOOTSTRAPPED", "1", 0) == 0
+    {
+      if setenv("MallocSpaceEfficient", "1", 0) == 0 {
+        execv(executable, CommandLine.unsafeArgv)
+        unsetenv("MallocSpaceEfficient")
+      }
+      unsetenv("LINK_MALLOC_BOOTSTRAPPED")
+    }
+    LinkDesktop.main()
+  }
+}
+
+struct LinkDesktop: App {
   @NSApplicationDelegateAdaptor(ApplicationDelegate.self) var delegate
+  init() { MarkBook.installFont() }
   @StateObject private var workspace = Workspace()
   var body: some Scene {
     Window("Link", id: "main") {
@@ -20,7 +41,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         .preferredColorScheme(
           workspace.theme == "System" ? nil : workspace.theme == "Light" ? .light : .dark)
     }
-    .defaultSize(width: 1050, height: 704)
+    .defaultSize(width: 1046, height: 676)
     .commands {
       SidebarCommands()
       CommandMenu("Link Workspace") {
@@ -49,31 +70,51 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
 struct WorkspaceView: View {
   @ObservedObject var m: Workspace
   @FocusState private var focusing: Bool
-  var selection: Binding<Page?> { Binding(get: { m.page }, set: { if let p = $0 { m.go(p) } }) }
+  private func destination(_ page: Page) -> some View {
+    let active = m.page == page
+    return Button {
+      m.go(page)
+    } label: {
+      HStack(spacing: 10) {
+        Image(systemName: page.icon).font(.system(size: 13, weight: .regular))
+          .frame(width: 16).accessibilityHidden(true)
+        Text(page.rawValue).font(.custom("Geist", size: 13).weight(active ? .medium : .regular))
+        Spacer(minLength: 0)
+        if page == .approvals && !m.pending.isEmpty {
+          Text("\(m.pending.count)").font(.callout.monospacedDigit()).padding(.horizontal, 6)
+            .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+        }
+      }
+      .foregroundStyle(.primary).padding(.horizontal, 11).frame(minHeight: 36)
+      .background(.primary.opacity(active ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 7))
+      .contentShape(Rectangle())
+    }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+      .controlID("nav-" + page.rawValue.lowercased())
+      .listRowInsets(EdgeInsets(top: 0, leading: 1, bottom: 0, trailing: 1))
+  }
   var body: some View {
     NavigationSplitView {
-      List(selection: selection) {
-        Section("Workspace") {
-          ForEach(Array(Page.allCases.prefix(4)), id: \.self) { p in
-            Label(p.rawValue, systemImage: p.icon).tag(p)
-          }
+      List {
+        Section("Library") {
+          destination(.connections)
+          destination(.skills)
+          destination(.agents)
         }
         Section("Manage") {
-          Label("Approvals", systemImage: Page.approvals.icon).badge(m.pending.count).tag(
-            Page.approvals)
-          Label("Activity", systemImage: Page.activity.icon).tag(Page.activity)
-          Label("Settings", systemImage: Page.settings.icon).tag(Page.settings)
+          destination(.approvals)
+          destination(.activity)
+          destination(.settings)
         }
       }.listStyle(.sidebar)
-        .safeAreaInset(edge: .top, spacing: 6) { workspaceMenu }
+        .safeAreaInset(edge: .top, spacing: 11) { workspaceMenu }
         .safeAreaInset(edge: .bottom) { sidebarFooter }
-        .navigationSplitViewColumnWidth(min: 182, ideal: 212, max: 256)
+        .navigationSplitViewColumnWidth(min: 168, ideal: 181, max: 181)
     } detail: {
-      detail
+      primaryContent
         .navigationTitle(m.searching ? "Search" : m.page.rawValue)
         .toolbar {
           ToolbarItem(placement: .navigation) {
-            if m.route != .page(.home) || m.searching {
+            if m.route != .page(m.page) || m.searching {
               Button {
                 m.back()
               } label: {
@@ -82,7 +123,18 @@ struct WorkspaceView: View {
             }
           }
           ToolbarItem(placement: .primaryAction) {
+            if m.page == .connections && !m.services.isEmpty {
+              Button {
+                m.beginSetup()
+              } label: {
+                Image(systemName: "plus")
+              }.accessibilityLabel("Add connection").help("Add connection").controlID(
+                "add-connection")
+            }
+          }
+          ToolbarItem(placement: .primaryAction) {
             Menu {
+              Button("Overview") { m.go(.home) }
               Button("Reload") { m.refresh() }
               Button("Developer Tools") { m.go(.developer) }
               if m.paired { Button("Open browser console") { m.openConsole() } }
@@ -92,14 +144,14 @@ struct WorkspaceView: View {
                 ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
               }
             } label: {
-              Label("Options", systemImage: "ellipsis.circle")
+              Label("Help and options", systemImage: "questionmark.circle")
             }.help("Workspace options")
           }
         }
         .searchable(text: $m.query, placement: .toolbar, prompt: "Find anything")
         .linkFocus($focusing)
     }
-    .tint(Color(red: 0.08, green: 0.61, blue: 0.79))
+    .tint(.accentColor)
     .onChange(of: m.focusSearch) { value in
       focusing = value
       if value, let window = NSApp.keyWindow {
@@ -132,21 +184,28 @@ struct WorkspaceView: View {
   private var workspaceMenu: some View {
     HStack(spacing: 8) {
       Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(
-        width: 38, height: 38)
+        width: 27, height: 27)
       VStack(alignment: .leading, spacing: 2) {
-        Text(m.display).font(.headline).lineLimit(1)
-        Text(m.paired ? "Team workspace" : "This computer").font(.callout).foregroundStyle(
+        Text(m.paired ? m.display : "Link").font(.headline).lineLimit(1)
+        Text(m.paired ? "Work profile" : "On this Mac").font(.callout).lineLimit(1).foregroundStyle(
           .secondary)
       }
       Spacer()
       Image(systemName: "chevron.up.chevron.down").foregroundStyle(.secondary).font(.caption)
     }
-    .padding(.horizontal, 14).padding(.vertical, 9)
+    .padding(.horizontal, 17).padding(.vertical, 10)
     .overlay {
       Menu {
         Button("Personal · This computer") { m.switchTo("local") }
+        if !m.paired { Button("Add work access…") { m.open(.panel(.pair)) } }
+        if m.canAdmin { Button("Team administration…") { m.openAdmin() } }
         ForEach(m.choices) { c in
           Button(c.title + " · " + c.text("profile")) { m.switchTo(c.title) }
+        }
+        if !m.paired && !m.library["shared"].flag && !m.choices.isEmpty {
+          Section("Browse together") {
+            ForEach(m.choices) { c in Button("Personal + " + c.title) { m.browse(c.title) } }
+          }
         }
       } label: {
         Color.clear.frame(maxWidth: .infinity, minHeight: 30).contentShape(Rectangle())
@@ -162,10 +221,10 @@ struct WorkspaceView: View {
       } label: {
         Label("Developer Tools", systemImage: "terminal")
       }.buttonStyle(.plain).foregroundStyle(
-        m.page == .developer ? Color.accentColor : Color.secondary
+        m.page == .developer ? Color.accentColor : Color.primary
       )
       .controlID("developer-tools")
-      if !m.endpoint.isEmpty {
+      if m.technical && !m.endpoint.isEmpty {
         Button {
           m.copy(m.endpoint)
         } label: {
@@ -174,21 +233,43 @@ struct WorkspaceView: View {
         }.buttonStyle(.plain).help("Copy " + m.endpoint).accessibilityLabel("Copy gateway URL")
       }
       Divider()
+      let initials = m.user.split(whereSeparator: { $0.isWhitespace }).prefix(2).compactMap(\.first)
+      let status = m.loading ? "Loading" : m.online ? "Online" : "Offline"
       HStack(spacing: 10) {
-        Image(systemName: "person.crop.circle.fill").font(.system(size: 29)).foregroundStyle(
-          .secondary)
-        VStack(alignment: .leading, spacing: 1) {
-          Text(m.user).fontWeight(.medium).lineLimit(1)
-          Text(m.paired ? m.profileLine : m.accountRole).font(.caption).foregroundStyle(.secondary)
-            .lineLimit(1)
+        Text(String(initials).uppercased()).font(.custom("Geist", size: 12).weight(.medium))
+          .foregroundStyle(.black.opacity(0.83)).lineLimit(1).minimumScaleFactor(0.72)
+          .frame(width: 32, height: 32)
+          .background(
+            LinearGradient(
+              colors: [
+                Color(red: 1, green: 0.86, blue: 0.54),
+                Color(red: 1, green: 0.59, blue: 0.47), Color(red: 0.86, green: 0.54, blue: 0.84),
+              ],
+              startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle()
+          )
+          .overlay(Circle().strokeBorder(.black.opacity(0.07))).accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 3) {
+          Text(m.user).font(.custom("Geist", size: 13).weight(.medium)).lineLimit(1)
+          Text(m.loading || !m.online ? status : m.paired ? m.profileLine : "On this Mac")
+            .font(.custom("Geist", size: 11)).foregroundStyle(
+              m.online ? Color.secondary : Color.orange
+            )
+            .lineLimit(2)
         }
-        Spacer()
-        Text(m.loading ? "Loading" : m.online ? "Online" : "Offline").font(
-          .caption2.weight(.medium)
-        ).foregroundStyle(m.online ? Color.secondary : Color.orange).padding(.horizontal, 6)
-          .padding(.vertical, 3).background(.quaternary, in: Capsule())
-      }.help(m.accountRole + " · " + m.profileLine)
+      }.help(m.accountRole + " · " + m.profileLine + " · " + status)
+        .accessibilityElement(children: .combine).accessibilityValue(status)
     }.padding(.horizontal, 17).padding(.bottom, 16)
+  }
+  @ViewBuilder private var primaryContent: some View {
+    if m.showsCatalog {
+      // Keep the split and independent scroll positions through search.
+      CatalogSplit(m: m)
+        .opacity(m.searching ? 0 : 1).allowsHitTesting(!m.searching)
+        .disabled(m.searching).accessibilityHidden(m.searching)
+        .overlay { if m.searching { detail } }
+    } else {
+      detail
+    }
   }
   private var detail: some View {
     ScrollViewReader { proxy in
@@ -221,19 +302,20 @@ struct WorkspaceView: View {
   @ViewBuilder var destination: some View {
     switch m.route {
     case .page(.home): HomeView(m: m)
-    case .page(.connections): ConnectionsView(m: m)
+    case .page(.connections): Starter(m: m)
     case .page(.skills): SkillsView(m: m)
     case .page(.agents): AgentsView(m: m)
     case .page(.approvals): ApprovalsView(m: m)
     case .page(.activity): ActivityView(m: m)
     case .page(.settings): SettingsView(m: m)
     case .page(.developer): DeveloperView(m: m)
-    case .service(let id): ServiceView(m: m, id: id)
+    case .service(let id): ServiceView(m: m, id: id).equatable()
     case .review(let id): ReviewView(m: m, id: id)
     case .skill(let id): SkillView(m: m, id: id)
     case .agent(let id): AgentView(m: m, id: id)
     case .event(let id): EventView(m: m, id: id)
     case .setup(let step): SetupView(m: m, step: step)
+    case .panel(let panel): LibraryView(m: m, panel: panel)
     }
   }
 }

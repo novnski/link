@@ -74,7 +74,7 @@ For a local setup you only need `mlink`. Run `mlink --help` and an isolated Java
 mlink --standalone execute --code 'return 6 * 7'
 ```
 
-### 1. Connect your MCP client
+### 1. Add a connection
 
 Start the gateway and check the address it reports.
 
@@ -83,7 +83,9 @@ mlink service start --port 4312
 mlink service status
 ```
 
-For clients that use `mcpServers`, add the following entry to your configuration. The client launches `mlink mcp` and connects to your running gateway.
+In a build from this source, run `mlink tui` and choose **Add a connection**. Save a service, sign in if required, then choose **Test connection**. Link reads the provider’s tool catalog without running a tool. You can also create a skill immediately. Both work with zero external clients.
+
+**Optional client setup.** For clients that use `mcpServers`, add the following entry to your configuration. The client launches `mlink mcp` and connects to your running gateway.
 
 ```json
 {
@@ -110,9 +112,9 @@ mlink auth status
 mlink tui
 ```
 
-In the [unified terminal](docs/terminal.md) built from this source, Home shows pending requests and sign-in problems. Press `2` for Connections, `/` to find anything or `?` for shortcuts. Press `8` for Apps & Tools, `9` for Execute and `0` for Accounts. The v0.2.1 package has the earlier tab layout with Connections on `6`.
+The [terminal](docs/terminal.md) opens Connections. Press `1` for the overview of pending work and sign-in problems, `3` for Skills, `4` for Clients, `/` to find anything or `?` for shortcuts. Press `8` for Apps & Tools, `9` for Execute and `0` for Accounts. The v0.2.1 package has the earlier tab layout with Connections on `6`.
 
-On macOS, [build the SwiftUI app](desktop/README.md) and open `desktop/target/Link.app`. Once installed in Applications, `mlink desktop` opens it. The desktop and terminal share the gateway's access rules and sign-in state. Native app imports appear in **Apps & Tools** and `mlink apps list`.
+On macOS, [build the SwiftUI app](desktop/README.md) and open `desktop/target/Link.app`. Once installed in Applications, `mlink desktop` opens it. The desktop and terminal share the gateway's access rules and sign-in state. Both can show personal and paired catalogs together on your computer. For HTTPS deployments, the optional [web console](docs/console.md) uses the signed-in gateway’s permissions and leaves client files on your computer. Native app imports appear in **Apps & Tools** and `mlink apps list`.
 
 ### 3. Build a TypeScript tool
 

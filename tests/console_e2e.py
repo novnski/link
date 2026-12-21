@@ -229,6 +229,12 @@ def clients():
         def tmux(*args):
             return subprocess.run(
                 ["tmux", "-L", sock, "-f", "/dev/null", *args],
+                env={
+                    **env,
+                    "HOME": str(native),
+                    "CODEX_HOME": str(native / ".codex"),
+                    "USER": "Review fixture",
+                },
                 text=True,
                 capture_output=True,
                 check=True,
@@ -257,28 +263,72 @@ def clients():
                     *target,
                     "tui",
                 )
-                tmux("send-keys", "-t", "gateway", "2", "Enter")
+                # The terminal opens Connections. Wait for that frame before
+                # selecting the actual Inbox row. Row zero on the operator's
+                # gateway is a different service from row zero on the pairing.
                 for _ in range(80):
                     out = tmux("capture-pane", "-p")
+                    lines = out.splitlines()
+                    inbox = next(
+                        (
+                            (i, line)
+                            for i, line in enumerate(lines)
+                            if "Inbox" in line and "Ready" in line
+                        ),
+                        None,
+                    )
                     if (
-                        ("shared / worker" in out if not local else "LINK" in out)
-                        and "Connections" in out
-                        and ("notes" in out.lower() or "mail" in out.lower())
+                        "Online" in out
+                        and "SERVICE" in out
+                        and "Team notes" in out
+                        and inbox
                     ):
                         break
                     time.sleep(0.1)
-                assert "notes" in out.lower() or "mail" in out.lower()
-                if not local:
+                assert inbox and "Team notes" in out and "Connections" in out
+                if local:
+                    assert "Private billing" in out
+                else:
                     assert (
                         "shared / worker" in out
                         and "Private billing" not in out
-                        and "p access" not in out
-                        and "Inbox" in out
+                        and "p Access" not in out
                     )
                 h.clean(out)
-                views["local-terminal" if local else "remote-terminal"] = re.sub(
-                    r"[a-f0-9]{16,}", "<id>", out
-                )[:2400]
+                label = "local-terminal" if local else "remote-terminal"
+                views[label] = re.sub(r"[a-f0-9]{16,}", "<id>", out)[:2400]
+                y, line = inbox
+                x = line.index("Inbox") + 1
+                tmux(
+                    "send-keys",
+                    "-t",
+                    "gateway",
+                    "-l",
+                    f"\x1b[<0;{x};{y + 1}M\x1b[<0;{x};{y + 1}m",
+                )
+                for _ in range(80):
+                    detail = tmux("capture-pane", "-p")
+                    if (
+                        "AVAILABLE TOOLS" in detail
+                        and "Inbox" in detail
+                        and "Connected" in detail
+                    ):
+                        break
+                    time.sleep(0.1)
+                h.clean(detail)
+                assert (
+                    "AVAILABLE TOOLS" in detail
+                    and "Inbox" in detail
+                    and "Connected" in detail
+                )
+                if not local:
+                    assert (
+                        "Private billing" not in detail
+                        and "Default access" not in detail
+                    )
+                views[label + "-detail"] = re.sub(r"[a-f0-9]{16,}", "<id>", detail)[
+                    :2400
+                ]
             finally:
                 tmux("kill-server")
 
@@ -384,6 +434,8 @@ with (
             user = h.enroll(who, "browser")
             tokens[who] = user["token"]
             devices[who] = user["deviceId"]
+        h.cli("workspace", "group", "editors")
+        h.cli("workspace", "join", "publisher", "--group", "editors")
         h.cli("policy", "set", "member:reviewer", "app", "mail", "--effect", "allow")
         h.cli(
             "policy",
@@ -465,6 +517,25 @@ with (
         p = "publisher"
         session(r)
         web(r, "keyboard")
+        h.rpc(
+            tokens[r],
+            "initialize",
+            {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "Codex", "version": "1.1"},
+            },
+        )
+        h.rpc(tokens[r], "tools/list")
+        web(r, "navigate", "Clients")
+        web(r, "has", "Unknown client")
+        web(r, "has", "Codex")
+        web(r, "snapshot", "observed-390")
+        web(r, "tap", "Setup guides")
+        web(r, "tap", "Cursor")
+        web(r, "has", "--client cursor")
+        web(r, "tap", "Close")
+        web(r, "navigate", "Connections")
         assert web(r, "forge", {"csrf": True, "action": "activity"}) == 403
         assert (
             web(
@@ -481,9 +552,9 @@ with (
         )
         session("owner")
         web("owner", "resize", 1240)
-        web("owner", "navigate", "Agents")
+        web("owner", "navigate", "Clients")
         web("owner", "has", "publisher")
-        web("owner", "snapshot", "agents-1240")
+        web("owner", "snapshot", "clients-1240")
         web("owner", "navigate", "Activity")
         web("owner", "has", "workspace.")
         web("owner", "absent", "credentialId")
@@ -499,7 +570,16 @@ with (
         web(r, "absent", "Private billing")
         web(r, "resize", 390)
         web(r, "snapshot", "light-390")
+        geometry = web(r, "geometry")
         web(r, "tap", "Switch appearance")
+        geometry += web(r, "geometry")
+        receipt.with_suffix(".geometry.json").write_text(
+            json.dumps(geometry, indent=2) + "\n"
+        )
+        h.check(
+            "layout alignment, borders, keyboard focus, stable tabs and large text",
+            len(geometry) == 30,
+        )
         for width in [360, 390, 768, 1024, 1240]:
             web(r, "resize", width)
             web(r, "snapshot", f"home-{width}")
@@ -523,10 +603,10 @@ with (
         web(r, "key", "Enter")
         web(r, "has", "Sign in again")
         web(r, "tap", "Back")
-        web(r, "navigate", "Home")
+        web(r, "navigate", "Connections")
         web(r, "tap", "More")
         web(r, "snapshot", "more-390")
-        web(r, "tap", "Agents")
+        web(r, "tap", "Paired devices")
         web(r, "has", "browser")
         web(r, "tap", "Back")
         web(r, "tap", "Activity")
@@ -547,8 +627,9 @@ with (
         ):
             other.origin = f"https://localhost:{other.public_port}"
             other.env["LINK_PUBLIC_URL"] = other.origin
-            with other.running(LINK_WEB_CONSOLE="1"):
-                other.cli("workspace", "init")
+            with other.running(
+                LINK_WEB_CONSOLE="1", LINK_ALLOW_PRIVATE_HOSTS="127.0.0.1"
+            ):
                 code = other.admin("/v1/browser-login", {})["code"]
                 h.canaries.append(code)
                 other.canaries.append(code)
@@ -556,6 +637,14 @@ with (
                 web(r, "tap", "Check address")
                 web(r, "snapshot", "switch-390")
                 web(r, "workspace", {"host": other.origin, "code": code})
+                assert "personal" in str(other.cli("connections"))
+                assert other.cli("skills", "show", "field-notes")["version"] == 1
+                assert other.admin("/v1/tui")["servers"][0]["brand"] == "github"
+                assert other.admin("/v1/tui")["library"]["seen"] == []
+                h.check(
+                    "unassigned personal service and skill saved and tested on a separate gateway",
+                    True,
+                )
         web(r, "tap", "Back")
         web(r, "click", "Check access")
         web(r, "has", "Access checked")
@@ -565,6 +654,8 @@ with (
             True,
         )
         web(r, "tap", "Back")
+        web(r, "heading", "More")
+        web(r, "tap", "Close")
         web(r, "navigate", "Connections")
         web(r, "has", "Inbox")
         web(r, "absent", "Private billing")
@@ -653,17 +744,19 @@ with (
         web(r, "click", "Back")
         web(r, "click", "Refresh tools")
         web(r, "has", "Tools refreshed")
-        web(r, "has", "Always allow")
+        web(r, "has", "Allowed")
         web(r, "tap", "Inspect read")
         web(r, "has", "tools.mail.user.default.read")
         web(r, "absent", "Change access")
         web(r, "tap", "Back")
+        web(r, "tap", "Back")
         web(r, "resize", 1240)
         web(r, "snapshot", "connections-1240")
+        web(r, "click", "Filter")
         web(r, "click", "Needs attention")
         web(r, "has", "All clear")
         web(r, "click", "Clear filters")
-        web(r, "navigate", "Home")
+        web(r, "key", "1")
         web(r, "has", "Everything is up to date.")
         web(r, "snapshot", "resolved-1240")
         web(r, "resize", 390)
@@ -687,7 +780,6 @@ with (
         web(p, "fill", ["Short name", "reports"])
         web(p, "fill", ["MCP URL", base + "/public"])
         web(p, "click", "Continue")
-        web(p, "click", "Use this profile")
         web(p, "has", "Read-only test")
         web(p, "click", "Test connection")
         web(p, "has", "Tool catalog")
@@ -698,7 +790,7 @@ with (
         web(p, "has", "This item changed")
         assert "reports" not in str(h.cli("connections"))
         web(p, "click", "Go back")
-        web(p, "click", "Use this profile")
+        web(p, "click", "Continue")
         web(p, "click", "Test connection")
         web(p, "click", "Submit for review")
         web(p, "has", "Awaiting independent review")
@@ -714,7 +806,15 @@ with (
 
         approve_change()
         assert "reports" in str(h.cli("connections"))
-        h.check("URL change went through normal review", True)
+        assert (
+            next(
+                s
+                for s in h.admin("/v1/tui")["servers"]
+                if s["integration"] == "reports"
+            )["addedBy"]
+            == "publisher"
+        )
+        h.check("URL change went through normal review and preserved attribution", True)
         session("reader")
         web("reader", "absent", "Inbox")
         web("reader", "absent", "Add connection")
@@ -790,16 +890,118 @@ with (
             web(p, "snapshot", f"skills-{width}")
         web(p, "resize", 1240)
         web(p, "snapshot", "desktop-comparison")
+        owner = "owner"
+        web(owner, "reload")
+        web(owner, "click", "Your profile")
+        web(owner, "click", "Team administration")
+        web(owner, "click", "New team")
+        web(owner, "fill", ["Team name", "sales"])
+        web(owner, "click", "Review changes")
+        web(owner, "click", "Save changes")
+        web(owner, "has", "Changes saved")
+        assert "sales" in h.workspace("list")["groups"]
+        web(owner, "navigate", "People")
+        web(owner, "click", "Add person")
+        web(owner, "fill", ["Member name", "remy"])
+        web(owner, "click", "Review changes")
+        web(owner, "click", "Save changes")
+        web(owner, "click", "Open remy")
+        web(owner, "click", "Join sales")
+        web(owner, "click", "Save changes")
+        web(owner, "navigate", "Teams")
+        web(owner, "click", "Open team sales")
+        web(owner, "click", "Permissions · reports")
+        web(owner, "select", ["read", "ask"])
+        web(owner, "click", "Review changes")
+        web(owner, "snapshot", "admin-permissions")
+        web(owner, "click", "Save changes")
+        web(owner, "click", "Open team sales")
+        web(owner, "click", "Share with playbook")
+        web(owner, "click", "Save changes")
+        web(owner, "navigate", "People")
+        web(owner, "click", "Open remy")
+        web(owner, "click", "Preview access")
+        web(owner, "has", "playbook")
+        web(owner, "has", "reports")
+        web(owner, "snapshot", "admin-effective")
+        web(owner, "click", "Back")
+        web(owner, "click", "Invite")
+        web(owner, "select", ["Profile", "worker"])
+        web(owner, "click", "Create invitation")
+        web(owner, "invite-session")
+        web("invited", "absent", "Team administration")
+        web("invited", "navigate", "Skills")
+        web("invited", "click", "Open playbook")
+        web("invited", "has", "Reviewed final")
+        web("invited", "absent", "Edit instructions")
+        web("invited", "snapshot", "invited-390")
+        invite_device = next(
+            d for d in h.workspace("list")["devices"] if d["subject"] == "remy"
+        )
+        assert invite_device["expiresAt"] <= int(time.time()) + 900
+        h.cli("workspace", "rotate", invite_device["id"], fail=True)
+        web(owner, "navigate", "People")
+        web(owner, "click", "Open remy")
+        web(owner, "click", "Leave sales")
+        web(owner, "has", "Loses skills")
+        web(owner, "snapshot", "admin-impact")
+        web(owner, "click", "Save changes")
+        web(owner, "has", "Changes saved")
+        roster = h.workspace("list")
+        assert (
+            next(m for m in roster["members"] if m["subject"] == "remy")["groups"] == []
+        )
+        assert web("invited", "forge", {"csrf": True, "action": "home"}) == 401
+        h.check(
+            "one-time browser invitation follows its profile and expires on membership loss",
+            True,
+        )
+        web(owner, "click", "Exit admin")
+        web(owner, "has", "Connections")
+        h.check(
+            "real owner roster, group permissions, shared skill and removal preview",
+            True,
+        )
         web(p, "click", "Request retirement")
         web(p, "click", "Submit retirement")
         web(p, "has", "Awaiting independent review")
         approve_change()
         assert h.cli("skills", "history", "playbook")["versions"][0]["deleted"]
         web(p, "reload")
+        web(p, "navigate", "Skills")
+        web(p, "click", "Import a copy")
+        web(p, "fill", ["Short name", "field-notes"])
+        web(p, "paste-instructions")
+        web(p, "select", ["Share with", "editors"])
+        web(p, "click", "Review copy")
+        web(p, "snapshot", "team-copy")
+        web(p, "has", "Résumé du projet 🌐")
+        web(p, "click", "Submit for review")
+        web(p, "has", "Awaiting independent review")
+        web(r, "reload")
+        web(r, "navigate", "Approvals")
+        web(r, "absent", "field-notes")
+        web(owner, "reload")
+        web(owner, "navigate", "Approvals")
+        web(owner, "click", "Review request 1")
+        web(owner, "has", "Grant access to editors")
+        web(owner, "snapshot", "team-copy-approval")
+        web(owner, "click", "Apply this change")
+        web(owner, "click", "Confirm change")
+        web(owner, "heading", "Change applied")
+        assert h.cli("skills", "show", "field-notes")["version"] == 1
+        h.check(
+            "browser transfers only deliberately pasted instructions and requires owner review",
+            True,
+        )
+        assert web(p, "forge", {"csrf": True, "action": "home"}) == 401
+        session(p)
+        web(p, "reload")
         h.cli("workspace", "revoke", devices["publisher"])
         assert web(p, "forge", {"csrf": True, "action": "home"}) == 401
         web(p, "key", "1")
         web(p, "heading", "Session ended")
+        web("reader", "tap", "Back")
         web("reader", "tap", "More")
         web("reader", "tap", "Sign out")
         web("reader", "click", "Confirm sign out")

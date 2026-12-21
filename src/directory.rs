@@ -156,7 +156,7 @@ fn apply_group(db: &Connection, member: &str, group: Option<&str>) -> Result<()>
         )
         .map_err(store)?;
     }
-    Ok(())
+    crate::library::forget_ungranted(db, Some(member))
 }
 
 impl LinkEngine {

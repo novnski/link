@@ -10,7 +10,7 @@ use axum::{
 use rusqlite::{OptionalExtension, params};
 use std::time::Duration;
 use url::Url;
-pub(crate) const PROVIDERS: [(&str, &str, &str); 3] = [
+pub(crate) const PROVIDERS: [(&str, &str, &str); 9] = [
     (
         "GitHub",
         "Find issues and read pull requests.",
@@ -22,9 +22,39 @@ pub(crate) const PROVIDERS: [(&str, &str, &str); 3] = [
         "https://mcp.slack.com/mcp",
     ),
     (
+        "Notion",
+        "Find pages and work with documents.",
+        "https://mcp.notion.com/mcp",
+    ),
+    (
         "Linear",
         "Look up tasks and share project updates.",
         "https://mcp.linear.app/mcp",
+    ),
+    (
+        "Figma",
+        "Inspect designs and components.",
+        "https://mcp.figma.com/mcp",
+    ),
+    (
+        "Vercel",
+        "Inspect projects and deployments.",
+        "https://mcp.vercel.com/",
+    ),
+    (
+        "Sentry",
+        "Check issues and events.",
+        "https://mcp.sentry.dev/mcp",
+    ),
+    (
+        "Cloudflare",
+        "Manage authorized Cloudflare resources.",
+        "https://mcp.cloudflare.com/mcp",
+    ),
+    (
+        "Stripe",
+        "Work with authorized Stripe resources.",
+        "https://mcp.stripe.com/",
     ),
 ];
 

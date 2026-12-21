@@ -17,6 +17,7 @@ type Result<T> = std::result::Result<T, String>;
 pub(crate) struct Context {
     pub trace: String,
     pub reviewer: Option<String>,
+    pub added_by: Option<String>,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, Debug, Default)]

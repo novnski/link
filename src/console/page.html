@@ -4,24 +4,33 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="link-csrf" content="__LINK_CSRF__">
-    <title>Link · Shared gateway</title>
-    <style nonce="__NONCE__">__CSS__</style>
+    <title>Link</title>
+    <style nonce="__NONCE__">
+      @font-face{font-family:Geist;src:url(data:font/woff2;base64,__GEIST__) format('woff2');font-weight:100 900;font-display:swap}
+      @font-face{font-family:Mono;src:url(data:font/woff2;base64,__MONO__) format('woff2');font-weight:100 900;font-display:swap}
+      __CSS__
+    </style>
   </head>
   <body>
     <a class="skip" href="#work">Skip to workspace</a>
-    <nav class="side" aria-label="Workspace" hidden></nav>
-    <div class="shell">
-      <header class="top" hidden></header>
-      <main id="work" class="pane" tabindex="-1">
-        <article>
-          <div id="status" role="status" hidden></div>
-          <div id="view"><p>Loading gateway…</p></div>
-          <noscript>Enable JavaScript to use the console. The command line remains available.</noscript>
-        </article>
-      </main>
-      <nav class="webnav" aria-label="Main menu" hidden></nav>
+    <div id="stage">
+      <div class="web" id="mainview">
+        <header class="webhead" hidden></header>
+        <main id="work" tabindex="-1" class="webmain">
+          <div class="content">
+            <div id="status" role="status" hidden></div>
+            <div id="view"><p>Loading gateway…</p></div>
+            <noscript>Enable JavaScript to use the console. The command line remains available.</noscript>
+          </div>
+        </main>
+        <nav class="bottomnav" aria-label="Mobile" hidden></nav>
+      </div>
     </div>
+    <dialog id="sheet"></dialog>
     <dialog class="palette" aria-label="Find anything"></dialog>
-    <script type="module" nonce="__NONCE__">__JS__</script>
+    <script type="module" nonce="__NONCE__">
+      const brandIndex=__INDEX__,art=__ART__,icons=__GLYPHS__,credits=__CREDITS__;
+      __JS__
+    </script>
   </body>
 </html>

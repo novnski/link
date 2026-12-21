@@ -217,10 +217,35 @@ impl LinkEngine {
         input: Value,
         origin: Option<Value>,
     ) -> Result<Value, String> {
+        self.queue_publication(input, origin, None)
+    }
+    pub(crate) fn propose_team_copy(&self, input: Value, team: &str) -> Result<Value, String> {
+        self.queue_publication(input, None, Some(team))
+    }
+    fn queue_publication(
+        &self,
+        input: Value,
+        origin: Option<Value>,
+        team: Option<&str>,
+    ) -> Result<Value, String> {
         if !self.operator_for("publish") {
             return Err("Publisher permission required".into());
         }
+        if let Some(group) = team
+            && !self
+                .actor
+                .as_ref()
+                .is_some_and(|a| a.groups.iter().any(|g| g == group))
+        {
+            return Err("Only members of this team can share a copy.".into());
+        }
         let mut preview = self.skill_preview(&input)?;
+        if let Some(group) = team {
+            if preview["expected"] != "*" || preview["potentialAudience"] != json!([]) {
+                return Err("Conflict: this name already grants access. Choose a different skill name or review existing permissions.".into());
+            }
+            preview["teamCopy"] = json!(group);
+        }
         if let Some(origin) = origin {
             preview["upstream"] = origin;
         }
@@ -235,9 +260,13 @@ impl LinkEngine {
         let mut reviewed = d["preview"].clone();
         if let Some(data) = reviewed.as_object_mut() {
             data.remove("upstream");
+            data.remove("teamCopy");
         }
         if self.skill_preview(&d["input"])? != reviewed {
             return Err("Conflict: review outdated".into());
+        }
+        if let Some(group) = d["preview"]["teamCopy"].as_str() {
+            return self.publish_team_copy(d, group);
         }
         let source = &d["preview"]["upstream"];
         let provenance = if source["kind"] == "git" {

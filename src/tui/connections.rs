@@ -27,7 +27,11 @@ pub(super) fn status(s: &Value) -> &'static str {
         "Waiting for sign-in"
     } else if paused(s) {
         "Sign in needed"
-    } else if s["toolCount"] == 0 {
+    } else if s["toolCount"] == 0
+        || rows(s, "tools")
+            .iter()
+            .all(|tool| tool["policy"] == "block")
+    {
         "No tools"
     } else {
         "Connected"
@@ -91,6 +95,36 @@ impl TuiState {
         }
     }
     pub(super) fn connections_doc(&self, d: &mut Document) {
+        if self.services.is_empty() && !self.paired() && !self.detached && self.online {
+            d.title(
+                "Connect your first app",
+                "Add a service and test it here. You can connect a client later.",
+            );
+            d.row(
+                "+",
+                "Add a connection",
+                "Paste an MCP address or use a trusted local command.",
+                "Enter",
+                Tone::Accent,
+                Action::Open(Page::Setup),
+            );
+            d.group("Popular services");
+            for (name, description, url) in setup::PROVIDERS.into_iter().take(6) {
+                d.row(
+                    "",
+                    name,
+                    description,
+                    "",
+                    Tone::Normal,
+                    Action::Setup(setup::Service::Http {
+                        slug: name.to_ascii_lowercase(),
+                        name: name.into(),
+                        url: url.into(),
+                    }),
+                );
+            }
+            return;
+        }
         d.title(
             "Connections",
             "Inspect a service to see its tools and permissions.",
@@ -153,7 +187,7 @@ impl TuiState {
             d.row(
                 "+",
                 "Add a connection",
-                "Give an agent access to a service.",
+                "Save and test a service independently.",
                 "Start →",
                 Tone::Normal,
                 Action::Open(Page::Setup),
@@ -170,19 +204,33 @@ impl TuiState {
         };
         let label = val(s, "label");
         d.crumb("Connections", label);
-        let agents = self.service_agents(s);
         d.title(
             label,
             format!(
-                "{} · {}",
+                "{} · {} · {}",
                 status(s),
-                if agents.is_empty() {
-                    val(s, "transport")
-                } else {
-                    &agents
-                }
+                library::account(s),
+                count(
+                    rows(s, "tools")
+                        .iter()
+                        .filter(|t| t["policy"] != "block")
+                        .count(),
+                    "tool"
+                )
             ),
         );
+        if let Some(name) = s["addedBy"].as_str() {
+            let by = if name == "local" {
+                if self.paired() {
+                    "Gateway owner"
+                } else {
+                    "You"
+                }
+            } else {
+                name
+            };
+            d.fact("Added by", by)
+        }
         if paused(s) && s["auth"]["canRefresh"] == true {
             d.row(
                 "!",
@@ -239,6 +287,25 @@ impl TuiState {
                 "No matching tools. Esc clears the filter."
             });
         }
+        d.group("Connection");
+        d.row(
+            "",
+            "Test connection",
+            "List tools without running one.",
+            "a",
+            Tone::Normal,
+            Action::Library("probe", json!(id)),
+        );
+        if !self.paired() && !self.detached && s["generation"].is_i64() {
+            d.row(
+                "",
+                "Change icon",
+                "Choose a local mark or automatic recognition.",
+                "o",
+                Tone::Normal,
+                Action::Library("icon", json!(id)),
+            );
+        }
         d.group("Access");
         if !self.paired() && s["capabilities"]["access"] == true {
             d.row(
@@ -252,9 +319,9 @@ impl TuiState {
         }
         d.row(
             "",
-            format!("Choose who can use {label}"),
-            "Manage the agents linked to this service.",
-            "Agents →",
+            format!("Use {label} in a client"),
+            "Client setup is optional.",
+            "Clients →",
             Tone::Normal,
             Action::Go(Tab::Agents),
         );
@@ -272,7 +339,7 @@ impl TuiState {
             d.fact("Address", id);
             d.fact("Transport", val(s, "transport"));
             if let Some(owner) = s["account"].as_str() {
-                d.fact("Account", owner)
+                d.fact("Link identity", owner)
             }
             if let Some(scope) = s["scope"].as_str() {
                 d.fact("Scope", scope)

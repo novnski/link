@@ -1,5 +1,15 @@
 # Client setup and compatibility
 
+## Start without a client
+
+Add, authorize, inspect and test a service directly in Link. Read or create instructions in Skills. The Clients page separates optional setup guides, managed entries found on this computer and recent requests received by this gateway. An installed entry does not prove a connection. Built-in checks and installer probes are excluded from reported activity.
+
+For a custom client, choose **Any MCP client**. Use `mlink --remote local mcp` on the gateway computer or `mlink --remote work mcp` on a device already paired as `work`. The generated example also preserves a non-default data directory. For Streamable HTTP use the displayed endpoint and the credential for that exact profile. Keep credentials in protected client settings, outside the URL. A web console cannot inspect a laptop’s files or discover its saved aliases.
+
+A [legacy MCP client](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) can supply `clientInfo` in `initialize`. For [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic) a client can supply `params._meta["io.modelcontextprotocol/clientInfo"]` on individual requests. Missing names appear as **Unknown client**. Names, versions and artwork are unverified labels. The authenticated member, device, selected profile and provider identity control access.
+
+Link shows up to 50 recent observations from the last seven days for the current device or the local gateway. The observation log is capped at 4,096 entries and pruned on insert. It records a timestamp, reported label and version, operation, transport and caller context. The log excludes tool arguments, results and credentials. For the separate operator audit log see [workspace audit](operations.md#workspace-audit).
+
 ## Connect a second machine
 
 Pair a device using the [private invitation workflow](operations.md#pair-a-second-machine). Give each device its own scoped credential. The following commands assume a paired remote named `work`. Select the clients you actually use.

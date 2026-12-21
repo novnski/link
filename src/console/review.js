@@ -261,6 +261,12 @@ function changePreview(v) {
       ["Skill", v.name],
       ["Owner", v.owner],
       ["Version", v.version],
+      [
+        "Team access",
+        v.teamCopy
+          ? "Grant access to " + v.teamCopy + " when this copy is published"
+          : null,
+      ],
       ["Potential audience", v.potentialAudience?.join(", ")],
       ["Requested tools", v.requestedTools],
     ),
@@ -324,6 +330,13 @@ async function decide() {
 }
 async function propose(action, input) {
   const res = await api(action, input);
+  if (res.version) {
+    if (input.name) drafts.delete(input.name);
+    return completed(
+      action === "retire" ? "Skill retired" : "Skill saved",
+      "Updated on this personal gateway.",
+    );
+  }
   if (!res.pending) throw Error("Check your proposal in Activity.");
   if (input.name) drafts.delete(input.name);
   return completed(

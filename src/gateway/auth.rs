@@ -185,9 +185,25 @@ pub async fn open_url(url: &str) -> Result<()> {
 
 impl LinkEngine {
     fn latest(&self, address: &str) -> Result<Connection> {
+        if address.starts_with("member:") {
+            return self.employee_state(address);
+        }
         self.selected(&json!({"address":address}))
     }
     pub fn refresh_status(&self, c: &Connection) -> Value {
+        match self.employee_connection(c, false) {
+            Ok(Some(personal)) => {
+                let mut status = self.provider_status(&personal);
+                status["address"] = json!(c.address);
+                status
+            }
+            Ok(None) => self.provider_status(c),
+            Err(_) => {
+                json!({"address":c.address,"method":"oauth","state":"sign_in_required","canRefresh":self.can_refresh(c),"canRefreshSilently":false})
+            }
+        }
+    }
+    fn provider_status(&self, c: &Connection) -> Value {
         let remote = self.remote_pending(c);
         let flows = self.gateway.auth.flows.lock().unwrap();
         let flow = flows.get(&c.address);
@@ -430,6 +446,21 @@ impl LinkEngine {
         if !self.can_refresh(&selected) {
             return Err("account_owner_required".into());
         }
+        let mut result =
+            if let Some(personal) = self.employee_connection(&selected, action == "refresh")? {
+                self.auth_selected(action, input, personal).await?
+            } else {
+                return self.auth_selected(action, input, selected).await;
+            };
+        result["address"] = json!(selected.address);
+        Ok(result)
+    }
+    async fn auth_selected(
+        &self,
+        action: &str,
+        input: &Value,
+        selected: Connection,
+    ) -> Result<Value> {
         let key = self.gateway.auth.lock(&selected.address);
         let guard = key.lock().await;
         let mut c = self.latest(&selected.address)?;

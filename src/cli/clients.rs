@@ -177,6 +177,7 @@ async fn verify(entry: &Value, probe_path: Option<&str>) -> Result<(), String> {
             .map_err(|_| "HTTP client unavailable")?
             .post(url)
             .bearer_auth(token)
+            .header("x-link-source", "installer")
             .json(&hello)
             .send()
             .await
@@ -191,6 +192,7 @@ async fn verify(entry: &Value, probe_path: Option<&str>) -> Result<(), String> {
             cmd.arg(arg.as_str().ok_or("invalid argument")?);
         }
         let mut child = cmd
+            .env("LINK_SETUP_PROBE", "1")
             .env_remove("LINK_GATEWAY_TOKEN")
             .env_remove("LINK_GATEWAY_TOKEN_FILE")
             .env_remove("LINK_SERVER")

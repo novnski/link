@@ -54,6 +54,9 @@ fn single<'a>(q: &'a [(String, String)], name: &str) -> Option<&'a str> {
 
 impl LinkEngine {
     pub(crate) fn auth_owner(&self, c: &Connection) -> Result<String> {
+        if self.individual(c)? {
+            return Ok(self.actor.as_ref().ok_or("Forbidden")?.subject.clone());
+        }
         let p = self.secret_for(c)?;
         Ok(p.config["accountOwner"]
             .as_str()
@@ -64,12 +67,15 @@ impl LinkEngine {
         let Some(a) = &self.actor else {
             return self.scope.is_none();
         };
+        let Ok(address) = self.public_address(c) else {
+            return false;
+        };
         a.role != "service"
             && self.auth_owner(c).is_ok_and(|owner| owner == a.subject)
-            && a.policy.allows("account", &format!("saved/{}", c.address))
+            && a.policy.allows("account", &format!("saved/{address}"))
             && self.scope.as_ref().is_some_and(|s| {
                 s.allow.iter().any(|t| {
-                    t == "*" || t == &c.integration || t == c.address.trim_start_matches("tools.")
+                    t == "*" || t == &c.integration || t == address.trim_start_matches("tools.")
                 })
             })
     }
@@ -345,7 +351,9 @@ impl LinkEngine {
             && c.method.as_deref() == Some("oauth")
         {
             let live = self.latest(&c.address)?;
-            let link = self.sign_in_link(&live)?;
+            let account = self.employee_connection(&live, true)?.unwrap_or(live);
+            let mut link = self.sign_in_link(&account)?;
+            link["address"] = json!(c.address);
             for key in ["authUrl", "pendingUntil", "state", "address", "next"] {
                 value[key] = link[key].clone()
             }
@@ -370,7 +378,7 @@ impl LinkEngine {
         }
         let c = self.pending_target(path, &data).ok()?;
         Some(
-            json!({"url":url,"address":c.address,"mode":"url","message":"Open Link to review and authorize this account. Check status before retrying."}),
+            json!({"url":url,"address":self.public_address(&c).ok()?,"mode":"url","message":"Open Link to review and authorize this account. Check status before retrying."}),
         )
     }
     pub(crate) fn consent_status(&self, address: &str) -> Result<Value> {

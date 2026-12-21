@@ -21,6 +21,27 @@ pub fn build_router(engine: LinkEngine) -> Router {
     Router::new()
         .route("/api/gateway/bridge", get(crate::mcp::combine::describe))
         .route("/v1/device", post(crate::workspace::device_action))
+        .route(
+            "/v1/library",
+            post(
+                |State(e): State<LinkEngine>, Json(v): Json<Value>| async move {
+                    to_api_response(e.library_action(&v).await)
+                },
+            ),
+        )
+        .route(
+            "/client/v1/library",
+            post(
+                |State(e): State<LinkEngine>,
+                 axum::Extension(a): axum::Extension<crate::workspace::Actor>,
+                 Json(v): Json<Value>| async move {
+                    let Ok(scoped) = e.acting(a) else {
+                        return StatusCode::FORBIDDEN.into_response();
+                    };
+                    to_api_response(scoped.library_action(&v).await)
+                },
+            ),
+        )
         .route("/client/v1/tui", get(client_tui))
         .route("/client/v1/apps/{id}", get(client_tools))
         .route("/client/v1/tools/{op}", post(client_call))
@@ -298,6 +319,23 @@ async fn mcp_post_handler(
                 .into_response();
         }
     };
+    let seen = crate::library::clients::Observation::http(&engine, &route, &headers, &payload);
+    let response = mcp_dispatch(engine.clone(), route.clone(), options, headers, payload).await;
+    if response.status().is_success()
+        && let Some(seen) = seen
+    {
+        seen.finish_http(&engine, &route, response.headers());
+    }
+    response
+}
+
+async fn mcp_dispatch(
+    engine: LinkEngine,
+    route: String,
+    options: HashMap<String, String>,
+    headers: HeaderMap,
+    payload: Value,
+) -> Response {
     if crate::mcp::modern::selected(&payload)
         || headers
             .get("mcp-protocol-version")
@@ -903,7 +941,9 @@ fn to_api_response(res: Result<Value, String>) -> axum::response::Response {
     match res {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => {
-            let status = if e.contains("not found") {
+            let status = if e == "Forbidden" {
+                StatusCode::FORBIDDEN
+            } else if e.contains("not found") {
                 StatusCode::NOT_FOUND
             } else if e.contains("Conflict") {
                 StatusCode::CONFLICT
@@ -970,6 +1010,10 @@ async fn client_tui(
         identity: json!({"subject":actor.subject,"device":actor.device,"role":actor.role,"profile":actor.profile,
             "workspace":actor.workspace,"deviceId":actor.device_id}),
         requesters: Default::default(),
+        library: match e.library_summary() {
+            Ok(v) => v,
+            Err(_) => return StatusCode::FORBIDDEN.into_response(),
+        },
         apps,
         accounts: vec![],
         activity: vec![],

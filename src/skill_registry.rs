@@ -469,6 +469,66 @@ pub(crate) fn search(c: &Connection, query: &str) -> Result<Vec<Value>> {
 }
 
 impl LinkEngine {
+    /// The skill and its audience become visible in a single commit. Recheck
+    /// the requester and effective grant surface under the same write lock.
+    pub(crate) fn publish_team_copy(&self, d: &Value, team: &str) -> Result<Value> {
+        if self.actor.is_some() || self.scope.is_some() || d["subject"] == "local" {
+            return Err("An independent workspace owner must review this copy.".into());
+        }
+        let Request::Import {
+            name,
+            files,
+            expected,
+        } = serde_json::from_value(d["input"].clone()).map_err(|_| "Invalid copy")?
+        else {
+            return Err("Invalid copy".into());
+        };
+        if expected.as_deref() != Some("*") || files.len() != 1 || files[0].path != "SKILL.md" {
+            return Err("Share only the reviewed instructions.".into());
+        }
+        let tree = validate(&name, files)?;
+        let binding = d["requester"].as_str().ok_or("Missing author")?;
+        let (key, _) = binding.split_once(':').ok_or("Missing author")?;
+        let mut db = self.db.lock();
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let requester = crate::workspace::actor(&tx, key)?;
+        if requester.policy.binding != binding
+            || requester.subject != d["subject"]
+            || !requester.groups.iter().any(|g| g == team)
+            || !requester.policy.allows("admin", "publish")
+        {
+            return Err("Author access changed.".into());
+        }
+        let target = format!("standalone/{name}");
+        if tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM workspace_rules WHERE effect='allow'
+             AND ((kind='skill' AND target=?) OR (kind='source' AND target='standalone')))",
+                [&target],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(err)?
+        {
+            return Err("Conflict: audience changed.".into());
+        }
+        let result = publish(&tx, &name, Some("*"), Some(tree), "team-copy")?;
+        // An existing deny must survive; insertion failure rolls back the publication.
+        tx.execute(
+            "INSERT INTO workspace_rules(principal,kind,target,effect) VALUES(?,'skill',?,'allow')",
+            params![format!("group:{team}"), target],
+        )
+        .map_err(|_| "Conflict: team grant already set")?;
+        tx.execute("UPDATE policy_versions SET revision=revision+1 WHERE device IN (
+            SELECT id FROM workspace_devices WHERE subject IN (SELECT subject FROM workspace_membership WHERE team=?))",[team]).map_err(err)?;
+        crate::audit::change(&tx, Some(&requester), "skills", "team-copy")?;
+        crate::audit::change(&tx, None, "policy", "grant-skill")?;
+        tx.commit().map_err(err)?;
+        self.gateway.auth.changed();
+        Ok(result)
+    }
+
     pub fn registry(&self, request: Request) -> Result<Value> {
         self.registry_source(request, "directory")
     }

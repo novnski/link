@@ -16,6 +16,7 @@ pub mod gateway;
 pub mod http;
 pub mod ids;
 mod keys;
+mod library;
 mod limits;
 pub mod mcp;
 pub(crate) mod outbound;

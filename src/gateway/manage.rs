@@ -271,6 +271,21 @@ impl LinkEngine {
             tx.execute("INSERT INTO apps(id,slug,name,kind,active_deployment,created_at,updated_at) VALUES(?,?,?,'saved-mcp',?,?,?)",params![app_id,slug,label,crate::ids::new_deployment_id(),now,now]).map_err(err)?;
             tx.execute("INSERT INTO gateway_connections(address,app_id,public,sealed,generation) VALUES(?,?,?,?,?)",params![address,app_id,public,sealed,generation]).map_err(err)?;
         }
+        crate::library::note_service(
+            &tx,
+            &c,
+            &private.config,
+            (op == "add").then(|| {
+                self.audit
+                    .added_by
+                    .as_deref()
+                    .unwrap_or_else(|| self.actor.as_ref().map_or("local", |a| a.subject.as_str()))
+            }),
+        )?;
+        if op == "edit" {
+            tx.execute("DELETE FROM employee_logins WHERE address=?", [&address])
+                .map_err(err)?;
+        }
         if let Some(tools) = staged {
             Self::replace_tools_in(&tx, &c, tools)?
         }

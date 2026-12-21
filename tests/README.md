@@ -36,10 +36,14 @@ The additional journey uses a private tmux socket. It resolves an approval creat
 
 ## Unified terminal and Mac journeys
 
+The connection-first journey starts a personal gateway without a client, observes legacy and modern requests over stdio and HTTP, uses a second HTTPS gateway to review a skill copy and checks provider and policy effects. The terminal icon test compares PNG bytes in a private pseudo-terminal, checks text fallback and verifies that disabling icons removes only Link’s graphics. Both write sanitized JSON receipts. The [browser journey](../docs/console.md#verify-and-measure) also measures the rendered grid, hit targets, field and focus contrast, text spacing, reduced motion and keyboard access.
+
 Use stable Rust, Python 3.11 or later, OpenSSL and tmux. The terminal journey drives a compiled binary in temporary homes. It verifies provider counts, the installed client’s MCP results, permission changes, explicit approvals, Unicode editing, mouse input, resize and recovery. The JSON report names the sanitized ANSI captures in a sibling `.screens` directory.
 
 ```sh
 cargo +stable build --locked
+python3 tests/connection_first_e2e.py target/debug/mlink target/connection-first-e2e.json
+python3 tests/terminal_icons_e2e.py target/debug/mlink target/terminal-icons-e2e.json
 python3 tests/unified_tui_e2e.py target/debug/mlink target/unified-tui.json
 ```
 
@@ -52,7 +56,7 @@ python3 tests/desktop_e2e.py target/debug/mlink "$app" target/native-e2e.json
 LINK_TEST_DESKTOP="$app" python3 tests/final_e2e.py target/debug/mlink target/legacy-desktop.json
 ```
 
-The Mac journey opens real windows against a synthetic provider and signed-in workspace, verifies native mouse and keyboard input, compares access with the terminal and records window captures. For footprint limits and comparison with the original renderer see [the measurement guide](../desktop/bench/README.md).
+The Mac journey opens real windows against a synthetic provider and signed-in workspace, verifies native mouse and keyboard input, measures alignment and compares access with the terminal. It covers sign-in, a first catalog preview with no saved tools, manual setup, personal and paired catalogs, owner confirmation and independent publication review. Its capture records include window sizes and SHA-256 digests. For footprint limits and comparison with the original renderer see [the measurement guide](../desktop/bench/README.md).
 
 ## Reproduce release checks
 
