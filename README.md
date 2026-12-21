@@ -70,6 +70,8 @@ export PATH="$PWD/target/release:$PATH"
 
 Use `brew upgrade novnski/tap/link` or reinstall with `npm install -g @novnski/link@latest`. Stop the service first on Windows. Restart the gateway after updating.
 
+To run a shared gateway on one Linux server, follow the [Docker Compose and Caddy guide](deploy/compose/README.md). It covers one-time setup, pairing, persistent storage, upgrades and recovery.
+
 Moving from the old `link` executable? Your profile stays in `~/.link`. Follow the [upgrade guide](docs/operations.md#upgrade-the-cli) to update saved commands and macOS login jobs.
 
 </details>

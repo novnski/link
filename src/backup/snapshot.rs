@@ -114,7 +114,7 @@ fn secrets(db: &Connection, vault: &Vault) -> Result<usize> {
     }
     Ok(count)
 }
-pub(super) fn verify(dir: &Path, vault: &Vault) -> Result<usize> {
+pub(crate) fn verify(dir: &Path, vault: &Vault) -> Result<usize> {
     options(dir)?;
     for db in databases(dir)? {
         let con = source(&dir.join(db))?;

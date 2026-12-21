@@ -121,6 +121,10 @@ Run `python3 tests/sync_e2e.py target/debug/mlink target/sync-e2e.json`. The tes
 
 Run `python3 tests/backup_e2e.py target/debug/mlink target/backup-e2e.json`. This holds an authenticated write open between two SQLite operations, cancels one backup, tests a multi-block archive and restores into a clean home. It verifies database rows, actual provider access, authorization resets, environment keys, handoff and rollback. On a Mac with an unlocked login keychain add `--keychain` to verify recovery under a new native keychain identity. The test removes its one temporary key and never publishes an archive.
 
+## Verify explicit volume initialization and readiness
+
+Run `python3 tests/installation_e2e.py target/debug/mlink target/installation-e2e.json`. The process must refuse absent and mismatched secrets, unexpected volumes and second writers. The Linux job also runs `python3 tests/compose_e2e.py target/compose-e2e.json` against isolated Docker resources. To reuse a locally built image append its tag. The test binds HTTPS only on loopback, checks a streamed approval prompt, restarts on the original volume, exercises rollback and restores a separate new volume. Never supply an existing production project or volume.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

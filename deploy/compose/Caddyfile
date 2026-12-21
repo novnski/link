@@ -1,0 +1,16 @@
+{
+    admin off
+    auto_https disable_redirects
+    skip_install_trust
+    log default {
+        output discard
+    }
+}
+https://{$LINK_HOST} {
+    import /etc/caddy/https.caddy
+    reverse_proxy gateway:4312 {
+        header_up -Forwarded
+        header_up -X-Forwarded-For
+        flush_interval 5ms
+    }
+}

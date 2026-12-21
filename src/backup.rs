@@ -1,7 +1,7 @@
 //! Offline recovery and short, coordinated snapshots. Credentials stay under
 //! the original vault key. The archive has its own separately stored key.
 mod archive;
-mod snapshot;
+pub(crate) mod snapshot;
 use crate::{
     cli::{clients::private_write, daemon},
     config::Config,

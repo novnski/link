@@ -12,6 +12,10 @@ On macOS, first put the executable in a stable location. Run `mlink service inst
 
 The desktop reads the running gateway's endpoint and local bearer. It does not serve requests or open the credential database. See [desktop controls](../desktop/README.md). The terminal uses the active gateway when present. For a disposable offline app workspace, use `mlink --data-dir /path/to/scratch --standalone tui`.
 
+## Host the shared gateway
+
+See the [single-host Compose guide](../deploy/compose/README.md) for an isolated control plane, pinned storage identity, HTTPS, scoped invitations and tested restore commands. `LINK_ENCRYPTION_KEY_FILE` accepts a private file holding the 64-digit hexadecimal key and conflicts with an environment key. Set `LINK_INSTALLATION_ID` only for an explicitly initialized or adopted persistent installation.
+
 ## Serve behind a TLS proxy
 
 Leave both settings unset for the local gateway. To publish selected routes, point a TLS reverse proxy at a **private** listener and set both values before starting `mlink serve`.

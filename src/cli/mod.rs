@@ -1,6 +1,7 @@
 pub(crate) mod clients;
 pub mod daemon;
 pub(crate) mod gateway;
+pub(crate) mod installation;
 #[cfg(target_os = "macos")]
 mod launchd;
 pub(crate) mod remotes;
@@ -73,6 +74,11 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
+    /// Initialize or verify a persistent gateway on the private host
+    Installation {
+        #[command(subcommand)]
+        action: installation::Action,
+    },
     /// Encrypt, inspect, verify or recover a local gateway installation
     Backup {
         #[command(subcommand)]
@@ -701,6 +707,13 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         }
     };
 
+    if let Commands::Installation { action } = command {
+        if cli.remote.is_some() || cli.server.is_some() {
+            return Err("Use installation on the private gateway host".into());
+        }
+        print_json(&installation::run(&config, action).await?);
+        return Ok(());
+    }
     if let Commands::Backup { action } = command {
         if cli.remote.is_some() || cli.server.is_some() {
             return Err("Use backup on the local installation".into());
@@ -708,6 +721,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         print_json(&crate::backup::run(&config, action)?);
         return Ok(());
     }
+    installation::check(&config)?;
     if let Commands::Remote { action } = command {
         if cli.remote.is_some() || cli.server.is_some() || cli.standalone {
             return Err("Configure remotes without target overrides".into());

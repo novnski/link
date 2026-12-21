@@ -118,6 +118,9 @@ jobs:
       - name: Verify consistent backup, recovery and migration
         if: runner.os != 'Windows'
         run: python tests/backup_e2e.py target/debug/mlink target/backup-e2e.json
+      - name: Verify explicit volume initialization and readiness
+        if: runner.os != 'Windows'
+        run: python tests/installation_e2e.py target/debug/mlink target/installation-e2e.json
       - name: Save sanitized end-to-end receipts
         if: always()
         uses: actions/upload-artifact@v4
@@ -125,4 +128,31 @@ jobs:
           name: link-e2e-${{ runner.os }}
           path: target/*-e2e.json
           if-no-files-found: ignore
+          retention-days: 7
+
+  compose:
+    name: Compose · Linux TLS recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build the actual non-root image
+        run: docker build -t link-gateway:smoke .
+      - name: Verify Caddy streaming, replacement volumes and recovery
+        run: |
+          mkdir -p target
+          python tests/compose_e2e.py target/compose-e2e.json link-gateway:smoke
+      - name: Save the sanitized deployment receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: link-compose-linux
+          path: target/compose-e2e.json
+          if-no-files-found: error
           retention-days: 7

@@ -110,6 +110,15 @@ impl Config {
     }
 
     pub fn load_profile_options(&mut self) -> Result<(), String> {
+        if let Some(file) = std::env::var_os("LINK_ENCRYPTION_KEY_FILE") {
+            if self.encryption_key_hex.is_some() {
+                return Err("Choose one encryption key source".into());
+            }
+            let key = crate::cli::installation::secret(Path::new(&file))?;
+            crate::crypto::Vault::from_hex(&key)
+                .map_err(|_| "Expected 64 hexadecimal digits in the vault key file")?;
+            self.encryption_key_hex = Some(key);
+        }
         self.public_origin = crate::gateway::origin::PublicOrigin::load()?;
         let path = self.data_dir.join("profile.json");
         if path.exists() {

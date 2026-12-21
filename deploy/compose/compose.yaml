@@ -1,0 +1,74 @@
+name: link
+services:
+  gateway:
+    image: ${LINK_IMAGE:?Set LINK_IMAGE to a locally built or pinned Link image}
+    user: "10001:10001"
+    init: true
+    restart: unless-stopped
+    command: ["serve"]
+    stop_grace_period: 45s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:mode=1777,size=64m"]
+    environment:
+      LINK_DATA_DIR: /data/profile
+      LINK_BIND: 0.0.0.0
+      LINK_PORT: "4312"
+      LINK_INSTALLATION_ID: ${LINK_INSTALLATION_ID:?Pin an installation ID}
+      LINK_PUBLIC_URL: ${LINK_PUBLIC_URL:?Set the canonical HTTPS origin}
+      LINK_TRUSTED_PROXIES: ${LINK_SUBNET:-172.29.172}.254
+      LINK_GATEWAY_TOKEN_FILE: /run/secrets/owner
+      LINK_ENCRYPTION_KEY_FILE: /run/secrets/vault
+    secrets: [owner, vault]
+    volumes:
+      - gateway-state:/data
+    networks: [private]
+    healthcheck:
+      test: ["CMD", "mlink", "installation", "ready"]
+      start_period: 4s
+      interval: 5s
+      timeout: 4s
+      retries: 6
+    logging: &limited
+      driver: local
+      options:
+        max-size: "5m"
+        max-file: "2"
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      gateway:
+        condition: service_healthy
+    ports:
+      - "${LINK_HTTPS_BIND:-443}:443"
+    environment:
+      LINK_HOST: ${LINK_HOST:?Set a DNS hostname without a port}
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:mode=1777,size=32m"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./${LINK_TLS_POLICY:-public}.caddy:/etc/caddy/https.caddy:ro
+      - certificates:/data
+      - proxy-config:/config
+    networks:
+      private:
+        ipv4_address: ${LINK_SUBNET:-172.29.172}.254
+    logging: *limited
+networks:
+  private:
+    ipam:
+      config:
+        - subnet: ${LINK_SUBNET:-172.29.172}.0/24
+volumes:
+  gateway-state:
+    name: ${LINK_VOLUME:-link-production-data}
+  certificates: {}
+  proxy-config: {}
+secrets:
+  owner:
+    file: ${LINK_SECRETS:?Set a protected absolute directory}/owner.token
+  vault:
+    file: ${LINK_SECRETS:?Set a protected absolute directory}/vault.key
