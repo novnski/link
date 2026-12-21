@@ -168,7 +168,9 @@ class Gateway:
         self.kind, self.exe, self.home, self.count = kind, exe, home, count
         self.port = free_port()
         self.base = "http://127.0.0.1:" + str(self.port)
-        self.token = secrets.token_urlsafe(40)
+        # Match the same 54 byte bearer size for both clients. A leading dash
+        # is interpreted as a new flag by the reference CLI.
+        self.token = "bench_" + secrets.token_hex(24)
         self.env = {
             "HOME": str(home),
             "PATH": "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
@@ -263,7 +265,10 @@ class Gateway:
         monitor.start()
         try:
             for _ in range(600):
-                check(p.poll() is None, "early exit")
+                check(
+                    p.poll() is None,
+                    (self.kind, "early exit before handshake", p.returncode),
+                )
                 try:
                     c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=0.5)
                     c.connect()

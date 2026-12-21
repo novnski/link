@@ -188,6 +188,10 @@ docker run --rm --network none --entrypoint /bin/sh link-local -ec 'test "$(id -
 
 For a bind-mounted profile, give UID 10001 access to the intended directory before starting the container.
 
+## Opt-in matched comparison
+
+See the [local comparison method](../docs/benchmarks/README.md) for pinned installations, first connection and restart, multi-provider requests, scoped denials, simultaneous subscriptions and per-process memory accounting. The [published measurements](../docs/benchmarks/2026-12-21/results.md) are generated from synthetic receipts and kept out of routine CI.
+
 ## Larger discovery workload
 
 ```sh

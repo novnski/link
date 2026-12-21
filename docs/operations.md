@@ -504,6 +504,8 @@ For a registered OAuth public client, add an `oauth` object with `issuer`, `auth
 
 ## Scoped stdio providers
 
+A personal, loopback-only gateway can retain two recently used stdio children for up to ten seconds after a call. A third evicts the least recently used idle child. This reduces process launches when a task alternates between two providers. See the [measurements and memory tradeoff](benchmarks/README.md). Shared gateways require a [reviewed container companion](../deploy/providers/README.md) for command providers and keep the tighter isolation rules.
+
 Use `--allow-read /absolute/project`, `--allow-write /absolute/output` and `--no-network` with `apps import-mcp`. For saved connections use `processScope` with `allowedReadPaths`, `allowedWritePaths` and `allowNetwork`. Include required runtime directories for interpreters outside system paths. The profile cannot overlap a granted directory. Existing definitions without a scope remain unscoped. An explicit `--unscoped` or `{"mode":"off"}` disables isolation.
 
 macOS uses sandbox-exec. Linux requires Bubblewrap at `/usr/bin/bwrap`. A requested scope fails closed if the platform cannot apply it. The isolated provider test is `python3 tests/stdio_e2e.py target/release/mlink target/stdio.json`. It measures 300 calls across six clients, checks process reuse and waits for idle exit.

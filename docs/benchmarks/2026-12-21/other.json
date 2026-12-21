@@ -1,0 +1,163 @@
+{
+  "preChange": {
+    "revision": "8efeaffac689c8b1b1421ae8ced10b9e277e136b",
+    "executable": "04535b7aa5792f12e944694efd44c073578ee5a9769433b43089fec0e23f6389",
+    "catalogs": {
+      "1000": {
+        "providerStarts": {
+          "n": 6,
+          "median": 28.0,
+          "p95": 28,
+          "min": 28,
+          "max": 28,
+          "stdev": 0.0
+        },
+        "multi": {
+          "n": 72,
+          "median": 20.259,
+          "p95": 23.036,
+          "min": 18.62,
+          "max": 27.25,
+          "stdev": 1.423
+        },
+        "revisit": {
+          "n": 72,
+          "median": 19.588,
+          "p95": 22.109,
+          "min": 18.121,
+          "max": 30.443,
+          "stdev": 1.716
+        },
+        "peakPhysicalTree": {
+          "n": 6,
+          "median": 21783644.0,
+          "p95": 24053008,
+          "min": 19743584,
+          "max": 24053008,
+          "stdev": 1869634.32
+        }
+      },
+      "300": {
+        "providerStarts": {
+          "n": 6,
+          "median": 28.0,
+          "p95": 28,
+          "min": 28,
+          "max": 28,
+          "stdev": 0.0
+        },
+        "multi": {
+          "n": 72,
+          "median": 19.854,
+          "p95": 23.783,
+          "min": 18.038,
+          "max": 26.177,
+          "stdev": 1.505
+        },
+        "revisit": {
+          "n": 72,
+          "median": 19.334,
+          "p95": 22.394,
+          "min": 18.141,
+          "max": 26.679,
+          "stdev": 1.48
+        },
+        "peakPhysicalTree": {
+          "n": 6,
+          "median": 16728952.0,
+          "p95": 24413480,
+          "min": 16237432,
+          "max": 24413480,
+          "stdev": 3469296.505
+        }
+      }
+    }
+  },
+  "desktop": {
+    "case": "separate Link GPUI operator journey, no reference client",
+    "servers": 13,
+    "tools": 300,
+    "peak_physical": 14959528,
+    "final_physical": 12780480,
+    "sampled_rss_peak": 88260608,
+    "within_budget": true,
+    "closed_normally": true
+  },
+  "additionalLinkMixedSearch": {
+    "300": {
+      "n": 1000,
+      "before_discovery_kib": 5104,
+      "after_discovery_kib": 7968,
+      "idle_loaded_profile_kib": 4496,
+      "after_search_kib": 6544,
+      "clients": 4,
+      "tools": 300,
+      "cold_ms": 1.26,
+      "median_ms": 1.14,
+      "p95_ms": 1.81
+    },
+    "1000": {
+      "n": 1000,
+      "before_discovery_kib": 5088,
+      "after_discovery_kib": 13632,
+      "idle_loaded_profile_kib": 4608,
+      "after_search_kib": 7040,
+      "clients": 4,
+      "tools": 1000,
+      "cold_ms": 2.66,
+      "median_ms": 1.83,
+      "p95_ms": 3.29
+    }
+  },
+  "independentHomes": {
+    "result": "pass",
+    "timingMs": {
+      "gatewayAndFirstPublisher": 438,
+      "secondMachineFirstRead": 162,
+      "total": 45178
+    },
+    "scenarios": {
+      "automatic-sync": "pass",
+      "client-installers": "pass",
+      "cloudflare-host": "unsupported",
+      "combined-hybrid-endpoint": "pass",
+      "conflict-survives-force": "pass",
+      "consent-callback-and-reauthorization": "pass",
+      "durable-browser-approval": "pass",
+      "existing-profile-upgrade": "pass",
+      "hosted-clients": "unsupported",
+      "independent-review": "pass",
+      "interrupted-backup-rollback": "pass",
+      "local-and-shared-read": "pass",
+      "mcp-actor-identity": "pass",
+      "multi-round-input": "pass",
+      "nested-and-batched-routing": "pass",
+      "no-hidden-tools-or-skill-metadata": "pass",
+      "no-private-fallback-after-revocation": "pass",
+      "no-restored-approval": "pass",
+      "offline-start": "pass",
+      "old-approval-rejected-after-new-pairing": "pass",
+      "only-intended-accounts": "pass",
+      "openapi-graphql-identity": "pass",
+      "package-upgrade": "pass",
+      "pending-snapshot": "pass",
+      "private-packages": "pass",
+      "private-read-survives-reconnect": "pass",
+      "private-tailnet": "unsupported",
+      "public-dns": "unsupported",
+      "reference-only-refresh": "pass",
+      "release-journey": "pass",
+      "remote-only-reads": "pass",
+      "removal-and-quarantine": "pass",
+      "restore-never-revives-old-session": "pass",
+      "same-name-distinct-inventories": "pass",
+      "second-device": "pass",
+      "silent-renewal": "pass",
+      "subscriptions": "pass",
+      "targeted-credential-rotation": "pass",
+      "two-protocols-three-tool-surfaces": "pass",
+      "upstream-content": "pass",
+      "work-limits": "pass"
+    }
+  }
+}
