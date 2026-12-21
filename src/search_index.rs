@@ -139,7 +139,11 @@ impl LinkEngine {
         last.push('*');
         let db = self.db.lock();
         let mut stmt=db.prepare_cached("SELECT path, -bm25(tool_search_fts,0.0,10.0,5.0,5.0,3.0,1.5,1.0) FROM tool_search_fts WHERE tool_search_fts MATCH ?1").map_err(|e|e.to_string())?;
-        stmt.query_map([terms.join(" AND ")], |row| Ok((row.get(0)?, row.get(1)?)))
+        let mut expression = terms.join(" AND ");
+        if self.actor.is_some() {
+            expression = format!("-account_labels : ({expression})");
+        }
+        stmt.query_map([expression], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(|e| e.to_string())?
             .collect::<rusqlite::Result<HashMap<_, _>>>()
             .map_err(|e| e.to_string())

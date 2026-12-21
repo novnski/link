@@ -124,7 +124,7 @@ pub async fn resources(e: &LinkEngine, wanted: Option<&str>) -> Result<Value, St
             continue;
         };
         for tool in m.tools {
-            if !e.includes(&app, Some(&tool.name)) {
+            if !e.permitted_tool(&app, &tool) {
                 continue;
             }
             let Some(uri) = tool.annotations["_meta"]["ui"]["resourceUri"]

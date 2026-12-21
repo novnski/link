@@ -1378,7 +1378,7 @@ impl LinkEngine {
             .list_apps()
             .map_err(|e| e.to_string())?
             .into_iter()
-            .filter(|a| self.includes(a, None))
+            .filter(|a| self.app_skills(a))
             .collect::<Vec<_>>();
 
         // Read single skill or file
@@ -1390,6 +1390,9 @@ impl LinkEngine {
             } else {
                 app_slug
             };
+            if !self.skill_allowed(normalized_slug, skill_name) {
+                return Err("Skill not found".into());
+            }
             let app = apps
                 .iter()
                 .find(|a| a.slug == normalized_slug)
@@ -1479,6 +1482,9 @@ impl LinkEngine {
                         .clone()
                         .unwrap_or_else(|| "dpl_builtin".to_string());
                     for s in &manifest.skills {
+                        if !self.skill_allowed(&app.slug, &s.name) {
+                            continue;
+                        }
                         out_skills.push(json!({
                             "app": { "id": app.id, "name": app.name, "slug": app.slug },
                             "name": s.name,
@@ -1495,6 +1501,9 @@ impl LinkEngine {
                             } else {
                                 format!("tools-{}", r.path.replace('.', "-"))
                             };
+                            if !self.skill_allowed(&app.slug, &rname) {
+                                continue;
+                            }
                             out_skills.push(json!({
                                 "app": { "id": app.id, "name": app.name, "slug": app.slug },
                                 "name": rname,
@@ -1601,7 +1610,7 @@ impl LinkEngine {
 
             for tool in search_rows.iter() {
                 if crate::mcp::extensions::app_only(&tool.annotations)
-                    || !self.includes(app, Some(&tool.name))
+                    || !self.permitted_tool(app, tool)
                 {
                     continue;
                 }
@@ -1751,7 +1760,7 @@ impl LinkEngine {
             if let Ok(manifest) = self.load_app_manifest(app).await {
                 for t in manifest.tools {
                     if crate::mcp::extensions::app_only(&t.annotations)
-                        || !self.includes(app, Some(&t.name))
+                        || !self.permitted_tool(app, &t)
                     {
                         continue;
                     }
@@ -2113,6 +2122,10 @@ impl LinkEngine {
         request_id: &str,
         response: ResumeResponse,
     ) -> Result<Value, String> {
+        self.revalidate()?;
+        if self.actor.as_ref().is_some_and(|a| a.role == "service") && response.action == "accept" {
+            return Err("A service cannot approve an interaction".into());
+        }
         if !matches!(response.action.as_str(), "accept" | "decline" | "cancel")
             || response.content.as_ref().is_some_and(|v| !v.is_object())
         {
@@ -3302,6 +3315,9 @@ impl LinkEngine {
     }
 
     pub(crate) fn account_labels_for_app(&self, app_id: &str) -> Vec<String> {
+        if self.actor.is_some() {
+            return vec![];
+        }
         let Ok(links) = self.db.list_account_links(app_id) else {
             return Vec::new();
         };

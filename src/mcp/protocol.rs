@@ -28,6 +28,21 @@ pub async fn handle_mcp_payload(engine: &LinkEngine, payload: Value) -> Option<V
 }
 
 async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
+    if engine.actor.is_none() {
+        return dispatch_one(engine, req).await;
+    }
+    let id = req.get("id").cloned();
+    if engine.revalidate().is_err() {
+        return id.map(|id| rpc_error(id, -32001, "Access changed"));
+    }
+    let result = dispatch_one(engine, req).await;
+    if engine.revalidate().is_err() {
+        return id.map(|id| rpc_error(id, -32001, "Access changed"));
+    }
+    result
+}
+
+async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
     let id = req.get("id").cloned();
     let method = match req.get("method").and_then(|v| v.as_str()) {
         Some(m) => m,

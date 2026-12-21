@@ -168,11 +168,18 @@ impl LinkEngine {
     }
     pub(crate) fn scope_id(&self) -> &str {
         if let Some(actor) = &self.actor {
-            return &actor.credential_id;
+            return &actor.policy.binding;
         }
         self.scope.as_ref().map_or("", |s| s.id.as_str())
     }
     pub(crate) fn includes(&self, app: &AppRecord, tool: Option<&str>) -> bool {
+        self.profile_includes(app, tool)
+            && self.actor.as_ref().is_none_or(|a| match tool {
+                Some(op) => a.policy.allows("tool", &format!("{}.{op}", app.slug)),
+                None => a.policy.potential(&app.slug),
+            })
+    }
+    pub(crate) fn profile_includes(&self, app: &AppRecord, tool: Option<&str>) -> bool {
         self.scope.as_ref().is_none_or(|s| {
             app.kind != "builtin"
                 && s.allow.iter().any(|m| {
@@ -193,6 +200,7 @@ impl LinkEngine {
         name: &str,
         offload: bool,
     ) -> Result<(), String> {
+        self.revalidate()?;
         if !self.includes(app, Some(name)) {
             return Err("Forbidden: tool outside profile".into());
         }

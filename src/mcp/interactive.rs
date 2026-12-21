@@ -164,10 +164,17 @@ pub async fn native_http(
                 .unwrap()
                 .insert(k.clone(), reply);
             let answer = if tx.send(frame).await.is_ok() {
-                tokio::time::timeout(Duration::from_secs(900), receive)
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
+                tokio::select! {
+                    value=receive=>value.ok(),
+                    _=tokio::time::sleep(Duration::from_secs(900))=>None,
+                    _=tx.closed()=>None,
+                    _=async{
+                        loop{
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                            if engine.revalidate().is_err(){break}
+                        }
+                    }, if engine.actor.is_some()=>None
+                }
             } else {
                 None
             };

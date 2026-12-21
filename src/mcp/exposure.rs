@@ -64,8 +64,7 @@ pub(super) async fn catalog(engine: &LinkEngine) -> Result<Catalog, String> {
         };
         manifest.tools.sort_by(|a, b| a.name.cmp(&b.name));
         for t in manifest.tools {
-            if super::extensions::app_only(&t.annotations) || !engine.includes(&app, Some(&t.name))
-            {
+            if super::extensions::app_only(&t.annotations) || !engine.permitted_tool(&app, &t) {
                 continue;
             }
             let full = format!("{}.{}", app.slug, t.name);

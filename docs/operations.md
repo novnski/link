@@ -68,6 +68,33 @@ Deliver an invitation privately. A client exchanges it once with `POST /v1/pair`
 - `mlink workspace rotate DEVICE_ID` issues a replacement without extending expiry. `revoke DEVICE_ID` revokes one client. `revoke-all NAME` retires every pending invitation and active client. `disable NAME` also disables the subject. `leave NAME --group GROUP` removes membership.
 - `mlink workspace recover` is a private operator action that restores the reserved local owner. If the control credential is lost, first restore access via the protected service configuration. Neither a device credential nor a delegated admin can recover the owner.
 
+## Workspace policy
+
+The local owner grants access. The device's named profile caps the set of apps or saved connections and can restrict them to read-only operations. Grants are additive across member and group, with an explicit deny taking precedence over any allow. Device rules can only narrow access. Service identities cannot accept interactions. Administrative builtins stay outside ordinary scoped catalogs.
+
+```sh
+mlink policy set group:support tool tickets.lookup --effect allow
+mlink policy set group:support skill app/tickets/how-to-triage --effect allow
+mlink policy set member:alex tool tickets.delete --effect deny
+mlink policy list
+mlink policy preview "$device_id" tool tickets.lookup
+mlink policy remove member:alex tool tickets.delete
+```
+
+Use a stable member or group slug, or `device:ID` for a device denial. The preview reports the matched rules, profile and access decision. Provider approval and schema-change checks still apply at dispatch.
+
+| Kind | Target and scope |
+|---|---|
+| tool | Full path without the leading tools. prefix, such as tickets.lookup |
+| app | All present and future tools in an app, excluding unrelated skills |
+| connection | Saved connection address without tools. prefix, including future operations |
+| skill | One app/APP/NAME or standalone/NAME |
+| source | All skills from app/APP or standalone, including future publications |
+| account | Specific account ID, independent of permission to use a tool |
+| admin | A specific delegated function such as review, publish, connections or audit. Requires a corresponding management endpoint. |
+
+Changing a rule, profile or membership invalidates affected devices' pending work and remembered grants. Reconnect and submit a new request after a change. Link cannot recall data or undo calls already delivered to another service. Legacy profile credentials retain their original access. Pair individual devices before relying on per-person controls.
+
 ## Standalone skills
 
 Start with a folder named after the skill. It must contain a UTF-8 SKILL.md with [Agent Skills frontmatter](https://agentskills.io/specification) and instructions. Publish from the local owner account. The registry is private. Named profiles cannot use its administration route. Existing `mlink skills --app example --name guide` and `mlink skills --name execute` keep their meanings.

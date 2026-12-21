@@ -11,6 +11,7 @@ pub mod ids;
 mod keys;
 pub mod mcp;
 pub(crate) mod outbound;
+pub mod policy;
 pub(crate) mod process_scope;
 pub mod profiles;
 pub mod runtime;

@@ -41,7 +41,8 @@ pub(crate) fn init(c: &Connection) -> rusqlite::Result<()> {
         credential TEXT UNIQUE NOT NULL,digest TEXT UNIQUE NOT NULL,
         expires INTEGER NOT NULL,last_used INTEGER,revoked INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS workspace_devices_subject ON workspace_devices(subject);
-    ")
+    ")?;
+    crate::policy::init(c)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -56,6 +57,8 @@ pub struct Actor {
     pub profile: String,
     pub expires_at: i64,
     pub groups: Vec<String>,
+    #[serde(skip)]
+    pub(crate) policy: crate::policy::Policy,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, Debug)]
@@ -126,11 +129,13 @@ pub(crate) fn actor(c: &Connection, id: &str) -> Result<Actor> {
                     profile: r.get(6)?,
                     expires_at: r.get(7)?,
                     groups: vec![],
+                    policy: Default::default(),
                 })
             },
         )
         .map_err(|_| "Inactive device")?;
     a.groups = groups(c, &a.subject)?;
+    a.policy = crate::policy::Policy::load(c, &a)?;
     Ok(a)
 }
 
@@ -194,9 +199,7 @@ impl LinkEngine {
     }
 
     pub(crate) fn acting(&self, a: Actor) -> Result<Self> {
-        let mut scope = self.profile(&a.profile, None)?;
-        // Enrollment sets an upper bound. No existing app becomes shared implicitly.
-        scope.allow.clear();
+        let scope = self.profile(&a.profile, None)?;
         let mut e = self.scoped(scope);
         e.actor = Some(a);
         Ok(e)
