@@ -203,7 +203,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - *node
       - *assets
@@ -217,16 +217,29 @@ jobs:
           file="novnski-link-${TAG#v}.tgz"
           expected="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
           spec="@novnski/link@${TAG#v}"
-          if ! npm view "$spec" dist.integrity >/dev/null 2>&1; then
+          if ! npm view "$spec" dist.integrity --prefer-online >/dev/null 2>&1; then
             npm publish "./$file" --access public --tag "$CHANNEL"
           fi
-          for delay in 0 3 6 12 24 45; do
-            sleep "$delay"
-            actual=$(npm view "$spec" dist.integrity --prefer-online 2>/dev/null || true)
-            if [[ -n "$actual" ]]; then break; fi
+          # npm may accept an upload several minutes before exposing it for install.
+          # Only repeat reads. Never repeat the upload inside the polling loop.
+          deadline=$((SECONDS + 600))
+          while true; do
+            actual=$(npm view "$spec" dist.integrity --prefer-online --fetch-retries=0 --fetch-timeout=12000 2>/dev/null || true)
+            if [[ -n "$actual" && "$actual" != "$expected" ]]; then
+              echo "::error::The registry integrity for $spec differs from the verified release."
+              exit 1
+            fi
+            if [[ "$actual" == "$expected" ]]; then
+              current=$(npm view "@novnski/link@$CHANNEL" version --prefer-online --fetch-retries=0 --fetch-timeout=12000 2>/dev/null || true)
+              if [[ "$current" == "${TAG#v}" ]]; then break; fi
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "::error::Timed out waiting for $spec on $CHANNEL. Check npm visibility before rerunning this job."
+              exit 1
+            fi
+            echo "Waiting for $spec to be available on $CHANNEL"
+            sleep 15
           done
-          test "$actual" = "$expected"
-          test "$(npm view "@novnski/link@$CHANNEL" version)" = "${TAG#v}"
           test "$(npx --yes "$spec" --version)" = "mlink ${TAG#v}"
 
   homebrew:
