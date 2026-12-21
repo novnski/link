@@ -30,7 +30,8 @@ The proxy must validate the incoming host, preserve that authority in Host, repl
 | Route | Internal loopback | Through the configured proxy |
 |---|---|---|
 | GET /health | Local process identity for daemon probes | Readiness only |
-| /api/service, /v1/* and /api/gateway/* | Local service discovery or owner access | Private by default |
+| /api/service, /v1/* and /api/gateway/* | Local service discovery or owner access | Private except for explicit device and member routes below |
+| /v1/pair, /v1/me, /v1/workspace | Operator and enrollment actions | One-time pairing, authenticated device information and restricted delegated management |
 | /mcp and /mcp/whoami | Owner tools and service information | No owner bearer access |
 | /mcp/<profile> | Owner or matching profile | Matching scoped client only |
 | /approve/… and /connect/… | Local capability pages when enabled | One-time review and setup, same-origin POST with CSRF validation |
@@ -43,6 +44,29 @@ Proxy browser links use the public origin. Service records and local MCP bridges
 Use one source for server control. Prefer a private regular file owned by the serving user (0400 or 0600 on Unix), or inject `LINK_GATEWAY_TOKEN` directly into the foreground process. Supply a randomly generated opaque bearer with 32 to 4096 printable non-space ASCII characters. Do not reuse the encryption key or the outbound `LINK_SERVER_TOKEN`. An explicit source supersedes the ordinary gateway.token file. Specifying both explicit sources, an empty value or an unavailable mount stops startup. A direct injected value requires foreground serve. For a managed process use the protected mount.
 
 A fresh local profile creates gateway.token if no override exists. When an override is used Link marks the directory with gateway.external and refuses to fall back to a stale file after a restart. Keep this marker with the profile. To rotate, replace the protected value and restart the service, then verify the old key fails and the new one can read the existing inventory. Restore the previous protected value and restart to undo rotation. For a deliberate return to file storage, stop the service and install a new protected gateway.token before removing the marker. Verify the volume and vault key before starting. A fresh empty directory is a new installation.
+
+## Shared workspace and device pairing
+
+Single-user operation remains the default. Run these commands on the server as its local operator. Use a new test profile before enabling team access. Back up the whole profile before upgrading. To roll back, stop the service, restore the previous full profile and revoke any credentials issued since the restore point before allowing access.
+
+```sh
+mlink workspace init
+mlink profiles create worker --allow example
+mlink workspace add alex
+mlink workspace group support
+mlink workspace join alex --group support
+mlink workspace invite alex --profile worker
+mlink workspace inspect alex
+```
+
+Initialization adds a single workspace with the protected local owner. It preserves the current owner's data and all legacy profile behavior in place. The profile creation command prints a legacy token. Do not distribute it to members. A paired device uses the named profile as an upper bound, and enrollment alone does not grant any tools. Inspect `mlink workspace list` for groups, users, devices and legacy profile credentials. Replace shared legacy tokens by pairing individual devices, granting specific rights and rotating the old tokens.
+
+Deliver an invitation privately. A client exchanges it once with `POST /v1/pair` over the validated TLS connection, providing `invite` and a `device` slug in the JSON body. Save the returned token in protected client storage. The server stores a digest. An authenticated `GET /v1/me` shows the current subject, role, groups, device, profile and expiry. Device tokens can use `/mcp` or their own named endpoint. A delegated admin can list or inspect the roster and add ordinary members and groups via `POST /v1/workspace`. The owner keeps invitations, grants, role creation and recovery private.
+
+- `mlink workspace add NAME --role service` creates a noninteractive identity. Use `--role admin` for the limited directory administrator.
+- Invitations last ten minutes by default. Use `--ttl` for up to 900 seconds and `--lifetime` for a device lifetime from one second to 90 days (30 days by default).
+- `mlink workspace rotate DEVICE_ID` issues a replacement without extending expiry. `revoke DEVICE_ID` revokes one client. `revoke-all NAME` retires every pending invitation and active client. `disable NAME` also disables the subject. `leave NAME --group GROUP` removes membership.
+- `mlink workspace recover` is a private operator action that restores the reserved local owner. If the control credential is lost, first restore access via the protected service configuration. Neither a device credential nor a delegated admin can recover the owner.
 
 ## Standalone skills
 

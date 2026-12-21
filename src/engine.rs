@@ -238,6 +238,7 @@ struct CachedAppCatalog {
 pub struct LinkEngine {
     pub(crate) cancelled: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) scope: Option<crate::profiles::Scope>,
+    pub(crate) actor: Option<crate::workspace::Actor>,
     pub config: Config,
     pub gateway: Arc<crate::gateway::Gateway>,
     pub db: Database,
@@ -287,6 +288,7 @@ impl LinkEngine {
         let (vault, _) = crate::keys::load(&config)?;
 
         let engine = Self {
+            actor: None,
             scope: None,
             cancelled: Default::default(),
             gateway: Arc::new(crate::gateway::Gateway {
@@ -320,6 +322,7 @@ impl LinkEngine {
         let (vault, _) = crate::keys::load(&config)?;
 
         let engine = Self {
+            actor: None,
             scope: None,
             cancelled: Default::default(),
             gateway: Arc::new(crate::gateway::Gateway {

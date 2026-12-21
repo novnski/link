@@ -61,6 +61,10 @@ Run `python3 tests/public_origin_e2e.py target/debug/mlink target/public-origin-
 
 Run `python3 tests/skill_registry_e2e.py target/debug/mlink target/skill-registry-e2e.json`. The journey compares file digests, exercises conflicts and rollback and interrupts a real transaction in a disposable database. The receipt contains only synthetic fixture checks and hashes.
 
+## Verify workspace enrollment and revocation
+
+Run `python3 tests/workspace_e2e.py target/debug/mlink target/workspace-e2e.json`. This journey checks an interrupted upgrade, independent device and service credentials, expiration, rotation and revocation across restarts against a temporary TLS gateway.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

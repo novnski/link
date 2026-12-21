@@ -23,10 +23,12 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 impl LinkEngine {
     pub(crate) fn init_profiles(&self) -> Result<(), String> {
-        self.db.lock().execute_batch("CREATE TABLE IF NOT EXISTS profiles(
+        let c = self.db.lock();
+        c.execute_batch("CREATE TABLE IF NOT EXISTS profiles(
         slug TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, token_hash TEXT NOT NULL, settings TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS profile_members(profile_id TEXT REFERENCES profiles(id) ON DELETE CASCADE,target TEXT NOT NULL,PRIMARY KEY(profile_id,target));
-        CREATE TABLE IF NOT EXISTS remembered(profile TEXT, app TEXT, deployment TEXT,tool TEXT,expires INTEGER,PRIMARY KEY(profile,app,tool));").map_err(err)
+        CREATE TABLE IF NOT EXISTS remembered(profile TEXT, app TEXT, deployment TEXT,tool TEXT,expires INTEGER,PRIMARY KEY(profile,app,tool));").map_err(err)?;
+        crate::workspace::init(&c).map_err(err)
     }
     pub fn profile_control(&self, v: &Value) -> Result<Value, String> {
         let mut db = self.db.lock();
@@ -165,6 +167,9 @@ impl LinkEngine {
         result
     }
     pub(crate) fn scope_id(&self) -> &str {
+        if let Some(actor) = &self.actor {
+            return &actor.credential_id;
+        }
         self.scope.as_ref().map_or("", |s| s.id.as_str())
     }
     pub(crate) fn includes(&self, app: &AppRecord, tool: Option<&str>) -> bool {

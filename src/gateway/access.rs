@@ -154,7 +154,7 @@ pub async fn client(config: &Config, url: &str) -> Result<reqwest::Client> {
     builder.build().map_err(err)
 }
 
-pub async fn guard(State(engine): State<LinkEngine>, req: Request, next: Next) -> Response {
+pub async fn guard(State(engine): State<LinkEngine>, mut req: Request, next: Next) -> Response {
     let external = match &engine.config.public_origin {
         Some(public) => match public.external(&req, engine.config.port) {
             Ok(external) => external,
@@ -205,12 +205,29 @@ pub async fn guard(State(engine): State<LinkEngine>, req: Request, next: Next) -
                 | "/api/oauth/connected"
                 | "/api/oauth/failed"
         );
-    if !public && let Some(key) = engine.gateway.access.as_ref() {
+    let pairing = req.method() == axum::http::Method::POST && req.uri().path() == "/v1/pair";
+    if !public
+        && !pairing
+        && let Some(key) = engine.gateway.access.as_ref()
+    {
         let raw = headers
             .get("authorization")
             .and_then(|v| v.as_bytes().strip_prefix(b"Bearer "))
             .unwrap_or_default();
-        if (external || !bool::from(raw.ct_eq(key.as_bytes())))
+        if raw.starts_with(b"device_") && !bool::from(raw.ct_eq(key.as_bytes())) {
+            let Ok(actor) = engine.device(raw) else {
+                return StatusCode::UNAUTHORIZED.into_response();
+            };
+            let p = req.uri().path();
+            if !matches!(p, "/mcp" | "/v1/me" | "/v1/workspace")
+                && p.strip_prefix("/mcp/") != Some(&actor.profile)
+            {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            req.extensions_mut().insert(actor);
+        } else if (external
+            || req.uri().path() == "/v1/me"
+            || !bool::from(raw.ct_eq(key.as_bytes())))
             && !req
                 .uri()
                 .path()

@@ -19,6 +19,9 @@ use tokio::net::TcpListener;
 
 pub fn build_router(engine: LinkEngine) -> Router {
     Router::new()
+        .route("/v1/workspace", post(crate::workspace::manage))
+        .route("/v1/pair", post(crate::workspace::pair))
+        .route("/v1/me", get(crate::workspace::me))
         .route("/health", get(health_handler))
         .route(
             "/v1/desk",
@@ -162,6 +165,7 @@ async fn mcp_delete_handler() -> impl IntoResponse {
 async fn profile_mcp(
     State(e): State<LinkEngine>,
     Path(slug): Path<String>,
+    actor: Option<axum::Extension<crate::workspace::Actor>>,
     q: Query<HashMap<String, String>>,
     headers: HeaderMap,
     body: Bytes,
@@ -169,17 +173,24 @@ async fn profile_mcp(
     let Ok(scope) = e.profile(&slug, None) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    mcp_post_handler(State(e.scoped(scope)), q, headers, body)
+    mcp_post_handler(State(e.scoped(scope)), actor, q, headers, body)
         .await
         .into_response()
 }
 
 async fn mcp_post_handler(
     State(mut engine): State<LinkEngine>,
+    actor: Option<axum::Extension<crate::workspace::Actor>>,
     Query(options): Query<HashMap<String, String>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
+    if let Some(axum::Extension(a)) = actor {
+        let Ok(scoped) = engine.acting(a) else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        engine = scoped;
+    }
     if let Some(mode) = options.get("tool_mode") {
         if !matches!(mode.as_str(), "codemode" | "direct" | "per-app") {
             return StatusCode::BAD_REQUEST.into_response();

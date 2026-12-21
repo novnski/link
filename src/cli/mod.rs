@@ -67,6 +67,8 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
+    /// Enroll, inspect and revoke members and devices
+    Workspace(crate::workspace::Command),
     Keys {
         #[arg(value_parser=["status","migrate-to-keychain","export-to-file"])]
         action: String,
@@ -1055,6 +1057,7 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
                 )
                 .await
         }
+        Commands::Workspace(cmd) => engine.workspace_control(None, cmd),
         Commands::Skills {
             action: Some(action),
             ..
@@ -1362,6 +1365,7 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
     let http = crate::gateway::access::client(config, base).await?;
 
     let resp = match cmd {
+        Commands::Workspace(cmd)=>http.post(format!("{base}/v1/workspace")).json(&cmd).send().await,
         Commands::Status => http.get(format!("{base}/v1/status")).send().await,
         Commands::Activity { limit } => {
             http.get(format!("{base}/v1/activity?limit={limit}"))

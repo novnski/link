@@ -252,3 +252,26 @@ class Hub:
             json.dumps(self.evidence, indent=2, sort_keys=True) + "\n"
         )
         print("PASS", len(self.evidence), "checks")
+
+    def workspace(self, action, status=200, **args):
+        return self.admin("/v1/workspace", {"action": action, **args}, status=status)
+
+    def enroll(self, member, device, profile="worker", lifetime=86400):
+        invite = self.workspace(
+            "invite", member=member, profile=profile, lifetime=lifetime
+        )
+        self.canaries.append(invite["invite"])
+        result = self.request(
+            "/v1/pair", {"invite": invite["invite"], "device": device}, remote=True
+        )
+        self.canaries.append(result["token"])
+        return result
+
+    def rpc(self, token, method="tools/list", params=None, endpoint="/mcp", status=200):
+        return self.request(
+            endpoint,
+            {"jsonrpc": "2.0", "id": 17, "method": method, "params": params or {}},
+            remote=True,
+            token=token,
+            status=status,
+        )
