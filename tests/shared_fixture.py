@@ -168,7 +168,7 @@ class Hub:
             c.request(method or ("GET" if body is None else "POST"), path, data, hdr)
             r = c.getresponse()
             content = r.read()
-            if r.status != status:
+            if r.status not in (status if isinstance(status, tuple) else (status,)):
                 raise AssertionError(
                     f"HTTP expected {status}, received {r.status} on /{path.split('/')[1].split('?')[0]}"
                 )

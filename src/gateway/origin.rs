@@ -105,13 +105,15 @@ impl PublicOrigin {
 }
 
 pub fn browser_path(path: &str) -> bool {
-    path.starts_with("/approve/") || path.starts_with("/connect/")
+    path == "/session" || path.starts_with("/approve/") || path.starts_with("/connect/")
 }
 
 pub fn public_route(req: &Request) -> bool {
     let path = req.uri().path();
-    matches!(path, "/v1/pair" | "/v1/me" | "/v1/workspace" | "/v1/audit")
-        || (req.method() == Method::GET && path == "/health")
+    matches!(
+        path,
+        "/v1/pair" | "/v1/me" | "/v1/browser-login" | "/v1/workspace" | "/v1/audit"
+    ) || (req.method() == Method::GET && path == "/health")
         || browser_path(path)
         || path == "/mcp"
         || path

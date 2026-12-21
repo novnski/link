@@ -1,4 +1,4 @@
-//! Capability links are local, short lived and deliberately not persisted.
+//! Browser-only confirmation pages. Capabilities and sessions live in browser.rs.
 use crate::engine::{LinkEngine, ResumeResponse};
 use axum::{
     extract::Request,
@@ -6,13 +6,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
 };
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Mutex};
-
-#[derive(Default)]
-pub struct Pages {
-    pages: Mutex<HashMap<String, (i64, String, Value)>>,
-    answers: Mutex<HashMap<(String, String), (i64, Value)>>,
-}
+use std::collections::HashMap;
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -24,34 +18,6 @@ fn escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 impl LinkEngine {
-    fn capability(&self, kind: &str, data: Value) -> Result<String, String> {
-        if self.config.public_origin.is_none()
-            && !matches!(self.config.host.as_str(), "127.0.0.1" | "localhost")
-        {
-            return Err("Browser links require a loopback gateway".into());
-        }
-        let mut map = self.gateway.pages.pages.lock().unwrap();
-        map.retain(|_, v| v.0 > now());
-        if map.len() >= 256 {
-            return Err("Too many open browser requests".into());
-        }
-        let path = format!("/{kind}/{}", hex::encode(rand::random::<[u8; 24]>()));
-        map.insert(
-            path.clone(),
-            (
-                now() + 600000,
-                hex::encode(rand::random::<[u8; 24]>()),
-                data,
-            ),
-        );
-        let base = self
-            .config
-            .public_origin
-            .as_ref()
-            .map(|v| v.base.clone())
-            .unwrap_or_else(|| format!("http://127.0.0.1:{}", self.config.port));
-        Ok(format!("{base}{path}"))
-    }
     pub fn connect_link(&self, input: &Value) -> Result<Value, String> {
         let app = self
             .db
@@ -111,6 +77,15 @@ impl LinkEngine {
         if let Ok(link) = self.capability("approve", {
             let mut data = json!(p);
             data["profile"] = json!(self.scope_id());
+            data["deployment"] = json!(
+                self.db
+                    .get_app(&p.app)
+                    .ok()
+                    .flatten()
+                    .and_then(|a| a.active_deployment)
+            );
+            data["subject"] = json!(self.actor.as_ref().map_or("local", |a| &a.subject));
+            data["accounts"] = json!(self.aliases(&p.app));
             data
         }) {
             let result = &mut r["result"];
@@ -118,15 +93,8 @@ impl LinkEngine {
             result["content"][0]["text"] = json!(result["structuredContent"].to_string());
         }
     }
-    pub fn browser_result(&self, id: &str) -> Option<Value> {
-        let mut answers = self.gateway.pages.answers.lock().ok()?;
-        answers.retain(|_, v| v.0 > now());
-        answers
-            .remove(&(self.scope_id().into(), id.into()))
-            .map(|v| v.1)
-    }
 }
-fn page(html: String) -> Response {
+pub(crate) fn page(html: String) -> Response {
     let mut response=Html(format!(r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Link · Review request</title><style>body{{font:16px system-ui;margin:8vh auto;max-width:36rem;padding:1rem;color:#152941}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;background:#eff4f6;padding:1rem}}button,input,textarea{{font:inherit;padding:.65rem;border:1px solid #889bab;border-radius:.4rem;margin:.35rem}}input,textarea{{display:block;width:90%}}button{{cursor:pointer;background:#164e57;color:white}}</style><strong>LINK · REVIEW REQUEST</strong>{html}<p>One use only. Expires in ten minutes.</p></html>"#)).into_response();
     for (key, val) in [
         ("cache-control", "no-store"),
@@ -156,19 +124,77 @@ pub async fn serve(e: LinkEngine, req: Request, external: bool) -> Response {
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Some((until, token, d)) = e.gateway.pages.pages.lock().unwrap().get(&path).cloned() else {
-        return StatusCode::GONE.into_response();
-    };
-    if until <= now() {
-        return StatusCode::GONE.into_response();
+    if path == "/session" {
+        if !external || !e.shared() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        return crate::browser::login(e, req).await;
     }
     let approval = path.starts_with("/approve/");
+    let (viewer, session_id) = if e.shared() {
+        match e.browser_user(req.headers()) {
+            Ok(current) => current,
+            Err(status) => {
+                let mut page=page("<h1>Sign in required</h1><p><a href=\"/session\">Sign in to Link</a> and open this page again.</p>".into());
+                *page.status_mut() = status;
+                return page;
+            }
+        }
+    } else {
+        (e.clone(), String::new())
+    };
+    if let Some(actor) = &viewer.actor
+        && (!approval || !actor.policy.allows("admin", "review"))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some((until, d)) = e.pending_page(&path) else {
+        return StatusCode::GONE.into_response();
+    };
+    let token = crate::ids::sha256_hex(
+        format!("{}:{session_id}", d["nonce"].as_str().unwrap_or_default()).as_bytes(),
+    );
+    if approval {
+        let owner = d["profile"].as_str().unwrap_or_default();
+        let Ok(requester) = e.request_owner(owner) else {
+            return StatusCode::GONE.into_response();
+        };
+        if let (Some(a), Some(b)) = (&viewer.actor, &requester.actor)
+            && a.subject == b.subject
+        {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        let id = d["requestId"].as_str().unwrap_or_default();
+        if !requester
+            .list_pending_approvals()
+            .iter()
+            .any(|p| p.request_id == id)
+        {
+            let mut response=page("<h1>Request ended</h1><p>Check the upstream outcome before starting a new request.</p>".into());
+            *response.status_mut() = StatusCode::GONE;
+            return response;
+        }
+        if !e
+            .db
+            .get_app(d["app"].as_str().unwrap_or_default())
+            .ok()
+            .flatten()
+            .is_some_and(|app| json!(app.active_deployment) == d["deployment"])
+        {
+            return StatusCode::GONE.into_response();
+        }
+    }
     if req.method() == "GET" {
         let title = escape(d["target"].as_str().unwrap_or_default());
         let mut html = format!(
             "<h1>{title}</h1><form method=post><input type=hidden name=csrf value=\"{token}\">"
         );
         if approval {
+            html += &format!(
+                "<p>Requested by {} · Accounts {}</p>",
+                escape(d["subject"].as_str().unwrap_or("local")),
+                escape(&d["accounts"].to_string())
+            );
             html += &format!(
                 "<p>{}</p><pre>{}</pre>",
                 escape(d["message"].as_str().unwrap_or("")),
@@ -206,14 +232,15 @@ pub async fn serve(e: LinkEngine, req: Request, external: bool) -> Response {
     if form.get("csrf") != Some(&token) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if e.gateway
-        .pages
-        .pages
-        .lock()
-        .unwrap()
-        .remove(&path)
-        .is_none()
+    if approval
+        && !matches!(
+            form.get("action").map(String::as_str),
+            Some("accept" | "session" | "decline" | "cancel")
+        )
     {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if !e.claim_page(&path) {
         return StatusCode::GONE.into_response();
     }
     if approval {
@@ -227,7 +254,7 @@ pub async fn serve(e: LinkEngine, req: Request, external: bool) -> Response {
             },
             None => None,
         };
-        let result = e
+        let result = viewer
             .user_decide(
                 id,
                 ResumeResponse {
@@ -242,13 +269,17 @@ pub async fn serve(e: LinkEngine, req: Request, external: bool) -> Response {
             )
             .await;
         if let Ok(r) = result {
-            let mut answers = e.gateway.pages.answers.lock().unwrap();
-            answers.retain(|_, v| v.0 > now());
-            if answers.len() < 128 {
-                answers.insert(
-                    (d["profile"].as_str().unwrap_or_default().into(), id.into()),
-                    (until, r),
-                );
+            if r["status"] == "unavailable" {
+                return StatusCode::GONE.into_response();
+            }
+            if e.store_answer(d["profile"].as_str().unwrap_or_default(), id, until, &r)
+                .is_err()
+            {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Decision processed. Verify the provider outcome before retrying.",
+                )
+                    .into_response();
             }
             return page("<h1>Decision recorded</h1>".into());
         }

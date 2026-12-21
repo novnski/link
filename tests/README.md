@@ -77,6 +77,10 @@ Run `python3 tests/binding_e2e.py target/debug/mlink target/binding-e2e.json`. T
 
 Run `python3 tests/audit_e2e.py target/debug/mlink target/audit-e2e.json`. The fixture uses a separate requester and local reviewer, a paginated audit-only reader, synthetic canaries and an interrupted audit store. It checks both batch and JS execution.
 
+## Verify durable browser reviews and role changes
+
+Run `python3 tests/review_e2e.py target/debug/mlink target/review-e2e.json`. The real HTTPS fixture races two decisions, restarts the gateway, rotates privileges, redeploys a target and verifies an independent provider write count. No forms, cookies or URLs are included in the receipt.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

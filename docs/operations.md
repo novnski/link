@@ -299,9 +299,13 @@ Use the desktop workspace (⌘J) or `mlink approvals list` to review requests. S
 
 The authenticated `/v1/diagnostics` endpoint reports discovery times and recent activity metadata without payloads. It does not probe providers. Set `LINK_ACTIVITY=off` to disable recording and omit prior activity from diagnostics.
 
-## Local browser review
+## Browser review
 
-Use `tools.link.accounts.createConnectLink` with the app slug, requirement, scope and method. Give the resulting local link to the account owner. Only the browser submits credentials. For interactive decisions use `/mcp?elicitation_mode=browser`. Open the returned approval URL, review the redacted input and choose an action. A subsequent MCP resume with just the request ID collects the result once. Links expire after ten minutes and are valid only on the loopback gateway.
+Use `tools.link.accounts.createConnectLink` with the app slug, requirement, scope and method. Give the resulting local link to the account owner. Only the browser submits credentials. For interactive decisions use `/mcp?elicitation_mode=browser`. Open the returned approval URL, review the redacted input and choose an action. A subsequent MCP resume with just the request ID collects the result once. Links expire after ten minutes, use the configured public origin when enabled, and become unusable after a single decision.
+
+Initialized workspaces require an authenticated browser on HTTPS. Obtain a private one-time code with `mlink browser-login` from the operator console or an authorized device. Open the returned /session page and submit the code within two minutes. Never put a code in a URL or an agent message. A secure host-only cookie lasts 15 minutes. To review a colleague's request, grant the reviewer `admin review` and have them sign in independently. A requester cannot review their own action through a member session. Account setup for the operator uses the operator session.
+
+GET previews are inert. A POST must come from the same origin with a matching form nonce. Direct actions and one-time results are sealed in SQLite across normal restarts. A lost code-mode stack ends the request. Check the external outcome before starting over. An expired request, changed deployment, removed grant or superseded device needs a fresh review. To invalidate outstanding browser access, revoke the device or rotate the operator credential. Keep browser paths, codes, cookies and form bodies out of proxy logs.
 
 ## Native prompts and remembered approvals
 

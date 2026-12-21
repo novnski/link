@@ -78,6 +78,8 @@ pub enum Commands {
     Policy(crate::policy::Command),
     /// Export bounded, redacted workspace audit events
     Audit(crate::audit::Export),
+    /// Generate a short-lived browser sign-in code
+    BrowserLogin,
     Keys {
         #[arg(value_parser=["status","migrate-to-keychain","export-to-file"])]
         action: String,
@@ -1073,6 +1075,7 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
         }
         Commands::Workspace(cmd) => engine.workspace_control(None, cmd),
         Commands::Policy(cmd) => engine.policy_control(cmd).await,
+        Commands::BrowserLogin => Err("Browser login requires the running gateway".into()),
         Commands::Audit(cmd) => engine.audit_export(cmd),
         Commands::Skills {
             action: Some(action),
@@ -1381,6 +1384,7 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
     let http = crate::gateway::access::client(config, base).await?;
 
     let resp = match cmd {
+        Commands::BrowserLogin=>http.post(format!("{base}/v1/browser-login")).json(&json!({})).send().await,
         Commands::Audit(cmd)=>http.get(format!("{base}/v1/audit")).query(&cmd).send().await,
         Commands::Policy(cmd)=>http.post(format!("{base}/v1/policy")).json(&cmd).send().await,
         Commands::Binding{file}=>http.post(format!("{base}/v1/bindings")).json(&read_json_input(None,Some(&file))?).send().await,

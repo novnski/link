@@ -19,6 +19,7 @@ use tokio::net::TcpListener;
 
 pub fn build_router(engine: LinkEngine) -> Router {
     Router::new()
+        .route("/v1/browser-login", post(crate::browser::issue))
         .route("/v1/audit", get(crate::audit::handler))
         .route(
             "/v1/bindings",
@@ -126,6 +127,7 @@ pub async fn serve(engine: LinkEngine) -> Result<(), String> {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             cleanup.list_pending_approvals();
+            let _ = crate::browser::prune(&cleanup.db.lock());
         }
     });
 

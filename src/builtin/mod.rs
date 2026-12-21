@@ -207,7 +207,7 @@ pub fn builtin_tools() -> Vec<DiscoveredTool> {
         tool(
             "accounts.createConnectLink",
             "mutation",
-            "Create a one-use local account setup page.",
+            "Create a one-use account setup page on the configured gateway.",
             json!({"type":"object","properties":{"app":{"type":"string"},"requirement":{"type":"string"},"scope":{"type":"string"},"method":{"type":"string"}},"required":["app","requirement"]}),
         ),
         tool(

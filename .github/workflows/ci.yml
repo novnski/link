@@ -87,6 +87,9 @@ jobs:
       - name: Verify private audit export and mandatory records
         if: runner.os != 'Windows'
         run: python tests/audit_e2e.py target/debug/mlink target/audit-e2e.json
+      - name: Verify durable browser reviews and role changes
+        if: runner.os != 'Windows'
+        run: python tests/review_e2e.py target/debug/mlink target/review-e2e.json
       - name: Save sanitized end-to-end receipts
         if: runner.os != 'Windows' && always()
         uses: actions/upload-artifact@v4

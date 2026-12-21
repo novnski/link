@@ -2192,8 +2192,18 @@ impl LinkEngine {
         response: ResumeResponse,
     ) -> Result<Value, String> {
         self.revalidate()?;
-        if self.actor.as_ref().is_some_and(|a| a.role == "service") && response.action == "accept" {
-            return Err("A service cannot approve an interaction".into());
+        if self.actor.is_some()
+            && response.action == "accept"
+            && self.audit.reviewer.is_none()
+            && (self.actor.as_ref().is_some_and(|a| a.role == "service")
+                || self
+                    .pending
+                    .lock()
+                    .unwrap()
+                    .get(request_id)
+                    .is_some_and(|p| p.summary.status == "approval-required"))
+        {
+            return Err("Complete this approval in a separate reviewer session".into());
         }
         if !matches!(response.action.as_str(), "accept" | "decline" | "cancel")
             || response.content.as_ref().is_some_and(|v| !v.is_object())
