@@ -104,10 +104,13 @@ pub async fn serve(engine: LinkEngine) -> Result<(), String> {
     });
 
     let app = build_router(engine);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .map_err(|e| format!("HTTP server error: {e}"))
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .map_err(|e| format!("HTTP server error: {e}"))
 }
 
 async fn shutdown_signal() {

@@ -42,6 +42,8 @@ impl Agent {
     }
     fn ctl(&self, args: &[&str]) -> Result<bool, String> {
         Ok(Command::new("/bin/launchctl")
+            .env_remove("LINK_GATEWAY_TOKEN")
+            .env_remove("LINK_GATEWAY_TOKEN_FILE")
             .args(args)
             .output()
             .map_err(io)?

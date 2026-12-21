@@ -231,6 +231,8 @@ Command-line flags take precedence over environment variables.
 - `LINK_PORT` (default: `4312`)
 - `LINK_SERVER` (connect CLI to a remote Link server URL)
 - `LINK_SERVER_TOKEN` (bearer for an explicitly configured server)
+- `LINK_PUBLIC_URL` and `LINK_TRUSTED_PROXIES` (optional [HTTPS proxy boundary](docs/operations.md#serve-behind-a-tls-proxy))
+- `LINK_GATEWAY_TOKEN_FILE` or `LINK_GATEWAY_TOKEN` (private control credential supplied to the server)
 - `LINK_ALLOW_PRIVATE_HOSTS` (comma-separated exact hosts or IPs for deliberate private HTTP connections, empty by default)
 - `LINK_ACTIVITY=off` (disable local call history, set by the macOS login service)
 - `LINK_APPROVALS` (alias `LINK_APPROVAL_MODE`, `model` | `automatic`, default: `model`)

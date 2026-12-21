@@ -31,7 +31,14 @@ fn native(id: &str, set: Option<&str>) -> Result<Option<String>, String> {
     if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
         return Err(LOCKED.into());
     }
-    let cmd = || Command::new("/usr/bin/secret-tool");
+    let cmd = || {
+        let mut cmd = Command::new("/usr/bin/secret-tool");
+        cmd.env_remove("LINK_GATEWAY_TOKEN")
+            .env_remove("LINK_GATEWAY_TOKEN_FILE")
+            .env_remove("LINK_ENCRYPTION_KEY")
+            .env_remove("LINK_SERVER_TOKEN");
+        cmd
+    };
     if let Some(s) = set {
         let mut child = cmd()
             .args([

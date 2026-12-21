@@ -627,6 +627,8 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             return Err("The desktop client uses a local Link profile".into());
         }
         let status = std::process::Command::new("/usr/bin/open")
+            .env_remove("LINK_GATEWAY_TOKEN")
+            .env_remove("LINK_GATEWAY_TOKEN_FILE")
             .args(["-a", "/Applications/Link.app", "--env"])
             .arg(format!("LINK_DATA_DIR={}", config.data_dir.display()))
             .status()

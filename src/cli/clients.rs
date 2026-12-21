@@ -154,6 +154,8 @@ async fn verify(entry: &Value) -> Result<(), String> {
             cmd.arg(arg.as_str().ok_or("invalid argument")?);
         }
         let mut child = cmd
+            .env_remove("LINK_GATEWAY_TOKEN")
+            .env_remove("LINK_GATEWAY_TOKEN_FILE")
             .env_remove("LINK_SERVER")
             .env_remove("EXECUTOR_SERVER")
             .kill_on_drop(true)

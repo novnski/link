@@ -49,6 +49,11 @@ pub async fn start_daemon(config: &Config) -> Result<Value, String> {
 
     let exe =
         std::env::current_exe().map_err(|e| format!("Cannot resolve current executable: {e}"))?;
+    if std::env::var_os("LINK_GATEWAY_TOKEN").is_some() {
+        return Err(
+            "Use mlink serve or a protected LINK_GATEWAY_TOKEN_FILE for background startup".into(),
+        );
+    }
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg("serve")
         .arg("--key-storage")

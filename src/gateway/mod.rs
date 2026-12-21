@@ -3,6 +3,7 @@ pub mod access;
 pub mod auth;
 mod manage;
 pub mod migrate;
+pub mod origin;
 mod providers;
 pub mod routes;
 pub mod sessions;

@@ -162,6 +162,10 @@ pub async fn open_url(url: &str) -> Result<()> {
             .stderr(Stdio::null())
             .kill_on_drop(true);
     }
+    cmd.env_remove("LINK_GATEWAY_TOKEN")
+        .env_remove("LINK_GATEWAY_TOKEN_FILE")
+        .env_remove("LINK_ENCRYPTION_KEY")
+        .env_remove("LINK_SERVER_TOKEN");
     let status = tokio::time::timeout(Duration::from_secs(8), cmd.status())
         .await
         .map_err(|_| "browser_timeout")?

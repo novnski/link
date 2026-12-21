@@ -69,6 +69,9 @@ jobs:
       - name: Remove the old Homebrew version and reconnect
         if: runner.os != 'Windows'
         run: python tests/upgrade_e2e.py target/debug/mlink target/upgrade-e2e.json
+      - name: Verify shared gateway through a disposable HTTPS proxy
+        if: runner.os != 'Windows'
+        run: python tests/public_origin_e2e.py target/debug/mlink target/public-origin-e2e.json
       - name: Save sanitized end-to-end receipts
         if: runner.os != 'Windows' && always()
         uses: actions/upload-artifact@v4

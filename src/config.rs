@@ -26,6 +26,7 @@ impl std::str::FromStr for ApprovalMode {
 
 #[derive(Debug, Clone)]
 pub struct Config {
+    pub public_origin: Option<crate::gateway::origin::PublicOrigin>,
     pub data_dir: PathBuf,
     pub key_storage: String,
     pub private_hosts: Vec<String>,
@@ -76,6 +77,7 @@ impl Config {
         let encryption_key_hex = env_first(&["LINK_ENCRYPTION_KEY", "EXECUTOR_ENCRYPTION_KEY"]);
 
         Self {
+            public_origin: None,
             data_dir,
             key_storage: env_first(&["LINK_KEY_STORAGE"]).unwrap_or_else(|| "auto".into()),
             private_hosts: env_first(&["LINK_ALLOW_PRIVATE_HOSTS"])
@@ -106,6 +108,7 @@ impl Config {
     }
 
     pub fn load_profile_options(&mut self) -> Result<(), String> {
+        self.public_origin = crate::gateway::origin::PublicOrigin::load()?;
         let path = self.data_dir.join("profile.json");
         if path.exists() {
             let settings: serde_json::Value = serde_json::from_slice(

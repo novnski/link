@@ -15,7 +15,27 @@ fn path(config: &Config) -> std::path::PathBuf {
 }
 
 pub fn read_token(config: &Config) -> Result<Option<String>> {
-    let file = path(config);
+    let direct = std::env::var_os("LINK_GATEWAY_TOKEN");
+    let mount = std::env::var_os("LINK_GATEWAY_TOKEN_FILE");
+    if direct.is_some() && mount.is_some() {
+        return Err("Choose one gateway token source".into());
+    }
+    if let Some(value) = direct {
+        return valid_token(value.into_string().map_err(|_| "Invalid gateway token")?).map(Some);
+    }
+    let mounted = mount.is_some();
+    let file = mount
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| path(config));
+    if !mounted
+        && config
+            .data_dir
+            .join("gateway.external")
+            .try_exists()
+            .map_err(err)?
+    {
+        return Err("Missing injected server credential".into());
+    }
     match fs::symlink_metadata(&file) {
         Ok(meta) => {
             if !meta.is_file() {
@@ -28,15 +48,22 @@ pub fn read_token(config: &Config) -> Result<Option<String>> {
                     return Err("Gateway token must be private to the current user (0600)".into());
                 }
             }
-            let token = fs::read_to_string(file).map_err(err)?.trim().to_string();
-            if token.len() < 32 || !token.bytes().all(|b| b.is_ascii_graphic()) {
-                return Err("Invalid gateway token".into());
+            if meta.len() > 4098 {
+                return Err("Invalid gateway token file".into());
             }
-            Ok(Some(token))
+            let token = fs::read_to_string(file).map_err(|_| "Cannot read gateway credential")?;
+            valid_token(token.trim_end_matches(['\r', '\n']).to_owned()).map(Some)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if !mounted && e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(err(e)),
     }
+}
+
+fn valid_token(token: String) -> Result<String> {
+    if !(32..=4096).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("Invalid gateway token".into());
+    }
+    Ok(token)
 }
 
 pub fn install_token(config: &Config, token: &str) -> Result<()> {
@@ -60,7 +87,31 @@ pub fn install_token(config: &Config, token: &str) -> Result<()> {
 }
 pub fn protect(config: &Config) -> Result<()> {
     config.ensure_dirs().map_err(err)?;
-    if read_token(config)?.is_none() {
+    if let Some(secret) = read_token(config)? {
+        let injected = std::env::var_os("LINK_GATEWAY_TOKEN").is_some()
+            || std::env::var_os("LINK_GATEWAY_TOKEN_FILE").is_some();
+        if config.encryption_key_hex.as_deref() == Some(secret.as_str())
+            || injected
+                && std::env::var("LINK_SERVER_TOKEN").ok().as_deref() == Some(secret.as_str())
+        {
+            return Err("Use different secrets for control, clients and encryption".into());
+        }
+        if injected {
+            let marker = config.data_dir.join("gateway.external");
+            if !marker.try_exists().map_err(err)? {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(marker)
+                    .map_err(err)?
+                    .sync_all()
+                    .map_err(err)?;
+            }
+        }
+    } else {
+        if config.public_origin.is_some() && config.db_path().exists() {
+            return Err("Missing gateway credential for existing remote data".into());
+        }
         install_token(config, &hex::encode(rand::random::<[u8; 32]>()))?;
     }
     Ok(())
@@ -104,11 +155,24 @@ pub async fn client(config: &Config, url: &str) -> Result<reqwest::Client> {
 }
 
 pub async fn guard(State(engine): State<LinkEngine>, req: Request, next: Next) -> Response {
-    if req.uri().path().starts_with("/approve/") || req.uri().path().starts_with("/connect/") {
-        return crate::web::serve(engine, req).await;
+    let external = match &engine.config.public_origin {
+        Some(public) => match public.external(&req, engine.config.port) {
+            Ok(external) => external,
+            Err(status) => return status.into_response(),
+        },
+        None => false,
+    };
+    if external && !super::origin::public_route(&req) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if super::origin::browser_path(req.uri().path()) {
+        return crate::web::serve(engine, req, external).await;
+    }
+    if external && req.uri().path() == "/health" {
+        return axum::Json(serde_json::json!({"status":"ready"})).into_response();
     }
     let headers = req.headers();
-    if headers.contains_key("origin") {
+    if !external && headers.contains_key("origin") {
         return StatusCode::FORBIDDEN.into_response();
     }
     let host = headers
@@ -116,7 +180,8 @@ pub async fn guard(State(engine): State<LinkEngine>, req: Request, next: Next) -
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let port = engine.config.port;
-    if engine.gateway.access.is_some()
+    if !external
+        && engine.gateway.access.is_some()
         && matches!(
             engine.config.host.as_str(),
             "127.0.0.1" | "::1" | "localhost"
@@ -145,7 +210,7 @@ pub async fn guard(State(engine): State<LinkEngine>, req: Request, next: Next) -
             .get("authorization")
             .and_then(|v| v.as_bytes().strip_prefix(b"Bearer "))
             .unwrap_or_default();
-        if !bool::from(raw.ct_eq(key.as_bytes()))
+        if (external || !bool::from(raw.ct_eq(key.as_bytes())))
             && !req
                 .uri()
                 .path()

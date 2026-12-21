@@ -12,6 +12,38 @@ On macOS, first put the executable in a stable location. Run `mlink service inst
 
 The desktop reads the running gateway's endpoint and local bearer. It does not serve requests or open the credential database. See [desktop controls](../desktop/README.md). The terminal uses the active gateway when present. For a disposable offline app workspace, use `mlink --data-dir /path/to/scratch --standalone tui`.
 
+## Serve behind a TLS proxy
+
+Leave both settings unset for the local gateway. To publish selected routes, point a TLS reverse proxy at a **private** listener and set both values before starting `mlink serve`.
+
+```sh
+export LINK_PUBLIC_URL=https://link.example.com
+export LINK_TRUSTED_PROXIES=127.0.0.1
+export LINK_GATEWAY_TOKEN_FILE=/run/secrets/link-control
+mlink serve
+```
+
+Use the canonical lowercase HTTPS origin, including a non-default external port when needed. The trusted list takes comma-separated individual peer IPs. Restrict the listener to the proxy and trusted local users. In a container network, use the actual source address of the TLS proxy. IP trust does not protect an exposed backend on its own.
+
+The proxy must validate the incoming host, preserve that authority in Host, replace X-Forwarded-Host with the same authority, replace X-Forwarded-Proto with `https`, strip Forwarded and preserve the browser Origin. Rewrite or remove any other client-provided forwarding headers. Link checks the immediate socket peer. It never takes an external link's origin from request headers. Keep capability paths, query strings and credentials out of access logs.
+
+| Route | Internal loopback | Through the configured proxy |
+|---|---|---|
+| GET /health | Local process identity for daemon probes | Readiness only |
+| /api/service, /v1/* and /api/gateway/* | Local service discovery or owner access | Private by default |
+| /mcp and /mcp/whoami | Owner tools and service information | No owner bearer access |
+| /mcp/<profile> | Owner or matching profile | Matching scoped client only |
+| /approve/… and /connect/… | Local capability pages when enabled | One-time review and setup, same-origin POST with CSRF validation |
+| Provider callback and other metadata | Existing local routes | Private until a remote handler explicitly enables a route |
+
+Proxy browser links use the public origin. Service records and local MCP bridges keep the internal URL. An unexpected host, untrusted peer or foreign Origin fails closed. Never give a public client the owner credential. For installations with untrusted users, require a separate authenticated review policy before sharing browser links.
+
+### Server credential rotation
+
+Use one source for server control. Prefer a private regular file owned by the serving user (0400 or 0600 on Unix), or inject `LINK_GATEWAY_TOKEN` directly into the foreground process. Supply a randomly generated opaque bearer with 32 to 4096 printable non-space ASCII characters. Do not reuse the encryption key or the outbound `LINK_SERVER_TOKEN`. An explicit source supersedes the ordinary gateway.token file. Specifying both explicit sources, an empty value or an unavailable mount stops startup. A direct injected value requires foreground serve. For a managed process use the protected mount.
+
+A fresh local profile creates gateway.token if no override exists. When an override is used Link marks the directory with gateway.external and refuses to fall back to a stale file after a restart. Keep this marker with the profile. To rotate, replace the protected value and restart the service, then verify the old key fails and the new one can read the existing inventory. Restore the previous protected value and restart to undo rotation. For a deliberate return to file storage, stop the service and install a new protected gateway.token before removing the marker. Verify the volume and vault key before starting. A fresh empty directory is a new installation.
+
 ## Upgrade the CLI
 
 Link's executable changed from `link` to `mlink`. The application, profile path, keychain identity, login job label and MCP server name are unchanged. Use the same profile and port throughout. Stop the service and back up the complete private profile before upgrading. If you still use the old binary, invoke it by its known absolute path to avoid the system `link` command.

@@ -25,7 +25,9 @@ fn escape(s: &str) -> String {
 }
 impl LinkEngine {
     fn capability(&self, kind: &str, data: Value) -> Result<String, String> {
-        if !matches!(self.config.host.as_str(), "127.0.0.1" | "localhost") {
+        if self.config.public_origin.is_none()
+            && !matches!(self.config.host.as_str(), "127.0.0.1" | "localhost")
+        {
             return Err("Browser links require a loopback gateway".into());
         }
         let mut map = self.gateway.pages.pages.lock().unwrap();
@@ -42,7 +44,13 @@ impl LinkEngine {
                 data,
             ),
         );
-        Ok(format!("http://127.0.0.1:{}{path}", self.config.port))
+        let base = self
+            .config
+            .public_origin
+            .as_ref()
+            .map(|v| v.base.clone())
+            .unwrap_or_else(|| format!("http://127.0.0.1:{}", self.config.port));
+        Ok(format!("{base}{path}"))
     }
     pub fn connect_link(&self, input: &Value) -> Result<Value, String> {
         let app = self
@@ -119,7 +127,7 @@ impl LinkEngine {
     }
 }
 fn page(html: String) -> Response {
-    let mut response=Html(format!(r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Link · Local request</title><style>body{{font:16px system-ui;margin:8vh auto;max-width:36rem;padding:1rem;color:#152941}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;background:#eff4f6;padding:1rem}}button,input,textarea{{font:inherit;padding:.65rem;border:1px solid #889bab;border-radius:.4rem;margin:.35rem}}input,textarea{{display:block;width:90%}}button{{cursor:pointer;background:#164e57;color:white}}</style><strong>LINK · LOCAL REQUEST</strong>{html}<p>One use only. Expires in ten minutes.</p></html>"#)).into_response();
+    let mut response=Html(format!(r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Link · Review request</title><style>body{{font:16px system-ui;margin:8vh auto;max-width:36rem;padding:1rem;color:#152941}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;background:#eff4f6;padding:1rem}}button,input,textarea{{font:inherit;padding:.65rem;border:1px solid #889bab;border-radius:.4rem;margin:.35rem}}input,textarea{{display:block;width:90%}}button{{cursor:pointer;background:#164e57;color:white}}</style><strong>LINK · REVIEW REQUEST</strong>{html}<p>One use only. Expires in ten minutes.</p></html>"#)).into_response();
     for (key, val) in [
         ("cache-control", "no-store"),
         ("referrer-policy", "no-referrer"),
@@ -132,10 +140,14 @@ fn page(html: String) -> Response {
     }
     response
 }
-pub async fn serve(e: LinkEngine, req: Request) -> Response {
+pub async fn serve(e: LinkEngine, req: Request, external: bool) -> Response {
     let path = req.uri().path().to_owned();
     let expected = format!("127.0.0.1:{}", e.config.port);
-    if !matches!(e.config.host.as_str(), "127.0.0.1" | "localhost")
+    if external {
+        if req.method() == "POST" && !req.headers().contains_key("origin") {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    } else if !matches!(e.config.host.as_str(), "127.0.0.1" | "localhost")
         || req.headers().get("host").and_then(|v| v.to_str().ok()) != Some(&expected)
         || req
             .headers()

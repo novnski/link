@@ -53,6 +53,10 @@ python3 tests/service_e2e.py target/release/mlink --launchd --output target/laun
 
 For the installed desktop, open a disposable profile and verify connection search, a tool override, a changed connection default and restoration through Inherit. Verify the effective result independently with `mlink access` before and after tool discovery. Close the last window and check the original gateway PID is still ready.
 
+## Public origin and server secret
+
+Run `python3 tests/public_origin_e2e.py target/debug/mlink target/public-origin-e2e.json` with OpenSSL on PATH. The fixture uses a disposable test CA, two loopback listeners, the real gateway, scoped MCP calls, browser preview and POST, and a controlled secret rotation. The JSON receipt omits raw links, private paths and secret values. Run service_e2e.py and transport_e2e.py alongside it to check local clients.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.
