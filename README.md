@@ -110,9 +110,9 @@ mlink auth status
 mlink tui
 ```
 
-Open **Connections** with `6`. Use `/` to filter, the arrow keys to switch panes, and Enter to inspect a tool. Press `p` to set access or `?` for all shortcuts.
+In the [unified terminal](docs/terminal.md) built from this source, Home shows pending requests and sign-in problems. Press `2` for Connections, `/` to find anything or `?` for shortcuts. Press `8` for Apps & Tools, `9` for Execute and `0` for Accounts. The v0.2.1 package has the earlier tab layout with Connections on `6`.
 
-On macOS, `mlink desktop` opens the separately installed Link.app. The desktop and terminal share the gateway's access rules and sign-in state. Native app imports appear in **Apps & Tools** and `mlink apps list`.
+On macOS, [build the SwiftUI app](desktop/README.md) and open `desktop/target/Link.app`. Once installed in Applications, `mlink desktop` opens it. The desktop and terminal share the gateway's access rules and sign-in state. Native app imports appear in **Apps & Tools** and `mlink apps list`.
 
 ### 3. Build a TypeScript tool
 

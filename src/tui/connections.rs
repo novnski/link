@@ -1,609 +1,407 @@
-//! Connection browser for the shared Link gateway.
+//! Scoped service and tool views, with the gateway's current policy and authorization state.
 use super::*;
-use tokio::sync::mpsc::{Receiver, Sender, channel};
-const MODES: [(&str, &str); 4] = [
+use views::{contains, count, human, rows, val};
+
+pub(super) const MODES: [(&str, &str); 4] = [
     ("approve", "Always run"),
     ("ask", "Require approval"),
     ("block", "Blocked"),
     ("inherit", "Inherit"),
 ];
-
-fn policy(val: &Value) -> &'static str {
+pub(super) fn policy(value: &Value) -> &'static str {
     MODES
         .iter()
-        .find(|(key, _)| val == key)
-        .map(|(_, name)| *name)
-        .unwrap_or("Inherit")
+        .find(|(name, _)| value == name)
+        .map_or("Inherit", |v| v.1)
 }
-fn clean(v: &Value) -> String {
-    v.as_str()
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect()
+pub(super) fn paused(s: &Value) -> bool {
+    matches!(
+        val(&s["auth"], "state"),
+        "expired" | "failed" | "sign_in_required" | "waiting_for_browser" | "exchanging"
+    )
+}
+pub(super) fn status(s: &Value) -> &'static str {
+    if s["reviewState"] == "quarantined" {
+        "Quarantined"
+    } else if s["auth"]["pendingUntil"].is_string() {
+        "Waiting for sign-in"
+    } else if paused(s) {
+        "Sign in needed"
+    } else if s["toolCount"] == 0 {
+        "No tools"
+    } else {
+        "Connected"
+    }
+}
+pub(super) fn reason(s: &Value) -> &'static str {
+    match val(&s["auth"], "state") {
+        "expired" => "Your sign-in expired. Reconnect to resume.",
+        "waiting_for_browser" | "exchanging" => "Complete your sign-in in the browser.",
+        "sign_in_required" => "Sign in to use this service.",
+        _ => "The last sign-in attempt failed. Try again.",
+    }
 }
 fn timestamp(v: &Value) -> String {
     v.as_str()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
-        .unwrap_or_else(|| "—".to_string())
+        .map(|t| t.to_utc().format("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_else(|| "Not recorded".into())
 }
-fn frame_box(title: impl Into<String>, active: bool) -> Block<'static> {
-    Block::default()
-        .borders(Borders::ALL)
-        .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(Style::default().fg(if active {
-            Color::LightCyan
-        } else {
-            Color::DarkGray
-        }))
-        .title(Span::styled(
-            format!(" {} ", title.into()),
-            Style::default().fg(if active {
-                Color::LightCyan
-            } else {
-                Color::Gray
-            }),
-        ))
-}
-fn draw_list(
-    frame: &mut Frame,
-    area: Rect,
-    items: Vec<ListItem>,
-    selected: usize,
-    title: String,
-    active: bool,
-) {
-    let mut state = ListState::default();
-    if !items.is_empty() {
-        state.select(Some(selected));
-    }
-    frame.render_stateful_widget(
-        List::new(items)
-            .block(frame_box(title, active))
-            .highlight_symbol("› ")
-            .highlight_style(
-                Style::default()
-                    .bg(if active {
-                        Color::Rgb(39, 69, 99)
-                    } else {
-                        Color::Rgb(40, 45, 55)
-                    })
-                    .add_modifier(Modifier::BOLD),
-            ),
-        area,
-        &mut state,
-    );
-}
-pub(super) struct Browser {
-    pub servers: Vec<Value>,
-    visible: Vec<usize>,
-    tools: Vec<usize>,
-    search: GraphemeInput,
-    editing: bool,
-    in_tools: bool,
-    selected: usize,
-    tool: usize,
-    details: Option<(String, u16)>,
-    pub access: Option<(String, Value, usize)>,
-    pub busy: bool,
-    tx: Sender<String>,
-    pub results: Receiver<String>,
-}
-impl Browser {
-    pub fn new() -> Self {
-        let (tx, results) = channel(2);
-        Self {
-            servers: vec![],
-            visible: vec![],
-            tools: vec![],
-            search: GraphemeInput::default(),
-            editing: false,
-            in_tools: false,
-            selected: 0,
-            tool: 0,
-            details: None,
-            access: None,
-            busy: false,
-            tx,
-            results,
-        }
-    }
-    fn server(&self) -> &Value {
-        self.visible
-            .get(self.selected)
-            .and_then(|i| self.servers.get(*i))
-            .unwrap_or(&Value::Null)
-    }
-    fn current(&self) -> &Value {
-        if self.in_tools {
-            self.tools
-                .get(self.tool)
-                .map(|i| &self.server()["tools"][*i])
-                .unwrap_or(&Value::Null)
-        } else {
-            self.server()
-        }
-    }
-    fn filter(&mut self, previous: &str, tool: &str) {
-        let q = self.search.text.trim().to_lowercase();
-        let matches = |s: &Value| {
-            q.is_empty()
-                || clean(&s["label"]).to_lowercase().contains(&q)
-                || clean(&s["address"]).to_lowercase().contains(&q)
-        };
-        self.visible = self
-            .servers
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| {
-                matches(s) || s["tools"].as_array().into_iter().flatten().any(&matches)
-            })
-            .map(|(i, _)| i)
-            .collect();
-        self.selected = self
-            .visible
-            .iter()
-            .position(|i| self.servers[*i]["address"] == previous)
-            .unwrap_or(0);
-        let server = self.server();
-        let all = matches(server);
-        self.tools = server["tools"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .filter(|(_, t)| all || matches(t))
-            .map(|(i, _)| i)
-            .collect();
-        self.tool = self
-            .tools
-            .iter()
-            .position(|i| self.server()["tools"][*i]["address"] == tool)
-            .unwrap_or(0);
-        self.in_tools &= !self.tools.is_empty();
-    }
-    pub fn update(&mut self, servers: Vec<Value>) {
-        let addr = clean(&self.server()["address"]);
-        let tool = clean(&self.current()["address"]);
-        self.servers = servers;
-        self.filter(&addr, &tool);
-    }
-    fn submit(&mut self, engine: &Backend, op: &'static str, args: Value, msg: &mut String) {
-        if self.busy {
-            *msg = "Waiting for the previous action".into();
-            return;
-        }
-        self.busy = true;
-        *msg = "Waiting for the gateway…".into();
-        let tx = self.tx.clone();
-        let gateway = engine.clone();
-        tokio::spawn(async move {
-            let result = match gateway.manage(op, args).await {
-                Ok(data) => match op {
-                    "refresh" => format!("Discovered {} tools", data["toolCount"]),
-                    "access" => format!("Access saved · {}", policy(&data["action"])),
-                    "auth/cancel" => "Sign-in cancelled".into(),
-                    _ if data["pendingUntil"].is_string() => {
-                        "Continue in the provider window".into()
-                    }
-                    _ => "Connection updated".into(),
-                },
-                Err(err) => format!("Failed · {}", err.replace('_', " ")),
-            };
-            let _ = tx.send(result).await;
-        });
-    }
-    pub async fn handle(
-        &mut self,
-        key: KeyEvent,
-        engine: &Backend,
-        paired: bool,
-        msg: &mut String,
-    ) -> bool {
-        if let Some((_, scroll)) = &mut self.details {
-            match key.code {
-                KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
-                KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
-                _ => self.details = None,
-            }
-            return true;
-        }
-        if let Some((target, expected, mut selected)) = self.access.take() {
-            match key.code {
-                KeyCode::Esc => {
-                    *msg = "Access unchanged".into();
-                    return true;
-                }
-                KeyCode::Up | KeyCode::Char('k') => selected = selected.saturating_sub(1),
-                KeyCode::Down | KeyCode::Char('j') => selected = (selected + 1).min(3),
-                KeyCode::Char(n @ '1'..='4') => selected = (n as usize) - ('1' as usize),
-                KeyCode::Enter => {
-                    let action = MODES[selected].0;
-                    self.submit(
-                        engine,
-                        "access",
-                        json!({"target":target,"expected":expected,"action":action}),
-                        msg,
-                    );
-                    return true;
-                }
-                _ => {}
-            }
-            self.access = Some((target, expected, selected));
-            return true;
-        }
-        if self.editing {
-            match key.code {
-                KeyCode::Esc => {
-                    self.editing = false;
-                    self.search.clear()
-                }
-                KeyCode::Enter => {
-                    self.editing = false;
-                    return true;
-                }
-                KeyCode::Backspace => self.search.backspace(),
-                KeyCode::Delete => self.search.delete(),
-                KeyCode::Left => self.search.move_left(),
-                KeyCode::Right => self.search.move_right(),
-                KeyCode::Home => self.search.move_home(),
-                KeyCode::End => self.search.move_end(),
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    self.search.clear()
-                }
-                KeyCode::Char(c) => self.search.insert_char(c),
-                _ => return true,
-            }
-            self.filter("", "");
-            return true;
-        }
-        let address = clean(&self.server()["address"]);
-        match key.code {
-            KeyCode::Char('/') => self.editing = true,
-            KeyCode::Esc if !self.search.text.is_empty() => {
-                self.search.clear();
-                self.filter(&address, "");
-            }
-            KeyCode::Left | KeyCode::Esc | KeyCode::Char('h') => self.in_tools = false,
-            KeyCode::Right | KeyCode::Enter | KeyCode::Char('l') if !self.in_tools => {
-                self.in_tools = !self.tools.is_empty()
-            }
-            KeyCode::Up
-            | KeyCode::Down
-            | KeyCode::Char('k' | 'j')
-            | KeyCode::PageUp
-            | KeyCode::PageDown => {
-                let up = matches!(key.code, KeyCode::Up | KeyCode::Char('k') | KeyCode::PageUp);
-                let delta = if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
-                    8
-                } else {
-                    1
-                };
-                let advance = |i: usize, n: usize| {
-                    if up {
-                        i.saturating_sub(delta)
-                    } else {
-                        (i + delta).min(n.saturating_sub(1))
-                    }
-                };
-                if self.in_tools {
-                    self.tool = advance(self.tool, self.tools.len())
-                } else {
-                    self.selected = advance(self.selected, self.visible.len());
-                    self.filter(&clean(&self.server()["address"]), "");
-                }
-            }
-            KeyCode::Enter if self.in_tools => {
-                let path = clean(&self.current()["path"]);
-                match engine.describe(path.clone()).await {
-                    Ok(v) => {
-                        let info = &v["items"][0];
-                        let review = if self.current()["changed"] == true {
-                            format!(
-                                "\nBefore: {}\nAfter: {}",
-                                self.current()["previous"],
-                                self.current()["current"]
-                            )
-                        } else {
-                            String::new()
-                        };
-                        self.details = Some((
-                            format!(
-                                "{path}\n\n{}\n\n{}\n\nAccess · {}{review}",
-                                clean(&info["signature"]),
-                                clean(&info["description"]),
-                                policy(&self.current()["policy"])
-                            ),
-                            0,
-                        ));
-                    }
-                    Err(err) => *msg = err,
-                }
-            }
-            KeyCode::Char('p' | 'f') if paired => {
-                *msg = "Access is read only. Request changes in the console.".into();
-            }
-            KeyCode::Char('p') if !self.current().is_null() => {
-                let item = self.current();
-                let selected = MODES
-                    .iter()
-                    .position(|(k, _)| item["override"] == *k)
-                    .unwrap_or(3);
-                self.access = Some((clean(&item["address"]), item["override"].clone(), selected));
-            }
-            KeyCode::Char('f') if !address.is_empty() => {
-                self.submit(engine, "refresh", json!({"address":address}), msg)
-            }
-            KeyCode::Char('a' | 'b' | 'x') if !address.is_empty() => {
-                if self.server()["auth"]["canRefresh"] != true {
-                    *msg = "This connection has no renewal method".into();
-                } else if key.code == KeyCode::Char('x') {
-                    self.submit(engine, "auth/cancel", json!({"address":address}), msg)
-                } else {
-                    let mode = if key.code == KeyCode::Char('b') {
-                        "browser"
-                    } else {
-                        "auto"
-                    };
-                    self.submit(
-                        engine,
-                        "auth/refresh",
-                        json!({"address":address,"mode":mode}),
-                        msg,
-                    )
-                }
-            }
-            _ => return false,
-        }
-        true
-    }
 
-    pub fn draw(&self, frame: &mut Frame, area: Rect, remote: bool, paired: bool) {
-        let [query, body, hint] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Min(3),
-            Constraint::Length(2),
-        ])
-        .areas(area);
-        let value = if self.search.text.is_empty() && !self.editing {
-            "Search connections and tools"
-        } else {
-            &self.search.text
-        };
-        let scroll = self
-            .search
-            .cursor_display_width()
-            .saturating_sub(query.width.saturating_sub(6));
-        frame.render_widget(
-            Paragraph::new(format!(" /  {value}"))
-                .scroll((0, scroll))
-                .style(Style::default().fg(if self.editing {
-                    Color::LightCyan
+impl TuiState {
+    pub(super) fn app_name(&self, slug: &str) -> String {
+        self.apps
+            .iter()
+            .find(|a| a.id == slug || a.slug == slug)
+            .map_or_else(|| human(slug), |a| a.name.clone())
+    }
+    pub(super) fn service(&self, id: &str) -> Option<&Value> {
+        self.services.iter().find(|s| s["address"] == id)
+    }
+    pub(super) fn tool(&self, id: &str) -> Option<(&Value, &Value)> {
+        self.services.iter().find_map(|s| {
+            rows(s, "tools")
+                .iter()
+                .find(|t| t["path"] == id)
+                .map(|item| (s, item))
+        })
+    }
+    pub(super) fn selection(&self) -> Option<(&Value, &Value)> {
+        let action = || self.document().actions.get(self.view.at).cloned();
+        match &self.view.page {
+            Page::Tool(path) => self.tool(path),
+            Page::SignIn(id) => self.service(id).map(|s| (s, s)),
+            Page::Service(id) => self.service(id).map(|s| {
+                if let Some(Action::Open(Page::Tool(path))) = action()
+                    && let Some((_, item)) = self.tool(&path)
+                {
+                    (s, item)
                 } else {
-                    Color::Gray
-                })),
-            query,
+                    (s, s)
+                }
+            }),
+            Page::Main if self.tab == Tab::Connections => {
+                if let Some(Action::Open(Page::Service(id))) = action() {
+                    self.service(&id).map(|s| (s, s))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+    pub(super) fn connections_doc(&self, d: &mut Document) {
+        d.title(
+            "Connections",
+            "Inspect a service to see its tools and permissions.",
         );
-        if self.editing && query.width > 5 {
-            frame.set_cursor_position((
-                query.x + 4 + self.search.cursor_display_width().saturating_sub(scroll),
-                query.y,
-            ));
-        }
-        let narrow = body.width < 75;
-        let [left, right] = if narrow {
-            if self.in_tools {
-                [Rect::default(), body]
-            } else {
-                [body, Rect::default()]
+        d.filter(self);
+        let q = &self.view.query.text;
+        let mut shown = 0;
+        for service in &self.services {
+            let id = val(service, "address");
+            let name = val(service, "label");
+            if !contains(&format!("{name} {id}"), q)
+                && !rows(service, "tools")
+                    .iter()
+                    .any(|t| contains(val(t, "path"), q))
+            {
+                continue;
             }
-        } else {
-            Layout::horizontal([
-                Constraint::Length((body.width / 3).min(36)),
-                Constraint::Fill(1),
-            ])
-            .areas(body)
-        };
-        if left.width > 0 {
-            let items = self
-                .visible
-                .iter()
-                .map(|idx| {
-                    let s = &self.servers[*idx];
-                    let warn = matches!(
-                        s["auth"]["state"].as_str(),
-                        Some("expired" | "failed" | "sign_in_required")
-                    );
-                    ListItem::new(Line::from(vec![
-                        Span::styled(
-                            if warn { "! " } else { "  " },
-                            Style::default().fg(Color::Yellow),
-                        ),
-                        Span::raw(clean(&s["label"])),
-                        Span::styled(
-                            format!("  {}", s["toolCount"]),
-                            Style::default().fg(Color::DarkGray),
-                        ),
-                    ]))
-                })
-                .collect();
-            draw_list(
-                frame,
-                left,
-                items,
-                self.selected,
-                format!("Connections · {}", self.visible.len()),
-                !self.in_tools,
-            );
-            if self.visible.is_empty() {
-                frame.render_widget(
-                    Paragraph::new(if self.servers.is_empty() {
-                        "No saved connections. Press 1 to browse apps."
-                    } else {
-                        "No results. Esc to clear."
-                    })
-                    .wrap(Wrap { trim: true }),
-                    left.inner(ratatui::layout::Margin {
-                        horizontal: 2,
-                        vertical: 2,
-                    }),
-                );
+            if shown == 0 {
+                d.group("Your services");
             }
-        }
-        if right.width > 0 && !self.server().is_null() {
-            let s = self.server();
-            let a = &s["auth"];
-            let [summary, rows, detail] = Layout::vertical([
-                Constraint::Length(if right.height > 13 { 6 } else { 3 }),
-                Constraint::Min(3),
-                Constraint::Length(if right.height > 13 { 2 } else { 1 }),
-            ])
-            .areas(right);
-            let state = if a["canRefresh"] == true {
-                clean(&a["state"]).replace('_', " ")
+            let agents = self.service_agents(service);
+            let total = service["toolCount"].as_u64().unwrap_or_default() as usize;
+            let desc = if !agents.is_empty() {
+                agents
             } else {
-                "No renewal available".into()
+                format!(
+                    "{} · {}",
+                    val(service, "transport").to_uppercase(),
+                    count(total, "tool")
+                )
             };
-            let mut lines = vec![
-                Line::from(format!(
-                    " {}  ·  {}",
-                    clean(&s["transport"]).to_uppercase(),
-                    state
-                )),
-                Line::from(format!(" Default access    {}", policy(&s["override"]))),
-            ];
-            if a["canRefresh"] == true {
-                lines.push(
-                    if a["lastRefreshedAt"].is_null() && a["lastVerifiedAt"].is_string() {
-                        Line::from(format!(
-                            " Last verified     {}",
-                            timestamp(&a["lastVerifiedAt"])
-                        ))
-                    } else {
-                        Line::from(format!(
-                            " Last refreshed    {}",
-                            timestamp(&a["lastRefreshedAt"])
-                        ))
-                    },
-                );
-                lines.push(if a["lastFailure"].is_string() {
-                    Line::from(format!(
-                        " Last attempt      {}",
-                        clean(&a["lastFailure"]).replace('_', " ")
-                    ))
-                    .style(Style::default().fg(Color::Yellow))
+            let desc = if self.technical {
+                format!("{desc} · {id}")
+            } else {
+                desc
+            };
+            d.row(
+                "",
+                name,
+                desc,
+                status(service),
+                if status(service) == "Connected" {
+                    Tone::Good
                 } else {
-                    Line::from(format!(" Expires           {}", timestamp(&a["expiresAt"])))
-                });
+                    Tone::Warn
+                },
+                Action::Open(Page::Service(id.into())),
+            );
+            shown += 1;
+        }
+        if shown == 0 {
+            d.note(if q.is_empty() {
+                "No visible services."
+            } else {
+                "No matches. Esc clears the filter."
+            });
+        }
+        if !self.paired() || !self.services.is_empty() {
+            d.group("Setup");
+            d.row(
+                "+",
+                "Add a connection",
+                "Give an agent access to a service.",
+                "Start →",
+                Tone::Normal,
+                Action::Open(Page::Setup),
+            );
+        }
+        if self.paired() {
+            d.note("Access is read only. Your team controls service permissions.");
+        }
+    }
+    pub(super) fn service_doc(&self, d: &mut Document, id: &str) {
+        let Some(s) = self.service(id) else {
+            d.missing("Connection");
+            return;
+        };
+        let label = val(s, "label");
+        d.crumb("Connections", label);
+        let agents = self.service_agents(s);
+        d.title(
+            label,
+            format!(
+                "{} · {}",
+                status(s),
+                if agents.is_empty() {
+                    val(s, "transport")
+                } else {
+                    &agents
+                }
+            ),
+        );
+        if paused(s) && s["auth"]["canRefresh"] == true {
+            d.row(
+                "!",
+                format!("Reconnect {label}"),
+                reason(s),
+                "Sign in →",
+                Tone::Warn,
+                Action::Open(Page::SignIn(id.into())),
+            );
+        }
+        d.filter(self);
+        d.group("Available tools");
+        let q = &self.view.query.text;
+        let mut n = 0;
+        for t in rows(s, "tools") {
+            let path = val(t, "path");
+            if !contains(&format!("{label} {path}"), q) {
+                continue;
             }
-            frame.render_widget(
-                Paragraph::new(lines).block(frame_box(clean(&s["label"]), false)),
-                summary,
+            let changed = t["changed"] == true;
+            let has = t["override"].is_string();
+            let description = if self.advanced() {
+                path
+            } else if changed {
+                "Description or schema changed"
+            } else if has {
+                "Explicit rule"
+            } else {
+                ""
+            };
+            let tag = if changed {
+                "Review changes"
+            } else {
+                policy(&t["policy"])
+            };
+            d.row(
+                if changed { "!" } else { "›" },
+                val(t, "name"),
+                description,
+                tag,
+                if tag == "Always run" {
+                    Tone::Good
+                } else {
+                    Tone::Warn
+                },
+                Action::Open(Page::Tool(path.into())),
             );
-            let items = self
-                .tools
-                .iter()
-                .map(|i| {
-                    let t = &s["tools"][*i];
-                    let color = match t["policy"].as_str() {
-                        Some("ask") => Color::Yellow,
-                        Some("block") => Color::LightRed,
-                        _ => Color::LightGreen,
-                    };
-                    let mode = policy(&t["policy"]);
-                    let label = clean(&t["name"]);
-                    let width = rows.width.saturating_sub(23) as usize;
-                    let mut left = String::new();
-                    for g in label.graphemes(true) {
-                        if left.width() + g.width() > width {
-                            break;
-                        }
-                        left.push_str(g);
-                    }
-                    let padding = " ".repeat(width.saturating_sub(left.width()));
-                    ListItem::new(Line::from(vec![
-                        Span::raw(format!("{left}{padding} ")),
-                        Span::styled(mode, Style::default().fg(color)),
-                        Span::raw(if t["override"].is_null() { "" } else { " •" }),
-                    ]))
-                })
-                .collect();
-            draw_list(
-                frame,
-                rows,
-                items,
-                self.tool,
-                format!("Tools · {}", self.tools.len()),
-                self.in_tools,
+            n += 1;
+        }
+        if n == 0 {
+            d.note(if q.is_empty() {
+                "No tools available."
+            } else {
+                "No matching tools. Esc clears the filter."
+            });
+        }
+        d.group("Access");
+        if !self.paired() && s["capabilities"]["access"] == true {
+            d.row(
+                "",
+                "Default access",
+                policy(&s["override"]),
+                "Edit →",
+                Tone::Muted,
+                Action::Open(Page::Policy(id.into(), s["override"].clone())),
             );
-            let source = if self.current()["override"].is_string() {
+        }
+        d.row(
+            "",
+            format!("Choose who can use {label}"),
+            "Manage the agents linked to this service.",
+            "Agents →",
+            Tone::Normal,
+            Action::Go(Tab::Agents),
+        );
+        if s["auth"]["canRefresh"] == true {
+            d.row(
+                "",
+                "Sign-in details",
+                "Renew or cancel a sign-in.",
+                "Inspect →",
+                Tone::Normal,
+                Action::Open(Page::SignIn(id.into())),
+            );
+        }
+        if self.advanced() {
+            d.fact("Address", id);
+            d.fact("Transport", val(s, "transport"));
+            if let Some(owner) = s["account"].as_str() {
+                d.fact("Account", owner)
+            }
+            if let Some(scope) = s["scope"].as_str() {
+                d.fact("Scope", scope)
+            }
+            d.fact("Default access", policy(&s["override"]));
+            auth_facts(d, &s["auth"]);
+        } else {
+            d.buttons(vec![("Service details", Action::Toggle, false)]);
+        }
+    }
+    pub(super) fn policy_doc(&self, d: &mut Document, target: &str) {
+        d.crumb("Connections", "Access");
+        d.title("Change access", target);
+        for (i, (action, label)) in MODES.iter().enumerate() {
+            d.row(
+                "",
+                format!("{}  {label}", i + 1),
+                "",
+                "",
+                if i == 2 { Tone::Warn } else { Tone::Normal },
+                Action::Rule(action),
+            );
+        }
+        d.note("Enter saves the selected rule. Esc leaves access unchanged.");
+    }
+    pub(super) fn tool_doc(&self, d: &mut Document, path: &str) {
+        let Some((s, t)) = self.tool(path) else {
+            d.missing("Tool");
+            return;
+        };
+        d.crumb("Connections", val(s, "label"));
+        d.title(val(t, "name"), val(&self.view.info, "description"));
+        d.fact("Service", val(s, "label"));
+        d.fact("Permission", policy(&t["policy"]));
+        d.fact(
+            "Policy source",
+            if t["override"].is_string() {
                 "Explicit rule"
             } else {
                 "Inherited"
-            };
-            frame.render_widget(
-                Paragraph::new(format!(
-                    " {}   ·   {source}",
-                    clean(&self.current()["address"])
-                ))
-                .wrap(Wrap { trim: true })
-                .style(Style::default().fg(Color::Gray)),
-                detail,
-            );
-        }
-        let controls = if self.editing {
-            " Enter apply  ·  Esc clear"
-        } else if paired && self.server()["auth"]["canRefresh"] == true {
-            " ← → pane   Enter inspect   / search   r reload\n a renew   b browser sign-in   x cancel"
-        } else if paired {
-            " ← → pane   Enter inspect   / search   r reload\n Access is read only"
-        } else if remote {
-            " ← → pane   Enter inspect   p access   / search   r reload\n f refresh tools   a renew   b browser sign-in   x cancel"
-        } else {
-            " ← → pane   ↑ ↓ select   p access   / search   r reload\n f refresh tools   ·   Start the gateway for sign-in"
-        };
-        frame.render_widget(
-            Paragraph::new(controls).style(Style::default().fg(Color::Gray)),
-            hint,
+            },
         );
-        if let Some((body, scroll)) = &self.details {
-            let modal = centered_rect(88, 20, area);
-            frame.render_widget(Clear, modal);
-            frame.render_widget(
-                Paragraph::new(body.as_str())
-                    .wrap(Wrap { trim: false })
-                    .scroll((*scroll, 0))
-                    .block(frame_box("Tool details   ↑ ↓ scroll   Esc close", true)),
-                modal,
-            );
+        if let Some(v) = t["inherited"].as_str() {
+            d.fact("Inherited", policy(&json!(v)));
         }
-        if let Some((target, _, selected)) = &self.access {
-            let modal = centered_rect(70, 11, area);
-            frame.render_widget(Clear, modal);
-            let mut content = vec![Line::from(format!(" {target}")), Line::raw("")];
-            for (idx, (_, name)) in MODES.iter().enumerate() {
-                content.push(Line::from(format!("   {}   {name}", idx + 1)).style(
-                    if *selected == idx {
-                        Style::default().bg(Color::LightCyan).fg(Color::Black)
-                    } else {
-                        Style::default()
-                    },
-                ));
+        if t["changed"] == true {
+            d.warn("The tool definition changed. Review both versions before approving a call.");
+            d.quote("Before", t["previous"].to_string());
+            d.quote("After", t["current"].to_string());
+        }
+        if self.advanced() {
+            d.quote(path, val(&self.view.info, "signature"));
+            d.fact("Kind", val(t, "kind"));
+        }
+        let mut b = vec![("Back", Action::Back, false)];
+        if !self.technical {
+            b.push((
+                if self.view.more {
+                    "Hide details"
+                } else {
+                    "Tool details"
+                },
+                Action::Toggle,
+                false,
+            ));
+        }
+        if !self.paired() && s["capabilities"]["access"] == true {
+            b.push((
+                "Edit access",
+                Action::Open(Page::Policy(path.into(), t["override"].clone())),
+                false,
+            ));
+        }
+        d.buttons(b);
+        if self.paired() {
+            d.note("Access is read only.");
+        }
+    }
+    pub(super) fn sign_in_doc(&self, d: &mut Document, id: &str) {
+        let Some(s) = self.service(id) else {
+            d.missing("Connection");
+            return;
+        };
+        let auth = &s["auth"];
+        let name = val(s, "label");
+        d.title(
+            format!("Reconnect {name}"),
+            if paused(s) { reason(s) } else { status(s) },
+        );
+        d.quote(
+            format!("{} · {name}", self.workspace()),
+            "Sign-in restores the existing connection. Tool permissions stay the same.",
+        );
+        auth_facts(d, auth);
+        if !self.gateway {
+            d.warn("Start the gateway with mlink service start to renew credentials.");
+        }
+        if self.gateway && auth["canRefresh"] == true {
+            let mut buttons = Vec::new();
+            if auth["pendingUntil"].is_string() {
+                buttons.push(("Cancel sign-in", Action::Manage(id.into(), "cancel"), false));
+            } else {
+                buttons.push(("Sign in", Action::Manage(id.into(), "browser"), true));
+                if auth["canRefreshSilently"] == true {
+                    buttons.push(("Renew", Action::Manage(id.into(), "auto"), false));
+                }
             }
-            content.push(Line::raw(""));
-            content.push(Line::raw(" ↑ ↓ choose   Enter save   Esc cancel"));
-            frame.render_widget(
-                Paragraph::new(content).block(frame_box(
-                    if self.in_tools {
-                        "Tool access"
-                    } else {
-                        "Connection default · tool overrides remain"
-                    },
-                    true,
-                )),
-                modal,
-            );
+            buttons.push(("Go back", Action::Back, false));
+            d.buttons(buttons);
+        } else {
+            d.buttons(vec![("Go back", Action::Back, false)]);
+        }
+    }
+}
+fn auth_facts(d: &mut Document, a: &Value) {
+    if a["canRefresh"] == true {
+        if a["lastRefreshedAt"].is_null() && a["lastVerifiedAt"].is_string() {
+            d.fact("Last verified", timestamp(&a["lastVerifiedAt"]));
+        } else {
+            d.fact("Last refreshed", timestamp(&a["lastRefreshedAt"]));
+        }
+        if a["expiresAt"].is_string() {
+            d.fact("Expires", timestamp(&a["expiresAt"]));
+        }
+        if a["pendingUntil"].is_string() {
+            d.fact("Waiting until", timestamp(&a["pendingUntil"]));
+        }
+        if let Some(last) = a["lastFailure"].as_str() {
+            d.warn(format!("Last attempt · {}", last.replace('_', " ")));
         }
     }
 }

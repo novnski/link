@@ -215,6 +215,15 @@ impl Remote {
         Ok(me)
     }
 }
+/// Read the switcher without selecting a target, opening its vault or taking a write lock.
+pub(crate) fn choices(c: &Config) -> Result<Vec<(String, String)>> {
+    Ok(Inventory::open(c)?
+        .remotes
+        .into_iter()
+        .map(|(name, remote)| (name, remote.profile))
+        .collect())
+}
+
 pub(crate) fn resolve(c: &Config, selected: Option<&str>) -> Result<Option<Resolved>> {
     if selected == Some("local") {
         return Ok(None);

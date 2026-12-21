@@ -4,6 +4,7 @@ use super::*;
 use crate::config::Config;
 use reqwest::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Snapshot {
@@ -14,13 +15,24 @@ pub(crate) struct Snapshot {
     pub servers: Vec<Value>,
     pub memory: u64,
     pub revision: String,
+    #[serde(default)]
+    pub identity: Value,
+    #[serde(default)]
+    pub requesters: BTreeMap<String, Value>,
 }
 impl Snapshot {
     pub fn read(engine: &LinkEngine) -> Result<Self, String> {
+        let pending = engine.list_pending_approvals();
+        let requesters = pending
+            .iter()
+            .map(|p| (p.request_id.clone(), engine.approval_context(&p.request_id)))
+            .collect();
         Ok(Self {
+            requesters,
+            identity: Value::Null,
             apps: engine.db.list_apps().map_err(|e| e.to_string())?,
             accounts: engine.list_accounts_redacted(None)?,
-            pending: engine.list_pending_approvals(),
+            pending,
             activity: engine.db.list_tool_calls(50).map_err(|e| e.to_string())?,
             servers: engine.saved_catalog(&Value::Null, true)?,
             memory: current_phys_footprint_kb().unwrap_or_else(current_rss_kb),
@@ -33,7 +45,7 @@ pub(super) enum Backend {
     Local(Box<LinkEngine>),
     Remote { base: String, client: Client },
 }
-async fn send(req: RequestBuilder) -> Result<Value, String> {
+pub(super) async fn send(req: RequestBuilder) -> Result<Value, String> {
     let res = req
         .send()
         .await
@@ -183,7 +195,17 @@ impl Backend {
             }
             Self::Local(e) => match op {
                 "access" => e.set_access(&args),
-                "refresh" => e.refresh_catalog(&e.selected(&args)?).await,
+                "profiles" => e.profile_control(&args),
+                "manage" => e.manage_connection(&args).await,
+                "refresh" => {
+                    if let Some(name) = args["address"].as_str()
+                        && let Ok(Some(app)) = e.db.get_app(name.trim_start_matches("tools."))
+                        && matches!(app.kind.as_str(), "script" | "mcp" | "openapi" | "graphql")
+                    {
+                        return e.refresh_native(&app).await;
+                    }
+                    e.refresh_catalog(&e.selected(&args)?).await
+                }
                 _ => Err("Start the gateway with mlink service start to renew credentials.".into()),
             },
         }
@@ -202,5 +224,107 @@ impl Backend {
                 Ok(data["revision"] != rev)
             }
         }
+    }
+}
+
+impl Backend {
+    pub async fn skills(&self, args: Value) -> Result<Value, String> {
+        match self {
+            Self::Local(engine) => engine.mcp_skills(args).await,
+            Self::Remote { base, client } => {
+                let route = if base.ends_with("/client") {
+                    "tools/skills"
+                } else {
+                    "skills"
+                };
+                send(
+                    client
+                        .post(format!("{base}/v1/{route}"))
+                        .json(&args)
+                        .timeout(Duration::from_secs(10)),
+                )
+                .await
+            }
+        }
+    }
+    pub async fn catalog(&self) -> Result<Vec<Value>, String> {
+        let mut out = Vec::new();
+        let mut cursor = Value::Null;
+        let mut digest = Value::Null;
+        loop {
+            let result = self.skills(json!({"limit":100,"cursor":cursor})).await?;
+            if !digest.is_null() && result["catalogDigest"] != digest {
+                return Err("Skills changed during loading. Press r to reload.".into());
+            }
+            digest = result["catalogDigest"].clone();
+            let rows = result["skills"]
+                .as_array()
+                .ok_or("Skill catalog unavailable")?;
+            out.extend(rows.iter().cloned());
+            let next = &result["nextCursor"];
+            if !next.is_string() {
+                break;
+            }
+            if next == &cursor || rows.is_empty() || out.len() > 20_000 {
+                return Err("Invalid skill catalog page".into());
+            }
+            cursor = next.clone();
+        }
+        Ok(out)
+    }
+
+    pub async fn profiles(&self) -> Result<Vec<Value>, String> {
+        let mut out = self.manage("profiles", json!({"action":"list"})).await?;
+        serde_json::from_value(out["profiles"].take())
+            .map_err(|_| "Cannot read access profiles".into())
+    }
+    pub async fn load(config: &Config) -> Result<Self, String> {
+        if let Some(target) = &config.remote {
+            return Self::remote(config, target.url.clone()).await;
+        }
+        if let Some(url) = crate::cli::daemon::read_service_url(config) {
+            if crate::cli::daemon::probe_running_daemon(config)
+                .await
+                .is_none()
+            {
+                return Err("Local gateway unavailable. Check mlink service status.".into());
+            }
+            return Self::remote(config, url).await;
+        }
+        Ok(Self::Local(Box::new(LinkEngine::open(config.clone())?)))
+    }
+}
+
+/// One refresh belongs to one selected target. The event loop drops the
+/// entire operation on workspace changes, including a delayed app manifest.
+pub(super) struct Refresh {
+    pub snapshot: Snapshot,
+    pub skills: Result<Vec<Value>>,
+    pub agents: Result<setup::Agents>,
+    pub manifest: Option<(String, Result<Vec<DiscoveredTool>>)>,
+}
+impl Backend {
+    pub async fn refresh(
+        &self,
+        config: &Config,
+        detached: bool,
+        app: Option<String>,
+    ) -> Result<Refresh> {
+        let snapshot = self.snapshot().await?;
+        let tools = async {
+            let item = snapshot.apps.iter().find(|a| Some(&a.id) == app.as_ref())?;
+            Some((item.id.clone(), self.tools(item).await))
+        };
+        let (skills, agents, manifest) = tokio::join!(
+            self.catalog(),
+            setup::Agents::read(config, self, detached),
+            tools
+        );
+        Ok(Refresh {
+            snapshot,
+            skills,
+            agents,
+            manifest,
+        })
     }
 }

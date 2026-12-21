@@ -34,6 +34,26 @@ python3 tests/gateway_e2e.py target/debug/mlink --tui --output target/gateway-e2
 
 The additional journey uses a private tmux socket. It resolves an approval created by the CLI, inspects a filtered tool, changes an access rule and reads the result back through the gateway. It also resizes the live terminal, verifies mixed-script input and checks clean exit. A text capture of the synthetic connection screen is saved beside the JSON receipt.
 
+## Unified terminal and Mac journeys
+
+Use stable Rust, Python 3.11 or later, OpenSSL and tmux. The terminal journey drives a compiled binary in temporary homes. It verifies provider counts, the installed client’s MCP results, permission changes, explicit approvals, Unicode editing, mouse input, resize and recovery. The JSON report names the sanitized ANSI captures in a sibling `.screens` directory.
+
+```sh
+cargo +stable build --locked
+python3 tests/unified_tui_e2e.py target/debug/mlink target/unified-tui.json
+```
+
+For SwiftUI, use a logged-in Mac with Xcode and macOS 26 or later for the native capture API. The production target remains macOS 13. The journey bundle includes an in-process driver and uses a separate bundle identifier. The normal bundle excludes the driver.
+
+```sh
+./desktop/build-macos.sh --journey
+app="$PWD/desktop/target/journey/Link.app/Contents/MacOS/Link"
+python3 tests/desktop_e2e.py target/debug/mlink "$app" target/native-e2e.json
+LINK_TEST_DESKTOP="$app" python3 tests/final_e2e.py target/debug/mlink target/legacy-desktop.json
+```
+
+The Mac journey opens real windows against a synthetic provider and signed-in workspace, verifies native mouse and keyboard input, compares access with the terminal and records window captures. For footprint limits and comparison with the original renderer see [the measurement guide](../desktop/bench/README.md).
+
 ## Reproduce release checks
 
 Build with `cargo build --locked --release`. The full Unix journey uses Python 3.11+, tmux and a local pseudo-terminal. Its provider, browser and user login are fixtures. No external credentials are required.

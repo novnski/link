@@ -1,0 +1,177 @@
+import Foundation
+
+/// Read-only JSON from the bundled Link CLI. Secrets stay in the CLI vault.
+/// The CLI limits each response to its selected workspace and capabilities.
+struct Record: Identifiable {
+  let value: Any
+  init(_ value: Any? = nil) { self.value = value ?? NSNull() }
+  var fields: [String: Any] { value as? [String: Any] ?? [:] }
+  subscript(_ key: String) -> Record { Record((value as? [String: Any])?[key]) }
+  func text(_ key: String, _ fallback: String = "") -> String {
+    (value as? [String: Any])?[key] as? String ?? fallback
+  }
+  var string: String { value as? String ?? "" }
+  var flag: Bool { value as? Bool ?? false }
+  var present: Bool { !(value is NSNull) }
+  var number: Int { (value as? NSNumber)?.intValue ?? 0 }
+  var rows: [Record] { (value as? [Any] ?? []).map { Record($0) } }
+  var strings: [String] { value as? [String] ?? [] }
+  var id: String {
+    for key in ["requestId", "address", "path", "key", "id", "slug", "name", "client"] {
+      if let v = (value as? [String: Any])?[key] as? String { return v }
+    }
+    return string
+  }
+  var pretty: String {
+    if let s = value as? String { return s }
+    guard
+      let data = try? JSONSerialization.data(
+        withJSONObject: value,
+        options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed, .withoutEscapingSlashes])
+    else { return "" }
+    return String(decoding: data, as: UTF8.self)
+  }
+  var requirementKey: String { text("scope") + "/" + text("name") }
+  var title: String { text("label", text("name", text("path", text("slug")))) }
+  var needsAttention: Bool {
+    ["expired", "failed", "sign_in_required", "waiting_for_browser"].contains(
+      self["auth"].text("state"))
+      || text("reviewState") == "quarantined" || self["tools"].rows.contains { $0["changed"].flag }
+  }
+  var status: String {
+    if text("reviewState") == "quarantined" { return "Quarantined" }
+    if self["auth"]["pendingUntil"].present { return "Waiting for sign-in" }
+    if ["expired", "failed", "sign_in_required"].contains(self["auth"].text("state")) {
+      return "Sign in again"
+    }
+    if self["toolCount"].number == 0 { return "No tools" }
+    return "Connected"
+  }
+}
+
+struct GatewayError: LocalizedError {
+  let message: String
+  init(_ message: String) { self.message = message }
+  var errorDescription: String? { message }
+}
+
+struct Gateway {
+  private let executable: URL
+  private let profile: URL
+  let target: String
+
+  init(target: String) throws {
+    let env = ProcessInfo.processInfo.environment
+    let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/mlink")
+    if FileManager.default.isExecutableFile(atPath: helper.path) {
+      executable = helper
+    } else if let path = env["LINK_DESKTOP_CLI"], path.hasPrefix("/"),
+      FileManager.default.isExecutableFile(atPath: path)
+    {
+      executable = URL(fileURLWithPath: path)
+    } else {
+      throw GatewayError("Install the matching Link.app package with its CLI.")
+    }
+    let root =
+      env["LINK_DATA_DIR"]
+      ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".link").path
+    guard root.hasPrefix("/"), !target.isEmpty, !target.hasPrefix("-") else {
+      throw GatewayError("Invalid gateway selection.")
+    }
+    profile = URL(fileURLWithPath: root, isDirectory: true)
+    self.target = target
+  }
+
+  @MainActor
+  func send(_ operation: String, _ body: [String: Any] = [:]) async throws -> Record {
+    let input = try JSONSerialization.data(withJSONObject: ["operation": operation, "body": body])
+    guard input.count <= 65536 else {
+      throw GatewayError("Request exceeds 64 KiB. Reduce the input before sending.")
+    }
+    let url = executable
+    let folder = profile
+    let workspace = target
+    let data = try await Task.detached(priority: .userInitiated) {
+      let proc = Process()
+      proc.executableURL = url
+      proc.arguments = ["--data-dir", folder.path, "--remote", workspace, "desktop", "--request"]
+      var env = ProcessInfo.processInfo.environment
+      for k in [
+        "LINK_SERVER", "LINK_SERVER_TOKEN", "LINK_GATEWAY_TOKEN", "LINK_GATEWAY_TOKEN_FILE",
+        "LINK_ENCRYPTION_KEY", "LINK_ENCRYPTION_KEY_FILE", "EXECUTOR_ENCRYPTION_KEY",
+        "LINK_DESKTOP_REMOTE", "LINK_DESKTOP_CLI",
+      ] { env[k] = nil }
+      proc.environment = env
+      let sink = Pipe()
+      let output = Pipe()
+      proc.standardInput = sink
+      proc.standardOutput = output
+      proc.standardError = FileHandle.nullDevice
+      try proc.run()
+      defer { if proc.isRunning { proc.terminate() } }
+      try sink.fileHandleForWriting.write(contentsOf: input)
+      try sink.fileHandleForWriting.close()
+      var bytes = Data()
+      while let chunk = try output.fileHandleForReading.read(upToCount: 65_536), !chunk.isEmpty {
+        guard bytes.count + chunk.count <= 8 * 1024 * 1024 else {
+          throw GatewayError("The response is too large for the desktop.")
+        }
+        bytes.append(chunk)
+      }
+      proc.waitUntilExit()
+      guard proc.terminationStatus == 0 else {
+        throw GatewayError("Could not reach the selected gateway. Check the service or pairing.")
+      }
+      return bytes
+    }.value
+    try Task.checkCancellation()
+    let reply = Record(try JSONSerialization.jsonObject(with: data))
+    guard reply["ok"].flag else {
+      throw GatewayError(
+        reply.text("message", "The gateway declined this request.").replacingOccurrences(
+          of: "_", with: " "))
+    }
+    return reply["data"]
+  }
+}
+
+enum Access: String, CaseIterable, Identifiable {
+  case approve, ask, block, inherit
+  var id: String { rawValue }
+  var name: String {
+    switch self {
+    case .approve: return "Always allow"
+    case .ask: return "Ask every time"
+    case .block: return "Block"
+    case .inherit: return "Inherit"
+    }
+  }
+  init(_ raw: Record) { self = Self(rawValue: raw.string) ?? .inherit }
+}
+struct RuleEdit: Identifiable {
+  let target: Record
+  var choice: Access
+  var id: String { target.id }
+  init(_ target: Record) {
+    self.target = target
+    choice = Access(target["override"])
+  }
+}
+struct DecisionPrompt: Identifiable {
+  let id = UUID()
+  let title: String
+  let body: String
+  let button: String
+  let destructive: Bool
+  let apply: @MainActor () -> Void
+  init(
+    _ title: String, _ body: String, _ button: String, destructive: Bool = false,
+    apply: @escaping @MainActor () -> Void
+  ) {
+    self.title = title
+    self.body = body
+    self.button = button
+    self.destructive = destructive
+    self.apply = apply
+  }
+}

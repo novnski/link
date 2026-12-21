@@ -1,31 +1,35 @@
+//! Link's terminal client. Every selection refers to an object in one workspace.
+//! The same document drives keyboard focus, hit testing and terminal painting.
 pub(crate) mod backend;
 mod connections;
+mod input;
+pub(crate) mod native;
+mod render;
+mod review;
+mod setup;
+mod views;
+
+use crate::config::Config;
 use crate::db::{AppRecord, ToolCallRecord};
 use crate::engine::{
     LinkEngine, PendingSummary, ResumeResponse, current_phys_footprint_kb, current_rss_kb,
 };
 use crate::runtime::DiscoveredTool;
-use crate::schema::{first_line_summary, render_search_input, render_tool_signature};
+use crate::schema::render_tool_signature;
 use backend::Backend;
 use crossterm::{
     event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use ratatui::{
-    Frame, Terminal,
-    backend::CrosstermBackend,
-    layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Tabs, Wrap},
-};
+use ratatui::{Frame, Terminal, backend::CrosstermBackend, layout::Rect};
 use serde_json::{Value, json};
-use std::io;
-use std::time::Duration;
+use std::{collections::BTreeMap, io, time::Duration};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+use views::{Document, Tone};
 
+type Result<T, E = String> = std::result::Result<T, E>;
 /// Extended-grapheme-aware single-line text buffer (make-tui contract:
 /// preserves combining marks, ZWJ emoji, CJK, and mixed scripts; never slices code points).
 #[derive(Debug, Default, Clone)]
@@ -45,17 +49,18 @@ impl GraphemeInput {
     pub fn insert_str(&mut self, s: &str) {
         let byte_idx = self.cursor_byte_index();
         self.text.insert_str(byte_idx, s);
-        self.cursor += s.graphemes(true).count();
+        let end = byte_idx + s.len();
+        // Re-segment the final text. A new mark or joiner can merge clusters
+        // on either side of the insertion point.
+        self.cursor = self
+            .text
+            .grapheme_indices(true)
+            .take_while(|(i, _)| *i < end)
+            .count();
     }
 
     pub fn insert_char(&mut self, c: char) {
-        let byte_idx = self.cursor_byte_index();
-        let before_count = self.text.graphemes(true).count();
-        self.text.insert(byte_idx, c);
-        let after_count = self.text.graphemes(true).count();
-        // If `c` combined into the preceding grapheme (e.g. combining mark or ZWJ),
-        // grapheme count stays the same; otherwise advance cursor by delta.
-        self.cursor += after_count.saturating_sub(before_count);
+        self.insert_str(c.encode_utf8(&mut [0; 4]));
     }
 
     pub fn backspace(&mut self) {
@@ -104,7 +109,7 @@ impl GraphemeInput {
 
     pub fn cursor_display_width(&self) -> u16 {
         let byte_idx = self.cursor_byte_index();
-        UnicodeWidthStr::width(&self.text[..byte_idx]) as u16
+        UnicodeWidthStr::width(&self.text[..byte_idx]).min(u16::MAX as usize) as u16
     }
 
     fn cursor_byte_index(&self) -> usize {
@@ -116,64 +121,181 @@ impl GraphemeInput {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
+    #[default]
+    Home,
+    Connections,
+    Skills,
+    Agents,
+    Approvals,
+    Activity,
+    Settings,
     Apps,
     Playground,
     Accounts,
-    Approvals,
-    Activity,
-    Connections,
 }
-
 impl Tab {
-    const ALL: [Tab; 6] = [
-        Tab::Apps,
-        Tab::Playground,
-        Tab::Accounts,
-        Tab::Approvals,
-        Tab::Activity,
-        Tab::Connections,
+    const ALL: [Tab; 10] = [
+        Self::Home,
+        Self::Connections,
+        Self::Skills,
+        Self::Agents,
+        Self::Approvals,
+        Self::Activity,
+        Self::Settings,
+        Self::Apps,
+        Self::Playground,
+        Self::Accounts,
     ];
-
     fn title(self) -> &'static str {
         match self {
-            Tab::Connections => "6 Connections",
-            Tab::Apps => "1 Apps & Tools",
-            Tab::Playground => "2 Execute",
-            Tab::Accounts => "3 Accounts",
-            Tab::Approvals => "4 Approvals",
-            Tab::Activity => "5 Activity",
+            Self::Home => "Home",
+            Self::Connections => "Connections",
+            Self::Skills => "Skills",
+            Self::Agents => "Agents",
+            Self::Approvals => "Approvals",
+            Self::Activity => "Activity",
+            Self::Settings => "Settings",
+            Self::Apps => "Apps & Tools",
+            Self::Playground => "Execute",
+            Self::Accounts => "Accounts",
         }
     }
-
-    fn index(self) -> usize {
-        match self {
-            Tab::Connections => 5,
-            Tab::Apps => 0,
-            Tab::Playground => 1,
-            Tab::Accounts => 2,
-            Tab::Approvals => 3,
-            Tab::Activity => 4,
-        }
+    fn key(self) -> usize {
+        (self as usize + 1) % 10
     }
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FocusMode {
+    #[default]
     Normal,
     SearchInput,
     PlaygroundInput,
     ConfirmDeleteApp,
     ConfirmDeleteAccount,
 }
-
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Decision {
+    Review(String, &'static str),
+    Clear,
+    Access {
+        agent: String,
+        grant: Grant,
+        add: bool,
+        expected: Value,
+    },
+    Disconnect(String),
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Grant {
+    Service(String),
+    Skill(String),
+    Writes,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum Page {
+    #[default]
+    Main,
+    Menu,
+    Help,
+    Find,
+    Workspaces,
+    Diagnostics,
+    Service(String),
+    Tool(String),
+    Policy(String, Value),
+    SignIn(String),
+    Setup,
+    Custom,
+    Pick,
+    Test,
+    Ready,
+    Agent(String),
+    Skill(String),
+    SkillAgents(String),
+    Account(String),
+    Activity(String),
+    Review(String),
+    Answer(String),
+    Confirm(Decision),
+    Receipt,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Action {
+    Go(Tab),
+    Open(Page),
+    Back,
+    Toggle,
+    Technical,
+    Reload,
+    Use(String),
+    Select(usize),
+    Scroll(i32),
+    ReadMore,
+    Filter,
+    Access,
+    AppMove(i32),
+    SelectApp(usize),
+    ToolMove(i32),
+    Edit,
+    Execute,
+    LoadTool(usize),
+    Remove,
+    Apply,
+    Manage(String, &'static str),
+    Rule(&'static str),
+    Setup(setup::Service),
+    CustomNext,
+    Agent(String),
+    Connect,
+}
+#[derive(Default, Clone)]
+struct View {
+    page: Page,
+    at: usize,
+    // Absolute offset set by manual scrolling. Reset on selection changes.
+    scroll: Option<usize>,
+    more: bool,
+    query: GraphemeInput,
+    filtering: bool,
+    info: Value,
+}
+#[derive(Default, Clone)]
+struct Update {
+    id: String,
+    when: String,
+    title: String,
+    body: String,
+}
+#[derive(Default)]
 pub struct TuiState {
-    browser: connections::Browser,
-    remote: bool,
+    view: View,
+    history: Vec<(Tab, View)>,
+    gateway: bool,
     paired: Option<String>,
+    identity: Value,
+    requesters: BTreeMap<String, Value>,
+    workspaces: Vec<(String, String)>,
+    workspaces_error: Option<String>,
+    name: String,
+    profile: String,
+    origin: String,
+    detached: bool,
+    technical: bool,
+    online: bool,
+    services: Vec<Value>,
+    skills: Vec<Value>,
+    skills_error: Option<String>,
+    clients: Vec<Value>,
+    profiles: Vec<Value>,
+    client_error: Option<String>,
+    setup: setup::Wizard,
+    updates: std::collections::VecDeque<Update>,
+    awaiting_sign_in: Option<String>,
     revision: String,
     loaded_tools: Option<(String, Vec<DiscoveredTool>)>,
+    delete: Option<(String, String)>,
     pub tab: Tab,
     pub focus: FocusMode,
     pub show_help: bool,
@@ -196,81 +318,277 @@ pub struct TuiState {
     pub rss_kb: u64,
 }
 
-impl Default for TuiState {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl TuiState {
     pub fn new() -> Self {
         Self {
-            browser: connections::Browser::new(),
-            remote: false,
-            paired: None,
-            revision: String::new(),
-            loaded_tools: None,
-            tab: Tab::Apps,
-            focus: FocusMode::Normal,
-            show_help: false,
-            apps: Vec::new(),
-            selected_app: 0,
-            selected_app_tools: Vec::new(),
-            selected_tool: 0,
-            search: GraphemeInput::default(),
+            name: "Local user".into(),
             playground: GraphemeInput::new("return await tools.link.status.get({})"),
-            playground_output:
-                "Press 'e' or Enter to edit code, Ctrl+R to execute in QuickJS code mode."
-                    .to_string(),
-            playground_scroll: 0,
-            accounts: Vec::new(),
-            selected_account: 0,
-            approvals: Vec::new(),
-            selected_approval: 0,
-            activity: Vec::new(),
-            selected_activity: 0,
-            status_msg: "Ready".to_string(),
-            total_tools: 0,
+            playground_output: "Press e to edit. Run the program with Ctrl+R.".into(),
             rss_kb: current_phys_footprint_kb().unwrap_or_else(current_rss_kb),
+            ..Default::default()
         }
     }
-
-    pub async fn refresh(&mut self, engine: &LinkEngine) {
-        self.sync(&Backend::Local(Box::new(engine.clone()))).await;
+    fn for_target(config: &Config, engine: &Backend) -> Self {
+        let mut s = Self::new();
+        s.gateway = matches!(engine, Backend::Remote { .. });
+        if let Some(r) = &config.remote {
+            s.paired = Some(r.name.clone());
+            s.profile = r.profile.clone();
+            s.origin = r.url.clone();
+            s.name = String::from("Paired device");
+        } else {
+            s.name = std::env::var("USER")
+                .or_else(|_| std::env::var("USERNAME"))
+                .unwrap_or_else(|_| "Local user".into());
+            if let Backend::Remote { base, .. } = engine {
+                s.origin = base.clone();
+                s.detached = crate::cli::daemon::read_service_url(config).as_deref() != Some(base);
+            }
+        }
+        match crate::cli::remotes::choices(config) {
+            Ok(items) => s.workspaces = items,
+            Err(e) => s.workspaces_error = Some(e),
+        }
+        s.technical = std::fs::read(s.preference_path(config)).is_ok_and(|data| data == b"on");
+        s
     }
-    async fn sync(&mut self, engine: &Backend) {
-        match engine.snapshot().await {
-            Ok(snapshot) => {
-                self.remote = matches!(engine, Backend::Remote { .. });
-                self.apps = snapshot.apps;
-                self.accounts = snapshot.accounts;
-                self.revision = snapshot.revision;
-                self.approvals = snapshot.pending;
-                self.activity = snapshot.activity;
-                self.rss_kb = snapshot.memory;
-                self.total_tools = snapshot
-                    .servers
-                    .iter()
-                    .map(|v| v["toolCount"].as_u64().unwrap_or_default() as usize)
-                    .sum();
-                self.browser.update(snapshot.servers);
-                self.selected_app = self.selected_app.min(self.apps.len().saturating_sub(1));
-                self.selected_account = self
-                    .selected_account
-                    .min(self.accounts.len().saturating_sub(1));
-                self.selected_approval = self
-                    .selected_approval
-                    .min(self.approvals.len().saturating_sub(1));
-                self.selected_activity = self
-                    .selected_activity
-                    .min(self.activity.len().saturating_sub(1));
-                self.loaded_tools = None;
-                if self.tab == Tab::Apps {
-                    self.refresh_selected_app_tools(engine).await;
+    fn preference_path(&self, config: &Config) -> std::path::PathBuf {
+        let scope = crate::ids::sha256_hex(
+            self.paired
+                .as_deref()
+                .unwrap_or(if self.detached { &self.origin } else { "local" })
+                .as_bytes(),
+        );
+        config
+            .data_dir
+            .join("client")
+            .join(format!("display-{}.txt", &scope[..16]))
+    }
+    fn paired(&self) -> bool {
+        self.paired.is_some()
+    }
+    fn workspace(&self) -> &str {
+        self.paired
+            .as_deref()
+            .unwrap_or(if self.detached { "Server" } else { "Personal" })
+    }
+    fn advanced(&self) -> bool {
+        self.technical || self.view.more
+    }
+    fn home(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.history.clear();
+        self.view = View::default();
+        self.focus = FocusMode::Normal;
+        self.delete = None;
+        self.show_help = false;
+        self.status_msg.clear();
+    }
+    fn open(&mut self, page: Page) {
+        let tab = match &page {
+            Page::Service(_)
+            | Page::Tool(_)
+            | Page::SignIn(_)
+            | Page::Policy(..)
+            | Page::Setup
+            | Page::Custom
+            | Page::Pick
+            | Page::Test
+            | Page::Ready => Tab::Connections,
+            Page::Review(_) | Page::Answer(_) | Page::Receipt => Tab::Approvals,
+            Page::Agent(_) => Tab::Agents,
+            Page::Skill(_) | Page::SkillAgents(_) => Tab::Skills,
+            Page::Activity(_) => Tab::Activity,
+            Page::Account(_) => Tab::Accounts,
+            _ => self.tab,
+        };
+        if self.history.len() == 32 {
+            self.history.remove(0);
+        }
+        self.history
+            .push((self.tab, std::mem::take(&mut self.view)));
+        self.tab = tab;
+        self.view.page = page;
+        self.status_msg.clear();
+    }
+    fn back(&mut self) {
+        self.status_msg.clear();
+        if let Some((tab, v)) = self.history.pop() {
+            self.tab = tab;
+            self.view = v;
+        } else {
+            self.home(Tab::Home)
+        }
+    }
+    fn note(&mut self, title: impl Into<String>, body: impl Into<String>) {
+        self.updates.truncate(49);
+        self.updates.push_front(Update {
+            id: crate::ids::new_call_id(),
+            when: chrono::Utc::now()
+                .format("%Y-%m-%d %H:%M:%S UTC")
+                .to_string(),
+            title: title.into(),
+            body: body.into(),
+        });
+    }
+    fn disconnected(&mut self, error: String) {
+        self.online = false;
+        // Lost authority must never turn an old device into a local one.
+        if self.paired() {
+            self.apps.clear();
+            self.setup = setup::Wizard::default();
+            self.awaiting_sign_in = None;
+            self.identity = Value::Null;
+            self.accounts.clear();
+            self.services.clear();
+            self.skills.clear();
+            self.loaded_tools = None;
+            self.selected_app_tools.clear();
+            self.clients.clear();
+            self.approvals.clear();
+            self.activity.clear();
+            self.updates.clear();
+            self.requesters.clear();
+            self.playground_output.clear();
+            self.playground.clear();
+            self.name = "Paired device".into();
+            if !matches!(self.view.page, Page::Workspaces | Page::Help | Page::Menu)
+                && self.tab != Tab::Settings
+            {
+                self.home(Tab::Home);
+            }
+            self.history.clear();
+            self.view.info = Value::Null;
+        }
+        self.status_msg = error;
+    }
+    pub async fn refresh(&mut self, engine: &LinkEngine) {
+        let backend = Backend::Local(Box::new(engine.clone()));
+        self.sync(&backend, &engine.config).await;
+        self.refresh_selected_app_tools(&backend).await;
+    }
+    async fn sync(&mut self, backend: &Backend, config: &Config) {
+        let app = self.current_manifest();
+        let data = backend.refresh(config, self.detached, app).await;
+        self.receive(config, data);
+        if self.online && self.tab == Tab::Apps && self.loaded_tools.is_none() {
+            self.refresh_selected_app_tools(backend).await;
+        }
+    }
+    fn current_manifest(&self) -> Option<String> {
+        self.apps
+            .get(self.selected_app)
+            .filter(|_| self.tab == Tab::Apps)
+            .map(|a| a.id.clone())
+    }
+    fn receive(&mut self, config: &Config, result: Result<backend::Refresh>) {
+        let data = match result {
+            Ok(data) => data,
+            Err(e) => {
+                self.disconnected(e);
+                return;
+            }
+        };
+        let snap = data.snapshot;
+        self.technical =
+            std::fs::read(self.preference_path(config)).is_ok_and(|data| data == b"on");
+        if let Some(r) = &config.remote {
+            if !snap.identity.is_null()
+                && (snap.identity["workspace"] != r.workspace
+                    || snap.identity["deviceId"] != r.device_id
+                    || snap.identity["profile"] != r.profile)
+            {
+                self.disconnected("Device identity changed. Pair again.".into());
+                return;
+            }
+            if let Some(id) = snap.identity["subject"].as_str() {
+                self.name = id.to_string()
+            }
+        }
+        let prior = self.document().actions.get(self.view.at).cloned();
+        let app_id = self.apps.get(self.selected_app).map(|a| a.id.clone());
+        if !self.online {
+            self.status_msg.clear();
+        }
+        self.online = true;
+        self.identity = snap.identity;
+        self.requesters = snap.requesters;
+        self.apps = snap.apps;
+        self.accounts = snap.accounts;
+        self.approvals = snap.pending;
+        self.approvals
+            .sort_by_key(|p| (p.expires_at, p.request_id.clone()));
+        self.activity = snap.activity;
+        self.services = snap.servers;
+        if let Some(id) = self.awaiting_sign_in.clone() {
+            match self.service(&id) {
+                Some(s) if s["auth"]["state"] == "connected" => {
+                    let name = views::val(s, "label");
+                    let body = if s["toolCount"] == 0 {
+                        "Sign-in is current. Refresh the catalog to discover tools.".to_owned()
+                    } else {
+                        format!("{name} tools are available again.")
+                    };
+                    self.note(format!("Reconnected {name}"), body);
+                    self.awaiting_sign_in = None;
+                    self.status_msg.clear();
+                    if self.view.page == Page::SignIn(id) {
+                        self.home(Tab::Home);
+                    }
+                }
+                Some(s) if s["auth"]["state"] == "failed" => {
+                    self.awaiting_sign_in = None;
+                    self.status_msg = "Sign-in failed. Try again or cancel.".into();
+                }
+                None => self.awaiting_sign_in = None,
+                _ => {}
+            }
+        }
+        self.total_tools = self
+            .services
+            .iter()
+            .filter_map(|v| v["toolCount"].as_u64())
+            .sum::<u64>() as usize;
+        self.rss_kb = snap.memory;
+        self.revision = snap.revision;
+        self.selected_app = self
+            .apps
+            .iter()
+            .position(|a| Some(&a.id) == app_id.as_ref())
+            .unwrap_or_default();
+        if self.tab != Tab::Apps {
+            self.loaded_tools = None;
+        } else if let Some((id, tools)) = data.manifest
+            && self.current_manifest().as_deref() == Some(&id)
+        {
+            match tools {
+                Ok(tools) => self.loaded_tools = Some((id, tools)),
+                Err(e) => {
+                    self.status_msg = e;
+                    self.loaded_tools = None;
                 }
             }
-            Err(err) => self.status_msg = err,
+            self.filter_tools();
+        } else if self.current_manifest() != app_id {
+            self.loaded_tools = None;
+            self.selected_app_tools.clear();
         }
+        match data.skills {
+            Ok(skills) => {
+                self.skills = skills;
+                self.skills_error = None;
+            }
+            Err(e) => {
+                self.skills.clear();
+                self.skills_error = Some(e);
+            }
+        }
+        self.apply_agents(data.agents);
+        let doc = self.document();
+        self.view.at = prior
+            .as_ref()
+            .and_then(|a| doc.actions.iter().position(|i| i == a))
+            .unwrap_or_else(|| self.view.at.min(doc.actions.len().saturating_sub(1)));
     }
     async fn refresh_selected_app_tools(&mut self, engine: &Backend) {
         let Some(app) = self.apps.get(self.selected_app) else {
@@ -291,6 +609,9 @@ impl TuiState {
                 }
             }
         }
+        self.filter_tools();
+    }
+    fn filter_tools(&mut self) {
         let q = self.search.text.trim().to_lowercase();
         self.selected_app_tools = self
             .loaded_tools
@@ -309,912 +630,146 @@ impl TuiState {
     }
 }
 
-pub async fn run_tui(engine: LinkEngine) -> Result<(), String> {
-    run(Backend::Local(Box::new(engine)), None).await
+pub fn render_tui(frame: &mut Frame, state: &TuiState) {
+    render::draw(frame, state);
 }
-pub async fn run_client(config: &crate::config::Config, url: String) -> Result<(), String> {
-    run(
-        Backend::remote(config, url).await?,
-        config
-            .remote
-            .as_ref()
-            .map(|r| format!("{} / {} · {}", r.name, r.profile, r.url)),
-    )
-    .await
+
+pub async fn run_tui(engine: LinkEngine) -> Result<()> {
+    let config = engine.config.clone();
+    run(Backend::Local(Box::new(engine)), config).await
+}
+pub async fn run_client(config: &Config, url: String) -> Result<()> {
+    run(Backend::remote(config, url).await?, config.clone()).await
 }
 struct TerminalGuard;
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        let _ = execute!(
+            io::stdout(),
+            event::DisableMouseCapture,
+            event::DisableBracketedPaste,
+            LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
     }
 }
-async fn run(engine: Backend, paired: Option<String>) -> Result<(), String> {
+fn listen(engine: Backend, rev: String) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            match engine.watch(&rev).await {
+                Ok(true) => return,
+                Ok(false) => continue,
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    return;
+                }
+            }
+        }
+    })
+}
+async fn run(engine: Backend, config: Config) -> Result<()> {
+    use std::io::IsTerminal;
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(
+            "Use an interactive terminal for mlink tui. Try mlink status for plain output.".into(),
+        );
+    }
     enable_raw_mode().map_err(|e| e.to_string())?;
     let _guard = TerminalGuard;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen).map_err(|e| e.to_string())?;
+    execute!(
+        stdout,
+        EnterAlternateScreen,
+        event::EnableMouseCapture,
+        event::EnableBracketedPaste
+    )
+    .map_err(|e| e.to_string())?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout)).map_err(|e| e.to_string())?;
-    let mut state = TuiState {
-        paired,
-        tab: Tab::Connections,
-        ..TuiState::new()
+    let mut state = TuiState::for_target(&config, &engine);
+    state.sync(&engine, &config).await;
+    let initial = (!state.paired() && !state.detached).then(|| engine.clone());
+    let mut session = input::Session {
+        state,
+        engine,
+        config,
+        switched: false,
+        initial,
     };
-    state.sync(&engine).await;
-    if (state.paired.is_some() || state.browser.servers.is_empty()) && !state.revision.is_empty() {
-        state.tab = Tab::Apps;
-        state.refresh_selected_app_tools(&engine).await;
-    }
-    let (tx, mut event_rx) = tokio::sync::mpsc::channel(48);
+    let (tx, mut input) = tokio::sync::mpsc::channel(128);
     std::thread::spawn(move || {
         loop {
-            let ev = event::read();
-            let failed = ev.is_err();
-            if tx.blocking_send(ev).is_err() || failed {
+            let next = event::read();
+            let failed = next.is_err();
+            if tx.blocking_send(next).is_err() || failed {
                 break;
             }
         }
     });
-    let (changed, mut changes) = tokio::sync::mpsc::channel(1);
-    let watch = engine.clone();
-    let mut rev = state.revision.clone();
-    let listener = tokio::spawn(async move {
-        loop {
-            match watch.watch(&rev).await {
-                Ok(false) => continue,
-                Err(_) => tokio::time::sleep(Duration::from_secs(3)).await,
-                Ok(true) => {}
-            }
-            let (response, rx) = tokio::sync::oneshot::channel::<String>();
-            if changed.send(response).await.is_err() {
-                break;
-            }
-            let Ok(next) = rx.await else { break };
-            if rev == next {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-            rev = next;
-        }
-    });
-    let mut interval = tokio::time::interval(Duration::from_secs(3));
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut listener = listen(session.engine.clone(), session.state.revision.clone());
+    let mut refresh = tokio::task::JoinSet::new();
+    let mut pulse = tokio::time::interval(Duration::from_secs(3));
+    pulse.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    pulse.tick().await;
+    let mut screen = render::Screen::default();
+    let mut dirty = true;
+    let mut watch_done = false;
     loop {
-        terminal
-            .draw(|f| render_tui(f, &state))
-            .map_err(|e| e.to_string())?;
+        if dirty {
+            terminal
+                .draw(|frame| screen = render::draw(frame, &session.state))
+                .map_err(|e| e.to_string())?;
+            dirty = false;
+        }
         tokio::select! {
-            next=event_rx.recv()=>{
-                match next.ok_or("Terminal input closed")?.map_err(|e|e.to_string())?{
-                    Event::Key(key) if key.kind==KeyEventKind::Press=>{
-                        let old=state.tab;
-                        if handle_key(key,&engine,&mut state).await {break}
-                        if state.tab!=old{
-                            if state.tab==Tab::Apps{state.refresh_selected_app_tools(&engine).await;}
-                            else {state.sync(&engine).await;}
+            next=input.recv()=>{
+                let event=next.ok_or("Terminal input closed")?.map_err(|e|e.to_string())?;
+                if matches!(event,Event::Mouse(event::MouseEvent{kind:event::MouseEventKind::Moved,..})){continue}
+                match session.state.input(event,&screen){
+                    Err(())=>break,
+                    Ok(Some(action))=>{
+                        // Never merge a response that predates an explicit decision or a target switch.
+                        refresh = tokio::task::JoinSet::new();
+                        if session.process(action,&screen,&mut terminal,&mut input).await?{break}
+                        if session.switched || watch_done{
+                            listener.abort();
+                            listener=listen(session.engine.clone(),session.state.revision.clone());
+                            watch_done=false;
+                            session.switched=false;
                         }
                     }
-                    Event::Resize(_,_)=>{},
-                    _=>{}
+                    Ok(None)=>{}
                 }
+                dirty=true;
+                continue
             }
-            Some(response)=changes.recv()=>{
-                if state.focus==FocusMode::Normal && state.browser.access.is_none() {
-                    state.sync(&engine).await;
+            _=&mut listener, if !watch_done=>{watch_done=true;}
+            _=pulse.tick()=>{
+                if !session.state.paired() && session.state.editing() && session.state.awaiting_sign_in.is_none() { continue; }
+            }
+            Some(reply)=refresh.join_next(), if !refresh.is_empty()=>{
+                if let Ok(data)=reply{
+                    session.state.receive(&session.config,data);
+                    dirty=true;
                 }
-                let _=response.send(state.revision.clone());
+                if watch_done{
+                    listener=listen(session.engine.clone(),session.state.revision.clone());
+                    watch_done=false;
+                }
+                continue
             }
-            Some(message)=state.browser.results.recv()=>{
-                state.browser.busy=false;state.status_msg=message;state.sync(&engine).await;
-            }
-            _=interval.tick(), if matches!(state.tab,Tab::Approvals|Tab::Activity)&&state.focus==FocusMode::Normal=>{
-                state.sync(&engine).await;
-            }
+        }
+        if refresh.is_empty() {
+            let engine = session.engine.clone();
+            let config = session.config.clone();
+            let detached = session.state.detached;
+            let app = session.state.current_manifest();
+            refresh.spawn(async move { engine.refresh(&config, detached, app).await });
         }
     }
     listener.abort();
     Ok(())
 }
-
-async fn handle_key(key: KeyEvent, engine: &Backend, state: &mut TuiState) -> bool {
-    // Global Ctrl+C always exits cleanly
-    if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-        return true;
-    }
-
-    if state.show_help {
-        if matches!(key.code, KeyCode::Esc | KeyCode::Char('?')) {
-            state.show_help = false;
-        }
-        return key.code == KeyCode::Char('q');
-    }
-    if state.tab == Tab::Connections
-        && state
-            .browser
-            .handle(key, engine, state.paired.is_some(), &mut state.status_msg)
-            .await
-    {
-        return false;
-    }
-    match state.focus {
-        FocusMode::ConfirmDeleteApp => {
-            match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    if let Some(app) = state.apps.get(state.selected_app).cloned() {
-                        match engine.delete_app(&app.id).await {
-                            Ok(_) => {
-                                state.status_msg = format!("Deleted app '{}'", app.slug);
-                                state.sync(engine).await;
-                            }
-                            Err(e) => state.status_msg = format!("Delete failed: {e}"),
-                        }
-                    }
-                    state.focus = FocusMode::Normal;
-                }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                    state.status_msg = "Delete cancelled".to_string();
-                    state.focus = FocusMode::Normal;
-                }
-                _ => {}
-            }
-            return false;
-        }
-        FocusMode::ConfirmDeleteAccount => {
-            match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    if let Some(acc) = state.accounts.get(state.selected_account).cloned()
-                        && let Some(id) = acc["id"].as_str()
-                    {
-                        match engine.delete_account(id).await {
-                            Ok(_) => {
-                                state.status_msg = format!("Deleted account '{id}'");
-                                state.sync(engine).await;
-                            }
-                            Err(e) => state.status_msg = format!("Delete failed: {e}"),
-                        }
-                    }
-                    state.focus = FocusMode::Normal;
-                }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                    state.status_msg = "Delete cancelled".to_string();
-                    state.focus = FocusMode::Normal;
-                }
-                _ => {}
-            }
-            return false;
-        }
-        FocusMode::SearchInput => {
-            match key.code {
-                KeyCode::Esc | KeyCode::Enter => {
-                    state.focus = FocusMode::Normal;
-                }
-                KeyCode::Backspace => {
-                    state.search.backspace();
-                    state.refresh_selected_app_tools(engine).await;
-                }
-                KeyCode::Delete => {
-                    state.search.delete();
-                    state.refresh_selected_app_tools(engine).await;
-                }
-                KeyCode::Left => state.search.move_left(),
-                KeyCode::Right => state.search.move_right(),
-                KeyCode::Home => state.search.move_home(),
-                KeyCode::End => state.search.move_end(),
-                KeyCode::Char(c) => {
-                    state.search.insert_char(c);
-                    state.refresh_selected_app_tools(engine).await;
-                }
-                _ => {}
-            }
-            return false;
-        }
-        FocusMode::PlaygroundInput => {
-            if key.code == KeyCode::Char('r') && key.modifiers.contains(KeyModifiers::CONTROL) {
-                run_playground(engine, state).await;
-                return false;
-            }
-            match key.code {
-                KeyCode::Esc => state.focus = FocusMode::Normal,
-                KeyCode::Enter => {
-                    run_playground(engine, state).await;
-                }
-                KeyCode::Backspace => state.playground.backspace(),
-                KeyCode::Delete => state.playground.delete(),
-                KeyCode::Left => state.playground.move_left(),
-                KeyCode::Right => state.playground.move_right(),
-                KeyCode::Home => state.playground.move_home(),
-                KeyCode::End => state.playground.move_end(),
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    state.playground.clear();
-                }
-                KeyCode::Char(c) => state.playground.insert_char(c),
-                _ => {}
-            }
-            return false;
-        }
-        FocusMode::Normal => {}
-    }
-
-    match key.code {
-        KeyCode::Char('q') => return true,
-        KeyCode::Char('?') => state.show_help = !state.show_help,
-        KeyCode::Esc => state.show_help = false,
-        KeyCode::Char('6') => state.tab = Tab::Connections,
-        KeyCode::Char('1') => state.tab = Tab::Apps,
-        KeyCode::Char('2') => state.tab = Tab::Playground,
-        KeyCode::Char('3') => state.tab = Tab::Accounts,
-        KeyCode::Char('4') => state.tab = Tab::Approvals,
-        KeyCode::Char('5') => state.tab = Tab::Activity,
-        KeyCode::Tab => {
-            let next = (state.tab.index() + 1) % Tab::ALL.len();
-            state.tab = Tab::ALL[next];
-        }
-        KeyCode::BackTab => {
-            let prev = (state.tab.index() + Tab::ALL.len() - 1) % Tab::ALL.len();
-            state.tab = Tab::ALL[prev];
-        }
-        KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            if state.tab == Tab::Playground {
-                run_playground(engine, state).await;
-            }
-        }
-        KeyCode::Char('r') => {
-            state.status_msg = "Reloaded".to_string();
-            state.sync(engine).await;
-        }
-        _ => match state.tab {
-            Tab::Connections => {}
-            Tab::Apps => match key.code {
-                KeyCode::Char('/') => {
-                    state.focus = FocusMode::SearchInput;
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    if state.selected_app > 0 {
-                        state.selected_app -= 1;
-                        state.refresh_selected_app_tools(engine).await;
-                    }
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    if state.selected_app + 1 < state.apps.len() {
-                        state.selected_app += 1;
-                        state.refresh_selected_app_tools(engine).await;
-                    }
-                }
-                KeyCode::Char('[') => {
-                    state.selected_tool = state.selected_tool.saturating_sub(1);
-                }
-                KeyCode::Char(']') => {
-                    if state.selected_tool + 1 < state.selected_app_tools.len() {
-                        state.selected_tool += 1;
-                    }
-                }
-                KeyCode::Char('d') if state.paired.is_none() => {
-                    if let Some(app) = state.apps.get(state.selected_app) {
-                        if app.kind == "builtin" {
-                            state.status_msg = "Built-in 'link' app cannot be deleted".to_string();
-                        } else {
-                            state.focus = FocusMode::ConfirmDeleteApp;
-                        }
-                    }
-                }
-                KeyCode::Enter => {
-                    if let (Some(app), Some(tool)) = (
-                        state.apps.get(state.selected_app),
-                        state.selected_app_tools.get(state.selected_tool),
-                    ) {
-                        state.playground = GraphemeInput::new(format!(
-                            "return await tools.{}.{}({{}})",
-                            app.slug, tool.name
-                        ));
-                        state.tab = Tab::Playground;
-                        state.focus = FocusMode::PlaygroundInput;
-                        state.status_msg =
-                            format!("Loaded tools.{}.{} into Execute", app.slug, tool.name);
-                    }
-                }
-                _ => {}
-            },
-            Tab::Playground => match key.code {
-                KeyCode::Char('e') | KeyCode::Enter => {
-                    state.focus = FocusMode::PlaygroundInput;
-                }
-                KeyCode::Char('x') => {
-                    run_playground(engine, state).await;
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    state.playground_scroll = state.playground_scroll.saturating_sub(1);
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    state.playground_scroll = state.playground_scroll.saturating_add(1);
-                }
-                KeyCode::PageUp => {
-                    state.playground_scroll = state.playground_scroll.saturating_sub(10);
-                }
-                KeyCode::PageDown => {
-                    state.playground_scroll = state.playground_scroll.saturating_add(10);
-                }
-                _ => {}
-            },
-            Tab::Accounts => match key.code {
-                KeyCode::Up | KeyCode::Char('k') => {
-                    state.selected_account = state.selected_account.saturating_sub(1);
-                }
-                KeyCode::Down | KeyCode::Char('j')
-                    if state.selected_account + 1 < state.accounts.len() =>
-                {
-                    state.selected_account += 1;
-                }
-                KeyCode::Char('d') if !state.accounts.is_empty() => {
-                    state.focus = FocusMode::ConfirmDeleteAccount;
-                }
-                _ => {}
-            },
-            Tab::Approvals => match key.code {
-                KeyCode::Up | KeyCode::Char('k') => {
-                    state.selected_approval = state.selected_approval.saturating_sub(1);
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    if state.selected_approval + 1 < state.approvals.len() {
-                        state.selected_approval += 1;
-                    }
-                }
-                KeyCode::Char('c') => {
-                    state.status_msg = match engine.clear_grants().await {
-                        Ok(_) => "Session approvals cleared".into(),
-                        Err(e) => e,
-                    };
-                }
-                KeyCode::Char(mode @ ('a' | 's' | 'w')) => {
-                    let scope = match mode {
-                        's' => "session",
-                        'w' => "always",
-                        _ => "once",
-                    };
-                    if let Some(p) = state.approvals.get(state.selected_approval).cloned() {
-                        let res = engine
-                            .decide(
-                                &p.request_id,
-                                ResumeResponse {
-                                    action: "accept".into(),
-                                    content: Some(json!({})),
-                                },
-                                scope,
-                            )
-                            .await;
-                        state.status_msg = match res {
-                            Ok(_) => format!("Approved {} · {scope}", p.request_id),
-                            Err(e) => format!("Error: {e}"),
-                        };
-                        state.sync(engine).await;
-                    }
-                }
-                KeyCode::Char('x') => {
-                    if let Some(p) = state.approvals.get(state.selected_approval).cloned() {
-                        let res = engine
-                            .decide(
-                                &p.request_id,
-                                ResumeResponse {
-                                    action: "decline".into(),
-                                    content: None,
-                                },
-                                "once",
-                            )
-                            .await;
-                        state.status_msg = match res {
-                            Ok(_) => format!("Declined {}", p.request_id),
-                            Err(e) => e,
-                        };
-                        state.sync(engine).await;
-                    }
-                }
-                _ => {}
-            },
-            Tab::Activity => match key.code {
-                KeyCode::Up | KeyCode::Char('k') => {
-                    state.selected_activity = state.selected_activity.saturating_sub(1);
-                }
-                KeyCode::Down | KeyCode::Char('j')
-                    if state.selected_activity + 1 < state.activity.len() =>
-                {
-                    state.selected_activity += 1;
-                }
-                _ => {}
-            },
-        },
-    }
-    false
-}
-
-async fn run_playground(engine: &Backend, state: &mut TuiState) {
-    let code = state.playground.text.clone();
-    state.status_msg = "Executing...".to_string();
-    match engine.mcp_execute(code).await {
-        Ok(val) => {
-            state.playground_output =
-                serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
-            state.playground_scroll = 0;
-            state.status_msg = "Execution completed".to_string();
-            state.sync(engine).await;
-        }
-        Err(e) => {
-            state.playground_output = format!("Error: {e}");
-            state.playground_scroll = 0;
-            state.status_msg = "Execution failed".to_string();
-        }
-    }
-}
-
-pub fn render_tui(frame: &mut Frame, state: &TuiState) {
-    let area = frame.area();
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3), // Header & tabs
-            Constraint::Min(6),    // Body
-            Constraint::Length(1), // Footer status bar
-        ])
-        .split(area);
-
-    render_header(frame, chunks[0], state);
-
-    match state.tab {
-        Tab::Connections => {
-            state
-                .browser
-                .draw(frame, chunks[1], state.remote, state.paired.is_some())
-        }
-        Tab::Apps => render_apps_tab(frame, chunks[1], state),
-        Tab::Playground => render_playground_tab(frame, chunks[1], state),
-        Tab::Accounts => render_accounts_tab(frame, chunks[1], state),
-        Tab::Approvals => render_approvals_tab(frame, chunks[1], state),
-        Tab::Activity => render_activity_tab(frame, chunks[1], state),
-    }
-
-    render_footer(frame, chunks[2], state);
-
-    if state.focus == FocusMode::ConfirmDeleteApp || state.focus == FocusMode::ConfirmDeleteAccount
-    {
-        render_confirm_delete_modal(frame, area, state);
-    } else if state.show_help {
-        render_help_modal(frame, area);
-    }
-}
-
-fn render_header(frame: &mut Frame, area: Rect, state: &TuiState) {
-    let rss_mb = (state.rss_kb as f64) / 1024.0;
-    let titles: Vec<Line> = Tab::ALL
-        .iter()
-        .map(|t| {
-            let label = if area.width < 94 {
-                if *t == state.tab {
-                    t.title().to_owned()
-                } else {
-                    (t.index() + 1).to_string()
-                }
-            } else if *t == Tab::Approvals && !state.approvals.is_empty() {
-                format!("4 Approvals ({})", state.approvals.len())
-            } else {
-                t.title().to_string()
-            };
-            Line::from(label)
-        })
-        .collect();
-
-    let header_title = if let Some(label) = &state.paired {
-        format!(
-            " LINK v{}  ·  Gateway {label}  ·  {} visible apps ",
-            env!("CARGO_PKG_VERSION"),
-            state.apps.len()
-        )
-    } else {
-        format!(
-            " LINK v{}  ·  {} {:.2} MiB  ·  {} apps · {} saved tools · {} accounts ",
-            env!("CARGO_PKG_VERSION"),
-            if state.remote { "Gateway" } else { "Local" },
-            rss_mb,
-            state.apps.len(),
-            state.total_tools,
-            state.accounts.len()
-        )
-    };
-
-    let tabs = Tabs::new(titles)
-        .block(
-            Block::default().borders(Borders::ALL).title(Span::styled(
-                header_title,
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            )),
-        )
-        .select(state.tab.index())
-        .style(Style::default().fg(Color::Gray))
-        .highlight_style(
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        );
-    frame.render_widget(tabs, area);
-}
-
-fn render_apps_tab(frame: &mut Frame, area: Rect, state: &TuiState) {
-    let narrow = area.width < 84;
-    let panes = Layout::default()
-        .direction(if narrow {
-            Direction::Vertical
-        } else {
-            Direction::Horizontal
-        })
-        .constraints(if narrow {
-            [Constraint::Percentage(40), Constraint::Percentage(60)]
-        } else {
-            [Constraint::Length(30), Constraint::Min(30)]
-        })
-        .split(area);
-
-    // Left: Apps list
-    let items: Vec<ListItem> = state
-        .apps
-        .iter()
-        .map(|a| {
-            let badge = match a.kind.as_str() {
-                "builtin" => "sys",
-                "script" => "ts ",
-                "mcp" => "mcp",
-                "openapi" => "api",
-                "graphql" => "gql",
-                _ => "app",
-            };
-            ListItem::new(Line::from(vec![
-                Span::styled(format!("[{badge}] "), Style::default().fg(Color::DarkGray)),
-                Span::raw(&a.slug),
-            ]))
-        })
-        .collect();
-
-    let mut list_state = ListState::default();
-    if !state.apps.is_empty() {
-        list_state.select(Some(state.selected_app));
-    }
-    let apps_list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(if state.paired.is_none() {
-                    " Apps (j/k select, d delete) "
-                } else {
-                    " Apps (j/k select) "
-                }),
-        )
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        );
-    frame.render_stateful_widget(apps_list, panes[0], &mut list_state);
-
-    // Right: Search bar + Tools list + Signature detail
-    let right_chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Min(5),
-            Constraint::Length(6),
-        ])
-        .split(panes[1]);
-
-    let search_style = if state.focus == FocusMode::SearchInput {
-        Style::default().fg(Color::Yellow)
-    } else {
-        Style::default().fg(Color::Gray)
-    };
-    let search_box = Paragraph::new(state.search.text.as_str()).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(search_style)
-            .title(" Filter tools (/) "),
-    );
-    frame.render_widget(search_box, right_chunks[0]);
-    if state.focus == FocusMode::SearchInput {
-        let cx = (right_chunks[0].x + 1 + state.search.cursor_display_width())
-            .min(right_chunks[0].x + right_chunks[0].width.saturating_sub(2));
-        frame.set_cursor_position((cx, right_chunks[0].y + 1));
-    }
-
-    let app_slug = state
-        .apps
-        .get(state.selected_app)
-        .map(|a| a.slug.as_str())
-        .unwrap_or("link");
-
-    let tool_items: Vec<ListItem> = state
-        .selected_app_tools
-        .iter()
-        .map(|t| {
-            let (in_ts, _) = render_search_input(&t.input_schema, 48);
-            let desc = first_line_summary(&t.description, 60);
-            ListItem::new(Line::from(vec![
-                Span::styled(
-                    format!("tools.{app_slug}.{}", t.name),
-                    Style::default().fg(Color::Green),
-                ),
-                Span::styled(format!(" ({in_ts}) "), Style::default().fg(Color::DarkGray)),
-                Span::raw(desc),
-            ]))
-        })
-        .collect();
-    let mut tstate = ListState::default();
-    if !state.selected_app_tools.is_empty() {
-        tstate.select(Some(state.selected_tool));
-    }
-    let tools_list = List::new(tool_items)
-        .block(Block::default().borders(Borders::ALL).title(format!(
-            " Tools ({}) — [/] select, Enter run in Execute ",
-            state.selected_app_tools.len()
-        )))
-        .highlight_style(Style::default().bg(Color::Blue).fg(Color::White));
-    frame.render_stateful_widget(tools_list, right_chunks[1], &mut tstate);
-
-    let detail_text = if let Some(t) = state.selected_app_tools.get(state.selected_tool) {
-        let sig = render_tool_signature(
-            &format!("tools.{app_slug}.{}", t.name),
-            &t.input_schema,
-            t.output_schema.as_ref(),
-        );
-        format!("{sig}\n\n{}", t.description)
-    } else {
-        "No tools match the current filter.".to_string()
-    };
-    let detail = Paragraph::new(detail_text).wrap(Wrap { trim: true }).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .title(" Tool Signature "),
-    );
-    frame.render_widget(detail, right_chunks[2]);
-}
-
-fn render_playground_tab(frame: &mut Frame, area: Rect, state: &TuiState) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(4), Constraint::Min(6)])
-        .split(area);
-
-    let border_style = if state.focus == FocusMode::PlaygroundInput {
-        Style::default().fg(Color::Yellow)
-    } else {
-        Style::default().fg(Color::Gray)
-    };
-    let input = Paragraph::new(state.playground.text.as_str())
-        .wrap(Wrap { trim: false })
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(border_style)
-                .title(" Code Mode JS (e edit, Enter / Ctrl+R execute, Esc normal) "),
-        );
-    frame.render_widget(input, chunks[0]);
-    if state.focus == FocusMode::PlaygroundInput {
-        let cx = (chunks[0].x + 1 + state.playground.cursor_display_width())
-            .min(chunks[0].x + chunks[0].width.saturating_sub(2));
-        frame.set_cursor_position((cx, chunks[0].y + 1));
-    }
-
-    let output = Paragraph::new(state.playground_output.as_str())
-        .scroll((state.playground_scroll, 0))
-        .wrap(Wrap { trim: false })
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Output (j/k or PgUp/PgDn scroll) "),
-        );
-    frame.render_widget(output, chunks[1]);
-}
-
-fn render_accounts_tab(frame: &mut Frame, area: Rect, state: &TuiState) {
-    let items: Vec<ListItem> = if state.accounts.is_empty() {
-        vec![ListItem::new(
-            "No saved accounts yet. Add one via: mlink accounts add --provider <prv_...> --label \"My Key\" --fields '{\"token\":\"...\"}'",
-        )]
-    } else {
-        state
-            .accounts
-            .iter()
-            .map(|a| {
-                let id = a["id"].as_str().unwrap_or("");
-                let label = a["label"].as_str().unwrap_or("");
-                let prov = a["provider"].as_str().unwrap_or("");
-                let method = a["method"].as_str().unwrap_or("");
-                ListItem::new(Line::from(vec![
-                    Span::styled(format!("{id}  "), Style::default().fg(Color::Cyan)),
-                    Span::styled(
-                        format!("{label}  "),
-                        Style::default().add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        format!("({prov} · {method})"),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                ]))
-            })
-            .collect()
-    };
-    let mut ls = ListState::default();
-    if !state.accounts.is_empty() {
-        ls.select(Some(state.selected_account));
-    }
-    let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Encrypted Downstream Accounts (secrets redacted) "),
-        )
-        .highlight_style(Style::default().bg(Color::DarkGray));
-    frame.render_stateful_widget(list, area, &mut ls);
-}
-
-fn render_approvals_tab(frame: &mut Frame, area: Rect, state: &TuiState) {
-    let items: Vec<ListItem> = if state.approvals.is_empty() {
-        vec![ListItem::new("No pending approvals or input requests.")]
-    } else {
-        state
-            .approvals
-            .iter()
-            .map(|p| {
-                ListItem::new(Line::from(vec![
-                    Span::styled(
-                        format!("[{}] ", p.request_id),
-                        Style::default().fg(Color::Yellow),
-                    ),
-                    Span::raw(format!("{} :: {} — {}", p.app, p.tool, p.message)),
-                ]))
-            })
-            .collect()
-    };
-    let mut ls = ListState::default();
-    if !state.approvals.is_empty() {
-        ls.select(Some(state.selected_approval));
-    }
-    let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Approvals · a once · s session (1h) · w always · x decline · c clear "),
-        )
-        .highlight_style(Style::default().bg(Color::DarkGray));
-    frame.render_stateful_widget(list, area, &mut ls);
-}
-
-fn render_activity_tab(frame: &mut Frame, area: Rect, state: &TuiState) {
-    let items: Vec<ListItem> = if state.activity.is_empty() {
-        vec![ListItem::new("No tool calls recorded yet.")]
-    } else {
-        state
-            .activity
-            .iter()
-            .map(|c| {
-                let color = match c.outcome.as_str() {
-                    "success" => Color::Green,
-                    "awaiting-approval" => Color::Yellow,
-                    _ => Color::Red,
-                };
-                let ts = c.created_at.get(11..19).unwrap_or(&c.created_at);
-                ListItem::new(Line::from(vec![
-                    Span::styled(format!("{ts} "), Style::default().fg(Color::DarkGray)),
-                    Span::styled(format!("[{:7}] ", c.outcome), Style::default().fg(color)),
-                    Span::raw(format!("tools.{}.{} ", c.app_slug, c.tool)),
-                    Span::styled(
-                        format!("({}ms)", c.duration_ms),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                ]))
-            })
-            .collect()
-    };
-    let mut ls = ListState::default();
-    if !state.activity.is_empty() {
-        ls.select(Some(state.selected_activity));
-    }
-    let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Recent Tool Calls (r refresh) "),
-        )
-        .highlight_style(Style::default().bg(Color::DarkGray));
-    frame.render_stateful_widget(list, area, &mut ls);
-}
-
-fn render_footer(frame: &mut Frame, area: Rect, state: &TuiState) {
-    if state.tab == Tab::Connections {
-        frame.render_widget(
-            Paragraph::new(format!(" {}   ·   ? help   ·   q quit", state.status_msg))
-                .style(Style::default().fg(Color::Cyan)),
-            area,
-        );
-        return;
-    }
-    let footer = Paragraph::new(Line::from(vec![
-        Span::styled(
-            " 1-6 tabs · Tab next · / filter · r refresh · ? help · q quit ",
-            Style::default().fg(Color::DarkGray),
-        ),
-        Span::styled(
-            format!(" | {} ", state.status_msg),
-            Style::default().fg(Color::Cyan),
-        ),
-    ]));
-    frame.render_widget(footer, area);
-}
-
-fn render_confirm_delete_modal(frame: &mut Frame, area: Rect, state: &TuiState) {
-    let prompt = if state.focus == FocusMode::ConfirmDeleteAccount {
-        let id = state
-            .accounts
-            .get(state.selected_account)
-            .and_then(|a| a["id"].as_str())
-            .unwrap_or("?");
-        format!(
-            "Delete encrypted account '{id}' and unlink it from all apps?\n\nPress [y] to confirm or [n] / Esc to cancel."
-        )
-    } else {
-        let slug = state
-            .apps
-            .get(state.selected_app)
-            .map(|a| a.slug.as_str())
-            .unwrap_or("?");
-        format!(
-            "Delete app '{slug}' and all its deployments?\n\nPress [y] to confirm or [n] / Esc to cancel."
-        )
-    };
-    let modal = centered_rect(58, 7, area);
-    frame.render_widget(Clear, modal);
-    let p = Paragraph::new(prompt).wrap(Wrap { trim: true }).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::Red))
-            .title(" Confirm Delete "),
-    );
-    frame.render_widget(p, modal);
-}
-
-fn render_help_modal(frame: &mut Frame, area: Rect) {
-    let modal = centered_rect(72, 19, area);
-    frame.render_widget(Clear, modal);
-    let help = "\
-6              Connections · ←/→ switch panes · p edit access
-f              Refresh selected connection's tools
-a / b / x      Renew / browser sign-in / cancel pending sign-in
-1-5 / Tab      Apps, Execute, Accounts, Approvals, Activity
-j/k or Up/Down Move selection
-/              Filter tools in selected app
-[ / ]          Select tool in Apps tab
-Enter          Load selected tool into Execute playground
-e / Ctrl+R     Edit / Execute JS code mode program
-a / x          Approve / Decline selected pending approval
-d              Delete selected app (asks confirmation)
-r              Refresh live state & RSS memory
-q / Ctrl+C     Quit cleanly";
-    let p = Paragraph::new(help).wrap(Wrap { trim: false }).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::Cyan))
-            .title(" Link Keybindings (Esc or ? to close) "),
-    );
-    frame.render_widget(p, modal);
-}
-
-fn centered_rect(width: u16, height: u16, r: Rect) -> Rect {
-    let w = width.min(r.width.saturating_sub(2));
-    let h = height.min(r.height.saturating_sub(2));
-    Rect {
-        x: r.x + (r.width.saturating_sub(w)) / 2,
-        y: r.y + (r.height.saturating_sub(h)) / 2,
-        width: w,
-        height: h,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

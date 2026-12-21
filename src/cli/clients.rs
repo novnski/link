@@ -165,7 +165,7 @@ fn patch(raw: &str, section: &str, entry: &Value, remove: bool) -> Result<(bool,
         ))
     }
 }
-async fn verify(entry: &Value) -> Result<(), String> {
+async fn verify(entry: &Value, probe_path: Option<&str>) -> Result<(), String> {
     let hello = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"link-probe","version":"1"}}});
     let response: Value = if let Some(url) = entry["url"].as_str() {
         let token = std::env::var("LINK_SERVER_TOKEN")
@@ -201,18 +201,51 @@ async fn verify(entry: &Value) -> Result<(), String> {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| "Cannot start Link")?;
+        let mut requests = format!("{hello}\n");
+        if let Some(path) = probe_path {
+            // Inspect a tool through the actual target bridge. Never invoke a
+            // business tool just because a provider labels it read-only.
+            for req in [
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"describe","arguments":{"paths":[path]}}}),
+            ] {
+                requests.push_str(&format!("{req}\n"));
+            }
+        }
         child
             .stdin
             .take()
             .ok_or("Cannot write to Link")?
-            .write_all(format!("{hello}\n").as_bytes())
+            .write_all(requests.as_bytes())
             .await
             .map_err(|_| "Cannot send initialize")?;
         let out = child
             .wait_with_output()
             .await
             .map_err(|_| "Handshake failed")?;
-        serde_json::from_slice(&out.stdout).map_err(|_| "Invalid initialize response")?
+        if !out.status.success() {
+            return Err("Link bridge exited during initialization".into());
+        }
+        let responses: Vec<Value> = out
+            .stdout
+            .split(|b| *b == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(serde_json::from_slice)
+            .collect::<Result<_, _>>()
+            .map_err(|_| "Invalid initialize response")?;
+        if let Some(path) = probe_path
+            && !responses.iter().any(|r| {
+                r["id"] == 2
+                    && r["result"]["isError"] != true
+                    && r["result"]["structuredContent"]["items"][0]["path"] == path
+            })
+        {
+            return Err("The selected agent could not read the tool description".into());
+        }
+        responses
+            .into_iter()
+            .find(|r| r["id"] == 1)
+            .ok_or("Missing initialize response")?
     };
     if response["result"]["serverInfo"]["name"] != "Link" {
         return Err("Link initialize failed".into());
@@ -222,6 +255,11 @@ async fn verify(entry: &Value) -> Result<(), String> {
 
 #[derive(clap::Args, Debug, Default)]
 pub struct Setup {
+    /// Only Link-created, per-agent profiles are editable from the TUI.
+    #[arg(skip)]
+    managed_profile_id: Option<String>,
+    #[arg(skip)]
+    probe_path: Option<String>,
     /// Select clients interactively and review the plan before applying it
     #[arg(long)]
     pub(super) guided: bool,
@@ -311,6 +349,8 @@ struct Ownership {
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Owned {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    managed_profile_id: Option<String>,
     #[serde(default)]
     classic: bool,
     path: PathBuf,
@@ -450,10 +490,13 @@ fn store(path: &Path, raw: Option<&str>) -> Result<(), String> {
         fs::remove_file(path).map_err(err)
     }
 }
-async fn probe(entry: &Value) -> Result<(), String> {
-    tokio::time::timeout(Duration::from_secs(14), verify(entry))
-        .await
-        .map_err(|_| "Initialization timed out")?
+async fn probe(entry: &Value, setup: &Setup) -> Result<(), String> {
+    tokio::time::timeout(
+        Duration::from_secs(14),
+        verify(entry, setup.probe_path.as_deref()),
+    )
+    .await
+    .map_err(|_| "Initialization timed out")?
 }
 
 pub async fn run(config: &Config, plan: Plan<'_>) -> Result<Value, String> {
@@ -566,6 +609,18 @@ pub async fn run(config: &Config, plan: Plan<'_>) -> Result<Value, String> {
         };
         report["connected"] = json!(had);
         if list {
+            if let Some(o) = state.clients.get(id) {
+                report["target"] = json!(o.remote.as_deref().unwrap_or("local"));
+                report["current"] = json!(
+                    had && o.path == path && contents(text, section)?.as_ref() == Some(&o.entry)
+                );
+                report["managedProfileId"] = json!(o.managed_profile_id);
+                report["profile"] = json!(o.entry["args"].as_array().and_then(|args| {
+                    args.windows(2)
+                        .find(|pair| pair[0] == "--profile")
+                        .and_then(|pair| pair[1].as_str())
+                }));
+            }
             rows.push(report);
             continue;
         }
@@ -649,7 +704,7 @@ pub async fn run(config: &Config, plan: Plan<'_>) -> Result<Value, String> {
         args.truncate(i);
     }
     if !remove {
-        probe(&probe_entry).await?;
+        probe(&probe_entry, plan.setup).await?;
     }
     let mut written: Vec<usize> = vec![];
     let transaction: Result<(), String> = async {
@@ -677,6 +732,7 @@ pub async fn run(config: &Config, plan: Plan<'_>) -> Result<Value, String> {
                 state.clients.remove(&change.name);
             } else {
                 let mut item = change.owned.clone().unwrap_or_else(|| Owned {
+                    managed_profile_id: None,
                     classic: change.name == "opencode"
                         && plan.setup.opencode_format.as_deref() == Some("v1"),
                     path: change.path.clone(),
@@ -706,6 +762,9 @@ pub async fn run(config: &Config, plan: Plan<'_>) -> Result<Value, String> {
                     item.original = Some((backup, sha256_hex(preserved.as_bytes())));
                 }
                 item.written = sha256_hex(change.next.as_deref().unwrap().as_bytes());
+                if item.entry != change.entry || plan.setup.managed_profile_id.is_some() {
+                    item.managed_profile_id = plan.setup.managed_profile_id.clone();
+                }
                 item.entry = change.entry.clone();
                 item.root = root.clone();
                 state.clients.insert(change.name.clone(), item);
@@ -716,7 +775,7 @@ pub async fn run(config: &Config, plan: Plan<'_>) -> Result<Value, String> {
         }
         if !remove {
             placement.apply(config, &mut state).await?;
-            probe(&probe_entry).await?;
+            probe(&probe_entry, plan.setup).await?;
         }
         private_write(&state_path, &serde_json::to_vec(&state).map_err(err)?)?;
         Ok(())
@@ -745,4 +804,33 @@ pub async fn run(config: &Config, plan: Plan<'_>) -> Result<Value, String> {
     Ok(
         json!({"clients":changes.into_iter().map(|c|c.report).collect::<Vec<_>>(),"skills":placement.summary()}),
     )
+}
+
+pub(crate) async fn terminal_plan(
+    config: &Config,
+    action: &str,
+    agent: Option<&str>,
+    profile: Option<&Value>,
+    path: Option<&str>,
+    dry: bool,
+) -> Result<Value, String> {
+    let chosen = agent.into_iter().map(String::from).collect::<Vec<_>>();
+    let setup = Setup {
+        managed_profile_id: profile.and_then(|p| p["id"].as_str()).map(String::from),
+        probe_path: path.map(String::from),
+        ..Default::default()
+    };
+    run(
+        config,
+        Plan {
+            action,
+            chosen: &chosen,
+            all: false,
+            dry,
+            profile: profile.and_then(|p| p["slug"].as_str()).map(String::from),
+            transport: "stdio",
+            setup: &setup,
+        },
+    )
+    .await
 }

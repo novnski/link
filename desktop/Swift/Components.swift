@@ -1,0 +1,144 @@
+import SwiftUI
+
+var panelFill: AnyShapeStyle {
+  if #available(macOS 14, *) { return AnyShapeStyle(.background.secondary) }
+  return AnyShapeStyle(Color(nsColor: .controlBackgroundColor))
+}
+
+struct BadgeIcon: View {
+  var sf: String
+  var tint: Color
+  var body: some View {
+    Image(systemName: sf).font(.system(size: 17, weight: .medium))
+      .foregroundStyle(tint).frame(width: 36, height: 36)
+      .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 10))
+  }
+}
+struct Jump: View {
+  var symbol: String
+  var tint: Color
+  var name: String
+  var detail: String
+  var caption: String
+  var action: () -> Void
+  @State private var hover = false
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 14) {
+        BadgeIcon(sf: symbol, tint: tint)
+        VStack(alignment: .leading, spacing: 4) {
+          Text(name).font(.system(size: 14, weight: .semibold))
+          Text(detail).foregroundStyle(.secondary).font(.system(size: 13))
+        }
+        Spacer()
+        if !caption.isEmpty { Text(caption).foregroundStyle(.secondary) }
+        Image(systemName: "chevron.right").foregroundStyle(.tertiary).font(.caption.bold())
+      }.padding(.horizontal, 14).padding(.vertical, 13).contentShape(Rectangle())
+    }.buttonStyle(.plain).background(.primary.opacity(hover ? 0.055 : 0)).onHover { hover = $0 }
+  }
+}
+struct Cluster<Content: View>: View {
+  let title: String
+  @ViewBuilder var content: () -> Content
+  var body: some View {
+    VStack(alignment: .leading, spacing: 9) {
+      if !title.isEmpty { Text(title).font(.headline).padding(.leading, 2) }
+      VStack(spacing: 0) { content() }.frame(maxWidth: .infinity, alignment: .leading)
+        .background(panelFill, in: RoundedRectangle(cornerRadius: 15))
+        .overlay(RoundedRectangle(cornerRadius: 15).stroke(.primary.opacity(0.075), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 15))
+    }
+  }
+}
+
+struct Heading: View {
+  var title: String
+  var note: String
+  init(_ title: String, _ note: String) {
+    self.title = title
+    self.note = note
+  }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      Text(title).font(.system(size: 25, weight: .bold)).tracking(-0.6).accessibilityAddTraits(
+        .isHeader)
+      if !note.isEmpty {
+        Text(note).foregroundStyle(.secondary).font(.system(size: 14)).fixedSize(
+          horizontal: false, vertical: true)
+      }
+    }
+  }
+}
+
+struct Facts: View {
+  let title: String
+  let pairs: [(String, String)]
+  init(_ title: String, _ pairs: [(String, String)]) {
+    self.title = title
+    self.pairs = pairs.filter { !$0.1.isEmpty }
+  }
+  var body: some View {
+    if !pairs.isEmpty {
+      Cluster(title: title) {
+        VStack(spacing: 13) {
+          ForEach(Array(pairs.enumerated()), id: \.offset) { index, item in
+            if index > 0 { Divider() }
+            HStack(alignment: .firstTextBaseline, spacing: 24) {
+              Text(item.0).foregroundStyle(.secondary)
+              Spacer()
+              Text(item.1).multilineTextAlignment(.trailing).textSelection(.enabled).fixedSize(
+                horizontal: false, vertical: true)
+            }
+          }
+        }.padding(16)
+      }
+    }
+  }
+}
+struct CodeBlock: View {
+  var text: String
+  var body: some View {
+    Text(text).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+      .frame(maxWidth: .infinity, alignment: .leading).padding(16)
+      .background(panelFill, in: RoundedRectangle(cornerRadius: 13))
+  }
+}
+struct JSONEditor: View {
+  let title: String
+  @Binding var text: String
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text(title).font(.headline)
+      TextEditor(text: $text).font(.system(.body, design: .monospaced)).disableAutocorrection(true)
+        .padding(8).frame(minHeight: 100, maxHeight: 210)
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.quaternary))
+        .accessibilityLabel(title)
+    }
+  }
+}
+func serviceIcon(_ id: String) -> (String, Color) {
+  switch id.lowercased() {
+  case "github": return ("chevron.left.forwardslash.chevron.right", .indigo)
+  case "slack": return ("bubble.left.and.bubble.right.fill", .orange)
+  case "linear": return ("line.3.horizontal.decrease.circle.fill", .blue)
+  default: return ("link", .blue)
+  }
+}
+extension View {
+  @ViewBuilder func controlID(_ name: String) -> some View {
+    #if LINK_JOURNEY
+      accessibilityIdentifier(name).background(ControlProbe(name: name))
+    #else
+      accessibilityIdentifier(name)
+    #endif
+  }
+  func selected(_ active: Bool) -> some View {
+    background(active ? Color.accentColor.opacity(0.13) : Color.clear)
+  }
+}
+func shortTime(_ raw: String) -> String {
+  if raw.isEmpty { return "" }
+  let format = Date.ISO8601FormatStyle(includingFractionalSeconds: raw.contains("."))
+  guard let date = try? format.parse(raw) else { return raw }
+  return date.formatted(date: .abbreviated, time: .standard)
+}

@@ -2517,6 +2517,29 @@ impl LinkEngine {
             .collect()
     }
 
+    /// Resolve the original caller for the private operator view. A pending
+    /// request stores a policy binding, which must never become a display name.
+    pub(crate) fn approval_context(&self, id: &str) -> Value {
+        let Some((binding, app)) = self
+            .pending
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|p| (p.profile.clone(), p.summary.app.clone()))
+        else {
+            return Value::Null;
+        };
+        let Ok(owner) = self.request_owner(&binding) else {
+            return Value::Null;
+        };
+        json!({
+            "subject":owner.actor.as_ref().map(|a|a.subject.as_str()),
+            "device":owner.actor.as_ref().map(|a|a.device.as_str()),
+            "profile":owner.scope.as_ref().map(|s|s.slug.as_str()),
+            "accounts":owner.aliases(&app)
+        })
+    }
+
     fn prune_expired_pending(&self) {
         let now_ms = Utc::now().timestamp_millis();
         let _ = self

@@ -214,7 +214,7 @@ pub enum Commands {
     },
     /// Open the installed GPUI desktop client.
     Desktop {
-        /// Internal desktop stdio projection, accepts a paired name only.
+        /// Internal desktop stdio projection. Requires an explicit target.
         #[arg(long, hide = true)]
         request: bool,
     },

@@ -5,7 +5,7 @@ The browser console is off by default. Enable it only on a trusted [HTTPS deploy
 ## Choose your client
 
 - **Browser** — Open `/console` on the gateway. Sign in with a two-minute code from `mlink --remote shared browser-login` or [organization sign-in](../deploy/identity/directory.md) if enabled. The local operator can issue their own code with `mlink browser-login`. Enter it only on the expected host. Never paste a gateway token into a URL.
-- **Terminal** — Run `mlink --remote shared tui`. Confirm the named target, profile and server in the title. Apps & Tools opens first. Press `6` for Connections. Use the arrow keys and Enter to inspect a tool. Press `a` to renew or `b` to open sign-in on the connecting machine when the account permits it. A paired terminal cannot change a global access rule.
+- **Terminal** — Run `mlink --remote shared tui`. Check the paired name and profile in the header. Open Settings for the full endpoint. The [terminal](terminal.md) starts on Home. Press `2` for Connections. Use the arrow keys and Enter to inspect a tool. Press `a` to renew or `b` to open sign-in on the connecting machine when the account permits it. A paired terminal cannot change a global access rule.
 - **macOS** — Use a [matching desktop build](../desktop/README.md) and `mlink --remote shared desktop`. The window shows the paired name, member, profile, workspace suffix and MCP endpoint. Expand a connection to inspect authorized tools. Use ⌘J for the console. Run `mlink desktop` for the ordinary local gateway. A remote window uses the local paired CLI for bounded requests. It never opens a remote data directory, accepts a raw server override, or falls back to local credentials when the paired target fails.
 
 ## Work safely
@@ -26,6 +26,6 @@ Build with `cargo +stable build --locked`. Install Chrome and the pinned browser
 python3 tests/console_e2e.py target/debug/mlink target/console-e2e.json --terminal
 ```
 
-For macOS, prepare the separate test bundle using the [window benchmark instructions](../desktop/bench/README.md). Add `--desktop /absolute/path/to/benchmark/Link.app/Contents/MacOS/Link` to the same command. It operates only on generated profiles, launches behind existing windows, and records labels and controls from the actual GPUI frame. It covers a local window and a paired window. Production builds exclude the driver.
+For macOS, prepare the [separate test bundle](../desktop/README.md#verification) and add `--desktop "$PWD/desktop/target/journey/Link.app/Contents/MacOS/Link"`. The test opens local and paired windows behind other applications, reads the selected identity and provider catalog and checks that the hidden provider stays private. Production builds exclude the driver.
 
 For the size and idle study, build release binaries from `a9bcee1` and the console revision with the same toolchain. Run `python3 tests/console_cost.py /path/to/before /path/to/after target/console-cost.json`. On the test Apple silicon Mac the release change was 81,408 bytes, or 27,265 after gzip. Five fresh processes per condition gave median idle physical footprints of 5.01 MB before, 4.80 MB disabled and 4.93 MB enabled. The samples overlap. This measures the gateway alone and excludes the optional desktop and Chrome.

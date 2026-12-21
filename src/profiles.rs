@@ -57,6 +57,19 @@ impl LinkEngine {
             })
             .optional()
             .map_err(err)?;
+        // An interactive editor may have displayed an older profile while a
+        // different operator changed its grants. Compare inside the write transaction.
+        if let Some(expected) = v.get("expected") {
+            let actual = existing
+                .as_deref()
+                .map(serde_json::from_str::<Value>)
+                .transpose()
+                .map_err(err)?
+                .unwrap_or(Value::Null);
+            if actual != *expected {
+                return Err("Profile changed. Reload and review access again.".into());
+            }
+        }
         if action == "create" && existing.is_some() {
             return Err("profile_exists".into());
         }

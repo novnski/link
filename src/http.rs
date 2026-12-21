@@ -955,7 +955,7 @@ async fn client_tui(
     State(e): State<LinkEngine>,
     axum::Extension(actor): axum::Extension<crate::workspace::Actor>,
 ) -> Response {
-    let Ok(e) = e.acting(actor) else {
+    let Ok(e) = e.acting(actor.clone()) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let Ok(mut apps) = e.db.list_apps() else {
@@ -967,6 +967,9 @@ async fn client_tui(
         app.head_commit = None;
     }
     let state = crate::tui::backend::Snapshot {
+        identity: json!({"subject":actor.subject,"device":actor.device,"role":actor.role,"profile":actor.profile,
+            "workspace":actor.workspace,"deviceId":actor.device_id}),
+        requesters: Default::default(),
         apps,
         accounts: vec![],
         activity: vec![],
@@ -978,6 +981,9 @@ async fn client_tui(
         memory: 0,
         revision: e.gateway.auth.revision.borrow().clone(),
     };
+    if e.revalidate().is_err() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     Json(state).into_response()
 }
 async fn client_tools(

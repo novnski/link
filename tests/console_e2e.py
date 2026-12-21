@@ -242,12 +242,12 @@ def clients():
                     *target,
                     "tui",
                 )
-                tmux("send-keys", "-t", "gateway", "6")
+                tmux("send-keys", "-t", "gateway", "2", "Enter")
                 for _ in range(80):
                     out = tmux("capture-pane", "-p")
                     if (
                         ("shared / worker" in out if not local else "LINK" in out)
-                        and "Connections ·" in out
+                        and "Connections" in out
                         and ("notes" in out.lower() or "mail" in out.lower())
                     ):
                         break

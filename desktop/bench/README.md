@@ -20,21 +20,21 @@ for count in 0 1 13 130; do
 done
 ```
 
-Build the opt-in journey into an isolated copy. It uses the same release renderer, scoped to a fixture marker in the temporary profile. Rebuild the normal bundle after changing application code. The distributed app has no journey driver.
+Build the test-only SwiftUI application separately. The package and the interactive build both use the SwiftUI views. Only the test build links `bench/NativeJourney.swift`. It uses a separate bundle identifier and a private clipboard.
 
 ```sh
-cargo build --release --locked --features window-bench
-work=$(mktemp -d target/bench.XXXXXX)
-cp -R target/Link.app "$work/Link.app"
-exe="$work/Link.app/Contents/MacOS/Link"
-cp target/release/link-desktop "$exe"
-codesign --force --sign - "$work/Link.app"
-python3 bench/footprint.py "$exe" --journey --runs 5 --output target/journeys.json
+./build-macos.sh --journey
+exe=target/journey/Link.app/Contents/MacOS/Link
+python3 bench/footprint.py "$exe" --journey --runs 1 --output target/journeys.json
 python3 bench/footprint.py "$exe" --journey --runs 1 --servers 130 \
     --stress-frames 1500 --output target/stress.json
 ```
 
-This exercises expansion, tool details, a single rule change and reset, discovery, simulated interactive sign-in, cancellation, renewal, filtering, keyboard editing, pointer targeting, scrolling, resizing and normal close. It checks the GPUI viewport and the actual AppKit layer geometry at 715 × 501, 1096 × 792, 1640 × 1000 and 970 × 714 points. An outdated content layer fails even if the outer window has resized successfully. `LINK_BENCH_LIGHT=1` selects the light appearance in the test build only.
+The journey exercises expansion, inspection, access changes and restoration, discovery, browser handoff, cancellation, silent renewal, filtering, keyboard actions and normal close. It checks the actual AppKit content area at 715 × 501, 1096 × 792, 1640 × 1000 and 970 × 714 points. The [cross-client journey](../README.md#verification) uses real Link services and HTTP test providers.
+
+The SwiftUI build **exceeds the 20 MB threshold**. The observer writes its report and exits nonzero when the limit is exceeded. The app and its bundled CLI run in separate processes. The memory samples cover the app process only. On an Apple silicon test Mac the initial SwiftUI prototype itself peaked at 47.2 MB without a live gateway. A 300-tool interaction run of the integrated app peaked at 68.5 MB. With 3,000 tools and 1,500 additional transitions, the first run peaked at 95.2 MB. After avoiding repeated search indexing and suppressing unchanged snapshots the next run peaked at 89.2 MB. These are individual runs with a synthetic catalog.
+
+For the original low-memory desktop, use `./build-macos.sh --gpui` and substitute `target/Link-GPUI.app/Contents/MacOS/Link` in the startup commands. Two 300-tool checks of that build stayed below 13.1 MB. The Cargo `window-bench` feature and `bench/journey.rs` continue to exercise the original GPUI renderer separately.
 
 ## Isolate the original launch cost
 
@@ -52,7 +52,7 @@ target/metal-probe clear
 
 Each Metal invocation runs in a fresh process and prints the phase, current footprint, peak footprint and resident size in bytes. Both allocate the same private target. Only `clear` encodes a color-clear render pass. On this test Mac, the empty command completed at 4.59 MB peak and the clear pass reached 230.18 MB even without a window or catalog. This localizes the spike to first render submission. It does not identify the driver's internal allocation or establish a cost on other hardware.
 
-## Observed results
+## Historical GPUI measurements
 
 macOS 27.2.1, ARM64, 2× display, GPUI 0.3.0, release builds. Decimal MB, rounded to two places. Baseline Link was revision `46b98ad`. The old window used 1088 × 734 points. The updated window opens at 970 × 714 and the interaction test grows beyond both sizes.
 

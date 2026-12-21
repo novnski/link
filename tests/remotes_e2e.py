@@ -164,6 +164,7 @@ with tempfile.TemporaryDirectory() as folder:
                         "shared",
                         "tui",
                     )
+                    tmux("send-keys", "8")
                     for _ in range(80):
                         output = tmux("capture-pane", "-p")
                         if "shared / worker" in output and "tools.demo.where" in output:

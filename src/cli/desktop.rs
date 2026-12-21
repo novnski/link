@@ -14,7 +14,6 @@ pub(super) async fn start(
         None
     };
     if request {
-        let r = remote.ok_or("Select a paired desktop gateway")?;
         let mut raw = vec![];
         std::io::stdin()
             .take(65537)
@@ -24,7 +23,17 @@ pub(super) async fn start(
             return Err("Oversized desktop request".into());
         }
         let v: Value = serde_json::from_slice(&raw).map_err(|_| "Invalid desktop request")?;
-        let value = route(&r, v).await?;
+        let value = if v.get("operation").is_some() {
+            name.ok_or("Select a desktop workspace explicitly")?;
+            let mut selected = config.clone();
+            selected.remote = remote;
+            match crate::tui::native::request(&selected, v).await {
+                Ok(data) => json!({"ok":true,"data":data}),
+                Err(reason) => json!({"ok":false,"message":reason}),
+            }
+        } else {
+            route(&remote.ok_or("Select a paired desktop gateway")?, v).await?
+        };
         println!("{value}");
         return Ok(());
     }

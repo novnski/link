@@ -1,55 +1,66 @@
 # Link for macOS
 
-The desktop is a GPUI client of the running Link gateway. It displays saved connections and tools. The gateway owns credentials, discovery, sessions and permissions. Closing the last window exits the desktop and leaves the gateway running.
+The Mac app uses SwiftUI and the same live gateway as [the terminal](../docs/terminal.md). Home shows pending decisions, sign-in problems and recent changes. The app starts in the selected workspace, leaves credentials with Link and quits when its last window closes. The gateway keeps running.
 
 ## Build and open
 
-Use current stable Rust and Xcode, including its Metal build tools for the upstream GPUI dependency. Run these commands from the repository root. Skip service startup if your gateway is already running.
+Use stable Rust and Xcode. The app targets macOS 13 and newer. Build from the repository root. Skip service startup if you already have a matching gateway running.
 
 ```sh
-cargo build --locked --release
-./target/release/mlink service start
 ./desktop/build-macos.sh
+./target/release/mlink service start
 open desktop/target/Link.app
 ```
 
-The bundle is ad hoc signed for local use. Quit an older window before replacing the application. Copy `desktop/target/Link.app` into Applications and run `mlink desktop` to reopen it.
+The bundle is signed locally and contains a matching `mlink` under `Contents/Helpers`. Keep the bundle in a persistent location before saving agent configurations. The build never replaces an installed application. After copying the bundle to Applications, use `mlink desktop` to open it. A release from before the unified interface uses the earlier catalog UI.
 
-For a different local profile, set `LINK_DATA_DIR` when launching the executable. The optional `--background` flag opens the same window without requesting focus.
+To open an isolated local profile, set `LINK_DATA_DIR` for the executable. The optional `--background` flag opens the window without requesting focus. Use `--workspace` to go directly to Developer Tools.
 
 ```sh
 LINK_DATA_DIR=/path/to/profile desktop/target/Link.app/Contents/MacOS/Link --background
 ```
 
-## Open a paired gateway
+## Workspaces and setup
 
-With a matching CLI and desktop, run `mlink --remote shared desktop` to open a separate window on an already paired workspace. Verify the selected name, user, profile, workspace suffix and endpoint before using an account. The remote catalog refreshes every five seconds. Global rule changes are unavailable from a member window. Press ⌘J to open the [optional browser console](../docs/console.md). The public gateway sends a scoped catalog, and the local CLI holds the paired credential.
+Click the workspace name above the sidebar to switch between Personal and saved [paired gateways](../docs/operations.md#pair-a-second-machine). The CLI default stays unchanged. `mlink --remote shared desktop` opens a separate installed window for a named pairing. Confirm the target, member, profile, workspace suffix and endpoint before using an account. A disconnected pairing clears the current data. A normal refresh never resubmits a previous operation.
 
-## Find a connection or tool
+1. On Home choose **Connect your first service** or use **Connections → Add connection**. Choose an existing service, [GitHub](https://github.com/github/github-mcp-server/blob/main/docs/server-configuration.md), [Slack](https://docs.slack.dev/ai/slack-mcp-server/), [Linear](https://linear.app/docs/mcp) or a custom server. The presets supply addresses. The provider may require authorization and a separate client registration.
+2. Select the agent and review the client file. When the provider needs consent, save the provider first. Complete browser sign-in and use **Finish connecting** on Home.
+3. **Test & connect** asks the real agent bridge to describe an available tool before and after updating the client entry. The test does not run the tool. Link protects unrelated settings and refuses unmanaged entries. A managed local profile starts read only. A paired agent inherits all permissions of the existing workspace profile.
 
-- **⌘F** or **⌘K** selects the search field. Filter by connection, namespace, transport or tool. A query can combine a server name with a tool name. Matching tools appear inline.
-- The filter beside search shows connections that need attention. Click it again to restore the list. The amber indicator marks a pending problem.
-- Select a row to expand it. **↑ / ↓** move between visible entries. **→** enters the tools and **←** returns to the connection. **Return** inspects the selected tool. **Escape** dismisses the current overlay or clears the search.
-- **⌘C** copies the selected namespace or tool path. Click the endpoint in the footer to copy the gateway URL.
+In **Agents**, select a managed client to change its service access. Shared profiles remain under the workspace operator’s control. In **Skills**, read the instructions, then choose the agent that should receive them. Instructions do not grant permission to call a tool. To install skills on disk, follow the [client setup guide](../docs/clients.md).
 
-## Update the live gateway
+## Navigate and inspect
 
-**Refresh tools** or **⇧⌘R** asks the selected provider for its current tools. **⌘R** reloads the local snapshot. The actions menu on each connection lists its supported commands.
+- Press **1–7** to open Home, Connections, Skills, Agents, Approvals, Activity and Settings. **⌘F**, **⌘K** or **/** focuses search. Combine a provider name and tool name to narrow results. Text fields retain normal editing shortcuts.
+- In Connections, **Needs attention** filters problem services. Click a service name for its detail page or its disclosure control for inline tools. **↑ / ↓** moves the selection. **→** enters tools, **←** returns to the connection, Return inspects a tool and Esc steps back.
+- **⌘C** copies the current path or open schema. Click the endpoint in the sidebar to copy it. **⌘R** reloads the selected gateway. **⇧⌘R** refreshes a local service’s tools.
+- The service actions menu supports **Refresh token**, **Sign in again** and **Cancel sign-in** when permitted. Last verification, last renewal and expiry are separate facts. Paired browser handoffs open on the connecting computer.
+- Use an access picker or **⌘P**. In the editor, choose **1–4** and press Return to save. A dot marks an explicit rule. A tool override takes precedence over the service default. **Inherit** removes the selected rule. A newer edit by another client requires a fresh review.
+- In **Approvals**, inspect the original request and account aliases when supplied. Choose once, session or always, decline, cancel or provide the requested JSON answer. Confirm the final decision explicitly. A paired device must use a separate reviewer session to approve a request.
+- **Settings** controls appearance and the per-workspace technical detail preference shared with the TUI.
 
-**Refresh token** requests renewal. **Sign in again** opens an interactive flow on the gateway machine. A pending sign-in can be cancelled. The last successful renewal survives failed attempts. A verification-only provider reports its last check separately when no renewal is recorded.
+## Developer Tools
 
-Click the access value, or press **⌘P**. Choose an option with **1–4** and press **Return** to save. A dot marks an explicit rule. A tool override takes precedence over the connection default. **Inherit** removes the selected override. If another client changes the same rule, the gateway rejects the stale save.
+The sidebar and Link Workspace menu open **Developer Tools**. **⌘J** opens this area locally and the [browser console](../docs/console.md) on a paired gateway. A paired workspace offers scoped Playground calls and connection information. The gateway controls which actions the client can take.
 
-The browser includes saved connections and native apps. The desktop does not open the database.
+| View | Operations |
+| --- | --- |
+| Playground | Select JavaScript or a tool, inspect its schema, run once, copy the result or review a pending request. The display is limited to 32,000 characters |
+| Apps & accounts | Inspect deployed apps, requirements and links, attach or detach an account, and confirm a rollback to a selected deployment |
+| Health | Inspect recent operations, service availability and gateway memory |
+| Tool changes | Compare previous and current definitions and review or block the change |
+| Grants | Inspect remembered approvals and clear session grants or all grants |
 
-## Rendering and measurement
+## Verification
 
-The Rust view constructs a GPUI canvas and a matching tree of accessible hit targets. On macOS the window presents this canvas through reusable Core Animation layers. Only visible rows need text and control layers. A resize updates the content area and input bounds together in logical points. The display scale is applied to the backing layers.
+Use a logged-in Mac, Python 3.11+, OpenSSL and tmux. Native screenshot checks require macOS 26 or newer in the separate test build. They capture the app’s own windows. Use disposable profiles. The production build excludes the driver.
 
-The [memory and resize checks](bench/README.md) cover the package, an isolated GPUI window, a synthetic provider and an opt-in interactive benchmark. The desktop's memory budget is independent of the gateway and any downstream processes.
+```sh
+./desktop/build-macos.sh --journey
+app="$PWD/desktop/target/journey/Link.app/Contents/MacOS/Link"
+python3 tests/desktop_e2e.py target/debug/mlink "$app" target/desktop-e2e.json
+LINK_TEST_DESKTOP="$app" python3 tests/final_e2e.py target/debug/mlink target/final-desktop-e2e.json
+```
 
-## Link Workspace
-
-Use **⌘J** or the Edit menu to open the native workspace. A selected tool opens its schema in Playground. Use the tab strip for pending decisions, apps and accounts, the playground, health and activity, and changes to previously discovered tools. Reload reads a new snapshot without repeating any submitted operation. Rollback requires a second click on the same deployment.
-
-For an isolated window journey, build with `cargo build --manifest-path desktop/Cargo.toml --features window-bench --locked --release --target-dir desktop/target`. Point `LINK_TEST_DESKTOP` to that absolute executable when running `tests/final_e2e.py`. The normal package excludes test input handling.
+For the browser and native handoff, follow [the console checks](../docs/console.md#verify-and-measure). See [the memory and resize checks](bench/README.md) for performance limits and the original renderer. **SwiftUI exceeds the earlier 20 MB desktop limit on the test Mac.** Build the lower-memory GPUI catalog separately with `./desktop/build-macos.sh --gpui`. That creates `desktop/target/Link-GPUI.app` and requires the Metal tools.

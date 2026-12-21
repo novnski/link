@@ -126,6 +126,8 @@ def fixture(count):
             {
                 "address": address,
                 "label": name,
+                "integration": slug,
+                "capabilities": {"access": True, "refresh": True},
                 "transport": "remote" if oauth else "stdio",
                 "toolCount": len(tools),
                 "auth": auth,
@@ -152,6 +154,7 @@ class Fixture(ThreadingHTTPServer):
         port = self.server_port
         self.identity = {
             "name": "link",
+            "host": "127.0.0.1",
             "status": "ready",
             "port": port,
             "pid": os.getpid(),
@@ -197,11 +200,25 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         s = self.server
         url = urlsplit(self.path)
-        if url.path == "/api/service":
+        if url.path in ("/api/service", "/health"):
             return self.respond(s.identity)
         if not self.authorized():
             return self.respond({}, 401)
         with s.change:
+            if url.path == "/v1/tui":
+                self.respond(
+                    {
+                        "apps": [],
+                        "accounts": [],
+                        "pending": [],
+                        "activity": [],
+                        "servers": s.servers,
+                        "memory": 0,
+                        "revision": str(s.rev),
+                    }
+                )
+                s.loaded.set()
+                return
             if url.path == "/api/gateway/catalog":
                 self.respond(
                     {"version": "0.2.0", "servers": s.servers, "revision": str(s.rev)}
@@ -225,6 +242,10 @@ class Handler(BaseHTTPRequestHandler):
         s = self.server
         args = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         op = self.path.split("/")[-1]
+        if op == "skills":
+            return self.respond({"skills": []})
+        if op == "profiles":
+            return self.respond({"ok": True, "data": {"profiles": []}})
         with s.change:
             if op == "describe":
                 path = args["paths"][0]
@@ -340,7 +361,17 @@ def main():
             directory = Path(tmp)
             fixture = Fixture(directory, args.servers)
             try:
-                env = {**os.environ, "LINK_DATA_DIR": str(directory)}
+                env = {
+                    **{
+                        k: v
+                        for k, v in os.environ.items()
+                        if not k.startswith(("LINK_", "EXECUTOR_"))
+                    },
+                    "LINK_DATA_DIR": str(directory),
+                    "HOME": str(directory),
+                    "CODEX_HOME": str(directory / ".codex"),
+                    "LINK_KEY_STORAGE": "file",
+                }
                 if args.journey:
                     (directory / "fixture").write_text("link-window-test")
                     env["LINK_BENCH_FRAMES"] = str(args.stress_frames)
