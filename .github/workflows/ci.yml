@@ -145,6 +145,9 @@ jobs:
       - name: Verify reviewed packages, dependency withdrawal and Git pins
         if: runner.os != 'Windows'
         run: python tests/packages_e2e.py target/debug/mlink target/packages-e2e.json
+      - name: Verify quarantined stdio providers and cleanup
+        if: runner.os == 'Linux'
+        run: python tests/restricted_provider_e2e.py target/debug/mlink target/restricted-provider-e2e.json
       - name: Save sanitized end-to-end receipts
         if: always()
         uses: actions/upload-artifact@v4

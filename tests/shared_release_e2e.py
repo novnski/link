@@ -983,7 +983,7 @@ with tempfile.TemporaryDirectory() as name:
     try:
         with (
             Hub(server, binary) as hub,
-            Hub(b, binary) as private,
+            Hub(b, binary, public=False) as private,
             Hub(restore, binary) as target,
             http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider) as api,
         ):

@@ -55,6 +55,13 @@ impl LinkEngine {
             .as_ref()
             .map(|app| app.id.clone())
             .unwrap_or_else(crate::ids::new_app_id);
+        if op == "review" {
+            return self.review_isolated(
+                &prior.ok_or("unknown_connection")?,
+                &app_id,
+                &args["confirm"],
+            );
+        }
         if op == "remove" {
             let current = prior.ok_or("unknown_connection")?;
             let count = self.connection_count(&address)?;
@@ -168,7 +175,19 @@ impl LinkEngine {
                     )?;
                 }
             }
+            "stdio" if config["processScope"]["mode"] == "container" => {
+                if input.as_object().is_none_or(|m| {
+                    m.keys()
+                        .any(|k| !matches!(k.as_str(), "transport" | "label" | "processScope"))
+                }) {
+                    return Err("isolated_provider_rejects_command_or_credentials".into());
+                }
+                isolated::validate(&config["processScope"], &self.config.data_dir)?;
+            }
             "stdio" => {
+                if self.requires_isolated_stdio() {
+                    return Err("shared_stdio_requires_isolation".into());
+                }
                 let exe = std::path::Path::new(value(input, "command")?);
                 if !exe.is_absolute() || !exe.is_file() || oauth {
                     return Err("invalid_stdio_command".into());
@@ -212,7 +231,7 @@ impl LinkEngine {
             expires_at: None,
             renewable: false,
             reauth: oauth,
-            receipt: json!({"processScope":crate::process_scope::badge(&config["processScope"])}),
+            receipt: json!({"processScope":if transport == "stdio" && config["processScope"]["mode"]=="container" {"Container"} else {crate::process_scope::badge(&config["processScope"])}}),
             generation,
         };
         let private = PrivateConnection {
@@ -235,7 +254,12 @@ impl LinkEngine {
                 .map_err(err)?;
             tx.execute(
                 "DELETE FROM gateway_access WHERE address=?1 AND (?2 OR action != 'block')",
-                params![address, !args["reviewed"].is_string()],
+                params![
+                    address,
+                    !args["reviewed"].is_string()
+                        && transport != "stdio"
+                        && old.transport != "stdio"
+                ],
             )
             .map_err(err)?;
             tx.execute(
@@ -258,7 +282,7 @@ impl LinkEngine {
         self.gateway.sessions.invalidate(&address);
         self.gateway.auth.changed();
         Ok(
-            json!({"address":address,"generation":generation,"needsSignIn":oauth,"next":if oauth{"auth refresh --browser"}else{"refresh"}}),
+            json!({"address":address,"generation":generation,"needsSignIn":oauth,"next":if c.receipt["processScope"]=="Container"{"connection review"}else if oauth{"auth refresh --browser"}else{"refresh"}}),
         )
     }
 }

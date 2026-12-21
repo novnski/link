@@ -69,7 +69,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
 
 
 class Hub:
-    def __init__(self, root, binary):
+    def __init__(self, root, binary, *, public=True):
         self.root = Path(root)
         self.binary = Path(binary).resolve()
         self.data = self.root / "data"
@@ -95,6 +95,9 @@ class Hub:
             LINK_TRUSTED_PROXIES="127.0.0.1",
             LINK_GATEWAY_TOKEN=self.owner,
         )
+        if not public:
+            self.env.pop("LINK_PUBLIC_URL")
+            self.env.pop("LINK_TRUSTED_PROXIES")
         cert, key = self.root / "tls.pem", self.root / "server.key"
         config = self.root / "openssl.cnf"
         config.write_text(

@@ -2,6 +2,7 @@
 pub mod access;
 pub mod auth;
 pub(crate) mod discovery;
+mod isolated;
 mod manage;
 pub mod migrate;
 pub mod origin;
@@ -209,6 +210,13 @@ impl LinkEngine {
             if c.transport == "stdio" {
                 let scope = c.receipt["processScope"].as_str().unwrap_or("Unscoped");
                 item["scope"] = json!(scope);
+                if scope == "Container" {
+                    item["reviewState"] = json!(if c.receipt["approvedRevision"].is_string() {
+                        "approved"
+                    } else {
+                        "quarantined"
+                    });
+                }
                 item["label"] = json!(format!("{} · {scope}", c.label));
             }
             item["capabilities"] =

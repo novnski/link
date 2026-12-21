@@ -267,6 +267,9 @@ impl LinkEngine {
     ) -> Result<reqwest::Client, String> {
         match cfg {
             McpConnectorConfig::Http { url, .. } => self.checked_http(url).await,
+            McpConnectorConfig::Stdio { .. } if self.requires_isolated_stdio() => {
+                Err("shared_stdio_requires_isolation".into())
+            }
             McpConnectorConfig::Stdio { .. } => Ok(self.http().clone()),
         }
     }

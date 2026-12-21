@@ -148,7 +148,7 @@ os.umask(0o077)
 with (
     tempfile.TemporaryDirectory() as tmp,
     http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as srv,
-    Hub(tmp, sys.argv[1]) as h,
+    Hub(tmp, sys.argv[1], public=False) as h,
 ):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     local = f"http://127.0.0.1:{h.port}"

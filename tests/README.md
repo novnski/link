@@ -161,6 +161,10 @@ Run `python3 tests/packages_e2e.py target/debug/mlink target/packages-e2e.json`.
 
 Use the [isolated deployment guide](../deploy/cloudflare/README.md) to exercise both the local Worker with Docker and the optional paid staging environment. The [redacted evidence](../deploy/cloudflare/evidence.json) separates both runs and includes teardown counts. These tests are operator-initiated and never provision resources in CI.
 
+## Verify quarantined stdio providers and cleanup
+
+Run `python3 tests/restricted_provider_e2e.py target/debug/mlink target/restricted-provider-e2e.json`. This journey needs Python 3.11+, a Unix host and a local Docker engine for Linux containers. It builds two synthetic images from a pinned base, exercises a real TLS client and removes the images and containers. See the [operator guide](../deploy/providers/README.md) for host setup and limits.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

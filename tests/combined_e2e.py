@@ -256,7 +256,7 @@ with tempfile.TemporaryDirectory() as tmp:
     log = a / "provider-count"
     grant = a / "transfer.json"
     with (
-        Hub(a, sys.argv[1]) as local,
+        Hub(a, sys.argv[1], public=False) as local,
         Hub(b, sys.argv[1]) as team,
         local.running(),
         http.server.ThreadingHTTPServer(("127.0.0.1", 0), Remote) as fixture,

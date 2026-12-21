@@ -155,7 +155,7 @@ pub enum Commands {
     },
     /// Discover an HTTP MCP URL or use a private connection file.
     Connection {
-        #[arg(value_parser=["add","edit","remove"])]
+        #[arg(value_parser=["add","edit","remove","review"])]
         action: String,
         slug: String,
         #[arg(long, conflicts_with = "file")]
@@ -1040,7 +1040,12 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             confirm,
         } = command
         {
-            let cfg = if action == "remove" || endpoint.is_some() && registration_file.is_none() {
+            if action == "review" && (endpoint.is_some() || file.is_some()) {
+                return Err("Review the saved manifest without --url or --file".into());
+            }
+            let cfg = if matches!(action.as_str(), "remove" | "review")
+                || endpoint.is_some() && registration_file.is_none()
+            {
                 Value::Null
             } else {
                 let path = file

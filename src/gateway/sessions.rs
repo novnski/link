@@ -9,8 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines},
+    process::{Child, Command},
     sync::Mutex as AsyncMutex,
 };
 
@@ -30,9 +30,9 @@ struct Slot {
 }
 enum Channel {
     Stdio {
-        child: Box<Child>,
-        input: ChildStdin,
-        lines: Lines<BufReader<ChildStdout>>,
+        child: Option<Box<Child>>,
+        input: Box<dyn AsyncWrite + Send + Unpin>,
+        lines: Lines<BufReader<Box<dyn AsyncRead + Send + Unpin>>>,
     },
     Http {
         url: String,
@@ -101,7 +101,7 @@ pub(crate) fn safe_header(h: &mut HeaderMap, k: &str, v: &str) -> Result<()> {
     h.insert(key, value);
     Ok(())
 }
-fn channel(
+async fn channel(
     c: &Connection,
     secret: &PrivateConnection,
     profile: &std::path::Path,
@@ -119,6 +119,21 @@ fn channel(
             .ok_or_else(|| "credential_missing".to_string())
     };
     match c.transport.as_str() {
+        "stdio" if cfg["processScope"]["mode"] == "container" => {
+            #[cfg(unix)]
+            {
+                let socket = super::isolated::connect(&c.integration, &cfg["processScope"]).await?;
+                let (read, write) = socket.into_split();
+                let output: Box<dyn AsyncRead + Send + Unpin> = Box::new(read);
+                Ok(Channel::Stdio {
+                    child: None,
+                    input: Box::new(write),
+                    lines: BufReader::new(output).lines(),
+                })
+            }
+            #[cfg(not(unix))]
+            Err("isolated_provider_unavailable".into())
+        }
         "stdio" => {
             let exe = field(cfg, "command")?;
             let args = cfg["args"]
@@ -150,10 +165,12 @@ fn channel(
                 .spawn()
                 .map_err(|_| "connection_rejected")?;
             let input = child.stdin.take().ok_or("missing_stdin")?;
-            let lines = BufReader::new(child.stdout.take().ok_or("missing_stdout")?).lines();
+            let output: Box<dyn AsyncRead + Send + Unpin> =
+                Box::new(child.stdout.take().ok_or("missing_stdout")?);
+            let lines = BufReader::new(output).lines();
             Ok(Channel::Stdio {
-                child: Box::new(child),
-                input,
+                child: Some(Box::new(child)),
+                input: Box::new(input),
                 lines,
             })
         }
@@ -274,7 +291,7 @@ impl Wire {
         let mut wire = Self {
             modern: true,
             capabilities: Value::Null,
-            channel: channel(c, secret, &engine.config.data_dir)?,
+            channel: channel(c, secret, &engine.config.data_dir).await?,
             id: 0,
         };
         if matches!(wire.channel, Channel::Stdio { .. }) {
@@ -384,7 +401,9 @@ impl Wire {
                 input,
                 lines,
             } => {
-                if child.try_wait().map_err(|_| "process_failed")?.is_some() {
+                if let Some(child) = child
+                    && child.try_wait().map_err(|_| "process_failed")?.is_some()
+                {
                     return Err("upstream_closed".into());
                 }
                 let mut bytes = serde_json::to_vec(&packet).map_err(err)?;
@@ -452,6 +471,7 @@ impl Pool {
             .or_default()
             .clone();
         let mut slot = entry.lock().await;
+        engine.provider_guard(c, &secret)?;
         // Install one expiry loop per slot, including failed initializations.
         // A burst only moves the last-use timestamp. No per-request timers.
         if !slot.reaping {
@@ -488,7 +508,9 @@ impl Pool {
         }
         let mut channel = slot.idle.take().filter(|_| slot.generation == c.generation);
         if let Some(Wire {
-            channel: Channel::Stdio { child, .. },
+            channel: Channel::Stdio {
+                child: Some(child), ..
+            },
             ..
         }) = &mut channel
             && child.try_wait().ok().flatten().is_some()
@@ -502,6 +524,7 @@ impl Pool {
                 .map_err(|_| "initialize_timeout")??,
         };
         engine.revalidate()?;
+        engine.provider_guard(c, &secret)?;
         let result = tokio::time::timeout(
             Duration::from_millis(engine.config.timeout_ms),
             wire.rpc(engine, method, params),
