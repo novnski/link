@@ -181,6 +181,10 @@ Run `python3 tests/console_e2e.py target/debug/mlink target/console-e2e.json`. F
 
 The [private host guide](../deploy/volume/README.md) builds an isolated Linux image and runs `python3 tests/private_host_e2e.py target/private-host-e2e.json link-host:smoke`. The test creates an internal network, two real Tailscale nodes using a disposable local coordinator, three installation volumes and a temporary backup volume. It never changes a signed-in tailnet or public DNS. It is an opt-in operator journey.
 
+## Verify promoted operations, projection and live caller permissions
+
+Run `python3 tests/promote_e2e.py target/debug/mlink target/promote-e2e.json`. An explicit source and synthetic fixture are checked before independent publication. The live run checks a three-service join, scoped accounts, record counts, denied access, mid-program approval, changed MCP metadata, rollback and withdrawal. See [operation authoring](../docs/packages.md#turn-a-reviewed-program-into-one-operation).
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

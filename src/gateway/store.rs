@@ -285,7 +285,7 @@ impl LinkEngine {
     pub fn policies(&self) -> Result<Vec<Value>> {
         read_policies(&self.db.lock())
     }
-    pub(super) fn binding(&self, path: &str) -> Result<(Connection, String, String)> {
+    pub(crate) fn binding(&self, path: &str) -> Result<(Connection, String, String)> {
         let row:(String,String,String)=self.db.lock().query_row("SELECT c.public,t.upstream,t.policy FROM effective_gateway_tools t JOIN gateway_connections c ON c.address=t.address WHERE t.path=?1",[path],
      |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(err)?.ok_or("UnknownTool: no saved operation with that path")?;
         Ok((serde_json::from_str(&row.0).map_err(err)?, row.1, row.2))

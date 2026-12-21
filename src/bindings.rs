@@ -219,6 +219,9 @@ impl LinkEngine {
         }
         let action = required(&input, "action")?;
         self.record("binding.manage", "attempted", None, None, None)?;
+        if matches!(action, "grant-operation" | "revoke-operation") {
+            return self.operation_grant(&input);
+        }
         if action == "rotate" {
             let id = required(&input, "account")?;
             let fields = input["fields"]

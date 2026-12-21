@@ -170,6 +170,9 @@ jobs:
           npm --prefix tests/browser ci --ignore-scripts --no-audit --no-fund
           npm --prefix tests/browser run check
           python tests/console_e2e.py target/debug/mlink target/console-e2e.json
+      - name: Verify promoted operations, projection and live caller permissions
+        if: runner.os != 'Windows'
+        run: python tests/promote_e2e.py target/debug/mlink target/promote-e2e.json
       - name: Save sanitized end-to-end receipts
         if: always()
         uses: actions/upload-artifact@v4

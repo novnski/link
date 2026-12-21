@@ -244,6 +244,7 @@ pub struct LinkEngine {
     pub(crate) scope: Option<crate::profiles::Scope>,
     pub(crate) actor: Option<crate::workspace::Actor>,
     pub(crate) audit: crate::audit::Context,
+    pub(crate) operation_hosts: Option<std::collections::BTreeSet<String>>,
     pub config: Config,
     pub gateway: Arc<crate::gateway::Gateway>,
     pub db: Database,
@@ -300,6 +301,7 @@ impl LinkEngine {
             activity,
             deadline: Default::default(),
             audit: Default::default(),
+            operation_hosts: None,
             actor: None,
             scope: None,
             cancelled: Default::default(),
@@ -339,6 +341,7 @@ impl LinkEngine {
             activity: None,
             deadline: Default::default(),
             audit: Default::default(),
+            operation_hosts: None,
             actor: None,
             scope: None,
             cancelled: Default::default(),
@@ -1914,6 +1917,36 @@ impl LinkEngine {
                 Ok::<_, String>((path, input))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        // An operation uses the existing code-mode pause/resume channel.
+        // The outer call only exposes its bounded result. Inner provider
+        // responses and logs never become part of the client's reply.
+        for (path, input) in &calls {
+            if path.contains("pkg-") && path.ends_with(".run") {
+                match self.operation_at(path) {
+                    Ok(Some(_)) => {
+                        if !is_single {
+                            return Err(
+                                "Use one promoted operation per call or invoke it in execute"
+                                    .into(),
+                            );
+                        }
+                        let slug = path.trim_start_matches("tools.").trim_end_matches(".run");
+                        let program = format!(
+                            "return {{ok:true,value:await tools[{}].run(JSON.parse({}))}}",
+                            json!(slug),
+                            json!(input.to_string())
+                        );
+                        return self.execute_traced(program).await;
+                    }
+                    Err(message) => {
+                        return Ok(
+                            json!({"status":"completed","execution":{"ok":true,"value":{"ok":false,"error":message},"toolCalls":[]}}),
+                        );
+                    }
+                    Ok(None) => {}
+                }
+            }
+        }
         let mut output = Vec::with_capacity(calls.len());
         if is_single {
             let (path, input) = calls.into_iter().next().expect("single object");
@@ -2850,7 +2883,10 @@ impl LinkEngine {
             .get_active_source_files(app)
             .map_err(|e| e.to_string())?;
         let app_ctx = Arc::new(AppToolContext {
-            destinations: crate::packages::destinations(app),
+            destinations: self
+                .operation_hosts
+                .clone()
+                .or_else(|| crate::packages::destinations(app)),
             metering: crate::limits::Network::new(self, app, tool_name),
             app_id: self.state_id(&app.id)?,
             access: self.actor.as_ref().map(|_| self.clone()),
@@ -3558,6 +3594,7 @@ impl LinkEngine {
     }
 }
 
+#[derive(Clone)]
 struct EngineCodeModeBridge {
     engine: LinkEngine,
     handle: tokio::runtime::Handle,
@@ -3579,12 +3616,78 @@ impl CodeModeBridge for EngineCodeModeBridge {
     }
 
     fn call_tool(&self, path: &str, input: Value) -> Result<Value, String> {
-        let first = self.handle.block_on(self.engine.invoke_tool_path_inline(
-            path,
-            input.clone(),
-            false,
-            None,
-        ))?;
+        if let Some((plan, grant)) = self.engine.operation_at(path)? {
+            let parent = self.clone();
+            let operation_path = path.to_owned();
+            self.engine
+                .record("operation.invoke", "attempted", None, None, None)?;
+            let result = plan.execute(
+                input,
+                Arc::new(move |step, input| {
+                    let mut worker = parent.clone();
+                    worker.engine = parent.engine.operation_executor(grant.as_deref())?;
+                    worker.engine.check_operation_step(step)?;
+                    worker.engine.operation_hosts = Some(step.destinations.clone());
+                    let result = worker.trusted_call(&step.path, input, Some(step))?;
+                    parent.engine.operation_executor(grant.as_deref())?;
+                    Ok(result)
+                }),
+                self.engine.config.js_memory_limit_bytes,
+                self.engine.config.timeout_ms,
+            );
+            self.engine.revalidate()?;
+            self.engine.record(
+                &operation_path,
+                if result.is_ok() {
+                    "completed"
+                } else {
+                    "failed"
+                },
+                None,
+                None,
+                None,
+            )?;
+            return result;
+        }
+        self.trusted_call(path, input, None)
+    }
+}
+
+impl EngineCodeModeBridge {
+    fn trusted_call(
+        &self,
+        path: &str,
+        input: Value,
+        step: Option<&crate::packages::operation::Step>,
+    ) -> Result<Value, String> {
+        let recheck = || -> Result<(), String> {
+            if let Some(step) = step {
+                self.engine.check_operation_step(step)?
+            }
+            Ok(())
+        };
+        let first = if step.is_some_and(|s| s.effect == "write") {
+            ToolExecOutcome::ApprovalRequired {
+                message: format!("Allow this reviewed operation to call {path} once?"),
+            }
+        } else {
+            self.handle.block_on(self.engine.invoke_tool_path_inline(
+                path,
+                input.clone(),
+                false,
+                None,
+            ))?
+        };
+        if step.is_some()
+            && self
+                .engine
+                .actor
+                .as_ref()
+                .is_some_and(|a| a.role == "service")
+            && !matches!(first, ToolExecOutcome::Completed(_))
+        {
+            return Err("Delegated read cannot prompt for more authority".into());
+        }
         match first {
             ToolExecOutcome::Completed(val) => Ok(val),
             ToolExecOutcome::ApprovalRequired { message } => {
@@ -3612,6 +3715,7 @@ impl CodeModeBridge for EngineCodeModeBridge {
                 if answer.action != "accept" {
                     return Err(format!("Tool call {}ed by user", answer.action));
                 }
+                recheck()?;
                 match self
                     .handle
                     .block_on(self.engine.invoke_tool_path_inline(path, input, true, None))?
@@ -3649,6 +3753,7 @@ impl CodeModeBridge for EngineCodeModeBridge {
                     "action": answer.action,
                     "content": answer.content.unwrap_or_else(|| json!({}))
                 });
+                recheck()?;
                 match self.handle.block_on(self.engine.invoke_tool_path_inline(
                     path,
                     input,

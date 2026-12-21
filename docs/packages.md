@@ -48,3 +48,56 @@ mlink --remote work skills import-git --repo ./procedures --commit FULL_COMMIT_I
 The CLI reads only regular file blobs from the selected tree. The server applies its standard skill validation and requires independent publication review. The reviewer sees the commit and subdirectory. The published history preserves that supplied provenance. A symbolic branch, tag or link is rejected. To replace a version, pass its current ETag with `--expected`. A Git commit ID pins the proposed content in the local checkout. It does not establish publisher identity or a signed origin.
 
 Packages use Link's `link-package/v1` manifest. Agent clients consume the selected app through MCP and can fetch or synchronize its authorized skill trees as described in the [client matrix](clients.md). They do not install the package manifest as a client-native plugin.
+
+## Turn a reviewed program into one operation
+
+Use `packages draft` for a recurring code-mode investigation. It reads only an explicit, private JSON document or stdin. Link does not mine earlier requests. Remove credentials, actual customer values, captured logs and provider outputs from the source. Replace arguments with named `input` fields. Supply a synthetic input and simulated responses in call order. Here is a short example for an existing app whose read operation uses the `source` account slot and connects to `orders.example.org`.
+
+```json
+{
+  "operation": {
+    "source": "const order=await tools.orders.read({id:input.id}); return {state:order.state}",
+    "input": {"id":"string"},
+    "output": {"state":"string"},
+    "maxBytes": 512,
+    "calls": [
+      {
+        "path":"tools.orders.read",
+        "accounts":["source"],
+        "destinations":["orders.example.org"],
+        "effect":"read"
+      }
+    ]
+  },
+  "fixture": {
+    "input":{"id":"demo-7"},
+    "responses":[{"state":"ready","internal":"discarded"}],
+    "expected":{"state":"ready"}
+  }
+}
+```
+
+From a paired publisher profile, run the following. The output file must be new. Treat its source as visible to authorized package users.
+
+```sh
+mlink --remote work packages draft summary --group support --file private-input.json --out reviewed.json
+mlink --remote work packages preview --file reviewed.json
+mlink --remote work packages publish --file reviewed.json --expected '*'
+mlink --remote work packages versions summary
+```
+
+An independent reviewer sees the exact source, input and output schema, deployment identifiers, allowed dependencies, destinations and effects. A successful dry run records a digest, never the synthetic answers. An unpublished draft is eligible for review for a day. Failed attempts retain a bounded history of digests. The versions command lists failed, draft, expired, published, superseded and withdrawn states as applicable. Use the current package revision instead of `*` for updates. A new write needs a fresh publication review and a separate call-time decision.
+
+Grant access to the returned revision's app slug and install the exact digest using the usual package commands. Invoke `tools.pkg-summary-REPLACE.run` using the full returned slug via a single MCP call, or bracket notation in code mode. For example, `return await tools["pkg-summary-REPLACE"].run({id:"demo-7"})`. Only declared scalar fields reach the caller. Input and output types are `string`, `number` or `boolean`. Each has at most 32 named fields. Source is limited to 32 KiB, input to 16 KiB, projected output to 32 KiB, and execution to the lower of the gateway budget and 16 ordered calls. Use one direct operation per call. The operation cannot discover arbitrary new tools, call other packages, or widen a script's declared destinations. Saved HTTP providers use the `remote` account requirement with their exact endpoint host. A changed dependency needs a fresh draft. Code-mode pauses use the live process. Durable, restartable work uses a separately declared workflow.
+
+By default, the invoker needs current access to every dependency, including the underlying account bindings. A failure stops execution. Publishing, pinning and rollback never grant new rights.
+
+### Explicit service-backed reads
+
+For a deliberately narrow read projection, the source declaration must opt in with `"serviceBacked": true` before review. The operator then grants a specific installed revision to one member device and one separately authorized service device. Use `mlink binding --file -` on the private gateway with a request like this one.
+
+```json
+{"action":"grant-operation","revision":"REVIEWED_DIGEST","device":"MEMBER_DEVICE_ID","serviceDevice":"SERVICE_DEVICE_ID","lifetime":600}
+```
+
+The lifetime is in seconds, at most one day and never longer than either device. The service must already have permission for the underlying read-only calls and accounts. Operations requiring writes or interactive elevation are excluded. The member does not obtain the service's credentials or raw tools. Policy changes, revocation and expiry invalidate the grant. To withdraw it immediately, send `{"action":"revoke-operation","revision":"REVIEWED_DIGEST","device":"MEMBER_DEVICE_ID"}` to the same binding command. The workspace audit records issuance, identities, calls and revocation.

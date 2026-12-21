@@ -340,6 +340,9 @@ pub fn execute_app_tool(
                 if !active.load(Ordering::Acquire) && !matches!(method.as_str(),"GET"|"HEAD"){
                     return json!({"error":"HTTP writes are disabled before invocation"}).to_string();
                 }
+                if !ac.mutation && ac.access.as_ref().is_some_and(|e|e.operation_hosts.is_some()) && !matches!(method.as_str(),"GET"|"HEAD"){
+                    return json!({"error":"A promoted read cannot issue a write","networkRefused":true}).to_string();
+                }
                 let headers_map = parsed["headers"].as_object();
                 let body_raw = parsed["body"].as_str();
 

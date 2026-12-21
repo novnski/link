@@ -13,7 +13,7 @@ use std::{
 
 #[derive(Debug, clap::Args)]
 pub struct Command {
-    #[arg(value_parser=["export","preview","publish","list","plan","install","pin","unpin","update","rollback","withdraw"])]
+    #[arg(value_parser=["export","draft","versions","preview","publish","list","plan","install","pin","unpin","update","rollback","withdraw"])]
     action: String,
     name: Option<String>,
     #[arg(long)]
@@ -85,6 +85,27 @@ fn read_json(file: &Path, protected: bool) -> Result<Value> {
     serde_json::from_slice(&raw).map_err(|_| "Expected a JSON document".into())
 }
 pub async fn run(c: &Config, p: Command) -> Result<Value> {
+    if p.action == "draft" {
+        let out = p.out.ok_or("Choose a new output file with --out")?;
+        if out.symlink_metadata().is_ok() {
+            return Err("The destination must be new".into());
+        }
+        let doc = read_json(
+            &p.file
+                .ok_or("Specify a private operation and fixture file")?,
+            true,
+        )?;
+        let request = json!({"action":"draft","name":p.name,"groups":p.group,"operation":doc["operation"],"fixture":doc["fixture"]});
+        let mut response = post(c, request)
+            .await
+            .map_err(|reason| format!("Draft failed. {reason}"))?;
+        let bundle = response["bundle"].take();
+        verify(&bundle)?;
+        private_write(&out, &serde_json::to_vec_pretty(&bundle).map_err(err)?)?;
+        return Ok(
+            json!({"state":response["state"],"calls":response["calls"],"revision":bundle["revision"],"app":bundle["app"],"manifest":bundle["manifest"]}),
+        );
+    }
     if p.action == "export" {
         let dir = p.from.ok_or("Choose a source directory with --from")?;
         let out = p.out.ok_or("Choose a new file with --out")?;

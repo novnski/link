@@ -1,6 +1,7 @@
 //! Private, immutable Link app releases. Publication is reviewed independently.
 //! Each installation selects one revision under the member's current policy.
 mod cli;
+pub(crate) mod operation;
 use crate::{
     db::{AppRecord, SourceFile},
     engine::LinkEngine,
@@ -36,7 +37,12 @@ fn hash(v: &Value) -> String {
 }
 
 pub(crate) fn init(c: &Connection) -> rusqlite::Result<()> {
-    c.execute_batch("CREATE TABLE IF NOT EXISTS package_versions(
+    c.execute_batch("CREATE TABLE IF NOT EXISTS operation_drafts(
+        revision TEXT PRIMARY KEY,author TEXT NOT NULL,name TEXT NOT NULL,verified INTEGER NOT NULL,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS operation_grants(
+        revision TEXT NOT NULL,device TEXT NOT NULL,caller TEXT NOT NULL,service TEXT NOT NULL,expires INTEGER NOT NULL,
+        PRIMARY KEY(revision,device));
+    CREATE TABLE IF NOT EXISTS package_versions(
         revision TEXT PRIMARY KEY,name TEXT NOT NULL,app TEXT UNIQUE NOT NULL REFERENCES apps(id),bundle TEXT NOT NULL,created TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS packages(
         name TEXT PRIMARY KEY,owner TEXT NOT NULL,current TEXT REFERENCES package_versions(revision),withdrawn INTEGER NOT NULL DEFAULT 0);
@@ -264,13 +270,22 @@ fn verify(bundle: &Value) -> Result<AppManifest> {
         serde_json::from_value(d["audience"].clone()).map_err(|_| "Missing audience")?;
     let deps: BTreeMap<String, String> =
         serde_json::from_value(d["dependencies"].clone()).map_err(|_| "Missing dependency pins")?;
-    let (actual, manifest) = build(
-        field(d, "name")?,
-        field(d, "owner")?,
-        &groups,
-        &deps,
-        &files,
-    )?;
+    let (actual, manifest) = if let Some(plan) = d.get("operation") {
+        operation::assemble(
+            field(d, "name")?,
+            field(d, "owner")?,
+            &groups,
+            &operation::parse(plan)?,
+        )?
+    } else {
+        build(
+            field(d, "name")?,
+            field(d, "owner")?,
+            &groups,
+            &deps,
+            &files,
+        )?
+    };
     if *bundle != actual {
         return Err("The package does not match its source and declarations".into());
     }
@@ -336,6 +351,7 @@ impl LinkEngine {
             field(input, "name")?
         } else {
             verify(bundle)?;
+            self.operation_preview(bundle)?;
             field(&bundle["manifest"], "name")?
         };
         let db = self.db.lock();
@@ -415,7 +431,7 @@ impl LinkEngine {
             let deployment = ids::new_deployment_id();
             let now = chrono::Utc::now().to_rfc3339();
             let code = field(&bundle["manifest"], "appRevision")?;
-            let config = json!({"linkPackage":name,"version":revision,"destinations":bundle["manifest"]["destinations"]});
+            let config = json!({"linkPackage":name,"version":revision,"linkOperation":bundle["manifest"]["operation"].is_object(),"destinations":bundle["manifest"]["destinations"]});
             tx.execute("INSERT INTO apps(id,slug,name,kind,active_deployment,head_commit,config_json,requirements_json,created_at,updated_at) VALUES(?1,?2,?3,'script',?4,?5,?6,?7,?8,?8)",
                 params![app,slug,name,deployment,code,config.to_string(),json!(compiled.providers).to_string(),now]).map_err(err)?;
             tx.execute("INSERT INTO app_commits(hash,app_id,message,files_json,created_at) VALUES(?,?,'Reviewed package',?,?)",
@@ -663,6 +679,8 @@ impl LinkEngine {
                 }
                 Ok(json!({"packages":packages}))
             }
+            "draft" => self.operation_draft(&input),
+            "versions" => self.operation_versions(field(&input, "name")?),
             "publish" | "preview" | "withdraw" => self.propose_package(input),
             "install" | "update" | "rollback" | "pin" | "unpin" => self.install_package(&input),
             "plan" => self.package_plan(&self.db.lock(), &input),
