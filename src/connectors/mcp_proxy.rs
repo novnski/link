@@ -191,6 +191,9 @@ async fn http_mcp_initialize(
         .await
         .map_err(|e| format!("MCP HTTP initialize failed: {e}"))?;
 
+    if let Some(reason) = crate::limits::feedback(&resp) {
+        return Err(reason);
+    }
     let status = resp.status();
     let session_id = resp
         .headers()
@@ -285,6 +288,9 @@ async fn http_mcp_rpc(
         .await
         .map_err(|e| format!("MCP HTTP {method} failed: {e}"))?;
 
+    if let Some(reason) = crate::limits::feedback(&resp) {
+        return Err(reason);
+    }
     let status = resp.status();
     let text = bounded_text(resp).await?;
 

@@ -60,13 +60,16 @@ impl LinkEngine {
         } else {
             None
         };
-        self.db
-            .lock()
-            .execute(
-                "INSERT INTO pending_decisions(id,expires,payload) VALUES(?,?,?)",
-                params![id, req.summary.expires_at, sealed],
-            )
-            .map_err(|e| e.to_string())?;
+        let mut c = self.db.lock();
+        let tx = c.transaction().map_err(|_| "Pending store unavailable")?;
+        self.waiting(&tx, &id, &req.summary.target)?;
+        tx.execute(
+            "INSERT INTO pending_decisions(id,expires,payload) VALUES(?,?,?)",
+            params![id, req.summary.expires_at, sealed],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|_| "Pending store unavailable")?;
+        drop(c);
         self.pending.lock().unwrap().insert(id, req);
         Ok(())
     }

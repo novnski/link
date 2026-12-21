@@ -207,8 +207,12 @@ pub async fn native_http(
     };
     let mut engine = engine;
     engine.activity = Some(std::sync::Arc::new(activity));
+    let Ok(lease) = engine.open_stream() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
     let (tx, rx) = mpsc::channel::<String>(4);
     tokio::spawn(async move {
+        let _lease = lease;
         let mut bridge = Bridge {
             enabled: true,
             capable: true,

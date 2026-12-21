@@ -117,7 +117,12 @@ pub fn public_route(req: &Request) -> bool {
     (req.method() == Method::GET && super::discovery::metadata_path(path))
         || matches!(
             path,
-            "/v1/pair" | "/v1/me" | "/v1/browser-login" | "/v1/workspace" | "/v1/audit"
+            "/v1/pair"
+                | "/v1/me"
+                | "/v1/browser-login"
+                | "/v1/workspace"
+                | "/v1/audit"
+                | "/v1/limits"
         )
         || (req.method() == Method::GET
             && (matches!(

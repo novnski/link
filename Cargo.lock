@@ -1142,6 +1142,7 @@ dependencies = [
  "crossterm",
  "futures-util",
  "hex",
+ "httpdate",
  "keyring",
  "libc",
  "oauth2",

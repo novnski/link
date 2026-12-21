@@ -209,6 +209,9 @@ fn channel(
 }
 
 pub(crate) async fn response(mut resp: reqwest::Response, id: &Value) -> Result<Value> {
+    if let Some(reason) = crate::limits::feedback(&resp) {
+        return Err(reason);
+    }
     if resp.status().as_u16() == 403
         && let Some(auth) = resp
             .headers()
@@ -308,6 +311,7 @@ impl Wire {
             Ok(Err(ref msg))
                 if msg == "oauth_reauth_required"
                     || msg == "upstream_http_401"
+                    || msg.starts_with("ProviderRateLimited ")
                     || msg.starts_with("insufficient_scope:") =>
             {
                 return Err(msg.clone());

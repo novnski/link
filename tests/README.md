@@ -149,6 +149,10 @@ Run `python3 tests/combined_e2e.py target/debug/mlink target/combined-e2e.json`.
 
 Run `python3 tests/upstream_e2e.py target/debug/mlink target/upstream-e2e.json`. Tests two colliding server catalogs over both generations, a native connector, a typed prompt, templates with pagination, nested file bytes, size and digest checks, subscription updates, credential switches, provider loss, stale import rejection and independent publication.
 
+## Verify isolation under saturation and ambiguous outcomes
+
+Run `python3 tests/limits_e2e.py target/debug/mlink target/limits-e2e.json`. The fixture compares provider counts for direct, batch, nested JavaScript and scheduled calls, pauses a write, holds a stream, injects Retry-After and repeated failures, checks an ambiguous commit and measures latency with and without tracing.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

@@ -215,6 +215,7 @@ impl View {
 }
 
 pub(super) struct Listener {
+    _admission: crate::limits::Stream,
     engine: LinkEngine,
     id: Option<Value>,
     binding: String,
@@ -263,6 +264,7 @@ impl Listener {
     ) -> Result<Self> {
         let binding = identity(&e)?;
         let version = epoch(&e)?;
+        let admission = e.open_stream()?;
         let current = View::read(&e, &filter, legacy.is_some()).await?;
         let mut seen = std::collections::HashSet::new();
         filter
@@ -280,6 +282,7 @@ impl Listener {
         }
         registry.total.fetch_add(1, Ordering::Relaxed);
         let mut stream = Self {
+            _admission: admission,
             engine: e,
             id,
             binding,

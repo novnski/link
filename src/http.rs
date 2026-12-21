@@ -34,6 +34,7 @@ pub fn build_router(engine: LinkEngine) -> Router {
         )
         .route("/v1/browser-login", post(crate::browser::issue))
         .route("/v1/audit", get(crate::audit::handler))
+        .route("/v1/limits", post(crate::limits::api))
         .route(
             "/v1/bindings",
             post(

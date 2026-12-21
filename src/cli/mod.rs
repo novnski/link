@@ -74,6 +74,8 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
+    /// Inspect or manage shared budgets and opt-in redacted traces
+    Limits(crate::limits::Command),
     /// Initialize or verify a persistent gateway on the private host
     Installation {
         #[command(subcommand)]
@@ -785,6 +787,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                     | Commands::Whoami
                     | Commands::BrowserLogin
                     | Commands::Audit(_)
+                    | Commands::Limits(_)
                     | Commands::Workspace(_)
             ) {
                 return Err("Paired device cannot use this operator command. Choose --remote local explicitly.".into());
@@ -1336,6 +1339,7 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
         Commands::Policy(cmd) => engine.policy_control(cmd).await,
         Commands::BrowserLogin => Err("Browser login requires the running gateway".into()),
         Commands::Audit(cmd) => engine.audit_export(cmd),
+        Commands::Limits(cmd) => engine.limit_control(cmd),
         Commands::Skills {
             action: Some(action),
             ..
@@ -1649,6 +1653,7 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
     };
     let resp = match cmd {
         Commands::BrowserLogin=>http.post(format!("{base}/v1/browser-login")).json(&json!({})).send().await,
+        Commands::Limits(cmd)=>http.post(format!("{base}/v1/limits")).json(&cmd).send().await,
         Commands::Audit(cmd)=>http.get(format!("{base}/v1/audit")).query(&cmd).send().await,
         Commands::Policy(cmd)=>http.post(format!("{base}/v1/policy")).json(&cmd).send().await,
         Commands::Binding{file}=>http.post(format!("{base}/v1/bindings")).json(&read_json_input(None,Some(&file))?).send().await,

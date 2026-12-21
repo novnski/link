@@ -796,6 +796,16 @@ def companions():
     for name, file, checks in [
         ("package-upgrade", "upgrade", ["passed"]),
         (
+            "work-limits",
+            "limits",
+            [
+                "direct and batch share budget",
+                "JS loop same per-call charge",
+                "uncertain write never replayed",
+                "persistent failure isolated",
+            ],
+        ),
+        (
             "upstream-content",
             "upstream",
             [

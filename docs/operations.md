@@ -195,6 +195,28 @@ The selected account must satisfy both a binding and a current account permissio
 - SQL and cache state are partitioned by application, subject and selected account IDs. To share data, set action `collection` with app, subject and the same collection slug for each participant. Use `private` to return to private state. Changing a collection does not copy or erase prior data. Every participant must trust the app and its contributors.
 - Pin a background report with action `schedule`, app, schedule name and the device ID of a noninteractive service identity. Grant the app and required account independently. `run` with app and schedule executes the same authorized job immediately and returns safe attribution. After a failed protected run, check access, account state and pinned deployment before scheduling again. An unbound legacy schedule continues to run under the local owner.
 
+## Shared capacity and diagnostics
+
+Inspect the running gateway with `mlink limits status`. A paired device sees only its own activity and permitted provider diagnostics. The local operator can configure rules. A user limit follows that person across devices. A provider limit covers the app slug and a tool limit covers the canonical operation without the `tools.` prefix.
+
+```sh
+mlink limits set user:alex --requests 120 --window-ms 60000 --concurrency 4 --work 800 --pending 8 --streams 2
+mlink limits set service:batch --requests 30 --window-ms 60000
+mlink limits set provider:docs --concurrency 8 --timeout-ms 5000
+mlink limits set tool:docs.search --requests 20 --window-ms 10000
+mlink limits suspend user:alex
+mlink limits resume user:alex
+mlink limits clear tool:docs.search
+```
+
+A set operation replaces the rule at that scope. All applicable rules must allow a dispatch. Clear a rule to return to defaults. Suspension prevents new work. To end a person's sessions and invalidate pending approvals immediately, revoke their devices or disable the workspace member. Raising a quota never changes access grants.
+
+Shared defaults use fixed 60-second windows. Per actor, provider and tool respectively they allow 16, 64 and 32 concurrent invocations, 600, 4,000 and 1,200 calls, and 8,192, 65,536 and 32,768 work units. A dispatch costs one unit plus one per full 4 KiB of JSON input. Each extra HTTP call inside a script consumes another admission. Batch entries, JavaScript calls and service schedules are metered individually. Resuming an existing approval reacquires capacity without charging its initial admission twice. Personal mode leaves rate and work limits unset by default. Shared users can hold at most four concurrent code workers, eight event streams and 32 pending decisions by default. The server also caps aggregate streams and pending decisions.
+
+There is no waiting admission queue. A denied call reports the reason and a retry delay where applicable. Do not automatically resend a write. Link respects provider [Retry-After](https://www.rfc-editor.org/rfc/rfc9110#section-10.2.3) on 429 and 503 responses with retry guidance. Three consecutive downstream failures or unknown outcomes trigger an increasing, jittered cooldown. A timeout after dispatch may mean a provider has already committed. Check the provider before starting another action. The client deadline also stops later script network and storage requests.
+
+Use `mlink limits traces on` during an investigation. The latest 512 in-process spans correlate policy, dispatch and approval wait by trace ID with the workspace audit. Inputs, outputs, URLs, headers and credentials are excluded. Inspect discovery timestamps, latency, throttles, outstanding permits and cooldown in `limits status`. Use `mlink limits traces off` to turn off collection and clear the ring. Configured limits, suspension and the opt-in flag persist in SQLite. Live windows, cooldowns, counters, active workers and the trace ring restart empty. Existing review and audit retention policies remain in force. Monitor the running service, since a standalone CLI has its own in-memory counters.
+
 ## Workspace audit
 
 An initialized workspace records a separate timeline, even when local call history is disabled. Personal mode keeps its previous activity settings. Inspect `mlink audit --health` for a rollback-only write probe and `mlink audit --limit 100` to read the first page. Pass the last non-null `next` value to `mlink audit --after ID`. Results are JSON, ordered by increasing ID and capped at 500 events per page. Protect exported metadata like any internal operational record.

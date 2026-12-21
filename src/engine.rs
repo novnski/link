@@ -238,6 +238,7 @@ struct CachedAppCatalog {
 
 #[derive(Clone)]
 pub struct LinkEngine {
+    pub(crate) deadline: crate::limits::Deadline,
     pub(crate) activity: Option<Arc<std::fs::File>>,
     pub(crate) cancelled: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) scope: Option<crate::profiles::Scope>,
@@ -294,6 +295,7 @@ impl LinkEngine {
 
         let engine = Self {
             activity,
+            deadline: Default::default(),
             audit: Default::default(),
             actor: None,
             scope: None,
@@ -330,6 +332,7 @@ impl LinkEngine {
 
         let engine = Self {
             activity: None,
+            deadline: Default::default(),
             audit: Default::default(),
             actor: None,
             scope: None,
@@ -2068,7 +2071,7 @@ impl LinkEngine {
         let handle = tokio::runtime::Handle::current();
         let max_calls = self.config.max_tool_calls;
         let mem_limit = self.config.js_memory_limit_bytes;
-        let timeout_ms = self.config.timeout_ms;
+        let (actor_slot, timeout_ms) = self.worker_slot()?;
 
         let bridge = Arc::new(EngineCodeModeBridge {
             engine: engine.clone(),
@@ -2087,6 +2090,7 @@ impl LinkEngine {
             .stack_size(2 * 1024 * 1024)
             .spawn(move || {
                 let _permit = permit;
+                let _actor_slot = actor_slot;
                 let _entered = runtime.enter();
                 let code = crate::ts_strip::strip_typescript(&code);
                 let res = execute_code_mode(&code, bridge, max_calls, mem_limit, timeout_ms);
@@ -2233,6 +2237,7 @@ impl LinkEngine {
                         json!({"status":"unavailable","reason":"answered","requestId":request_id}),
                     );
                 }
+                self.waited(request_id);
                 if existing.busy {
                     return Ok(json!({
                         "status": "busy",
@@ -2540,38 +2545,51 @@ impl LinkEngine {
         let approved = approval_approved
             || self.config.approval_mode == ApprovalMode::Automatic
             || self.remembered(&app, tool_name);
-        let outcome = match app.kind.as_str() {
-            "saved-mcp" => {
-                self.invoke_saved(
-                    &app.slug,
-                    tool_name,
-                    input.clone(),
-                    approved,
-                    approval_approved,
-                )
-                .await
-            }
-            "builtin" => self
-                .invoke_builtin_tool(tool_name, input.clone())
-                .await
-                .map(ToolExecOutcome::Completed),
-            "script" => {
-                self.invoke_script_tool(
-                    &app,
-                    tool_name,
-                    input.clone(),
-                    approved,
-                    elicitation_answer,
-                    true,
-                )
-                .await
-            }
-            "mcp" | "openapi" | "graphql" => {
-                self.invoke_connector(&app, tool_name, input.clone(), approved)
-                    .await
-            }
-            other => Err(format!("Unsupported app kind '{other}'")),
-        };
+        let permit = self.admit(
+            &app,
+            tool_name,
+            &input,
+            approval_approved || elicitation_answer.is_some(),
+            false,
+        )?;
+        let outcome = permit
+            .run(async {
+                match app.kind.as_str() {
+                    "saved-mcp" => {
+                        self.invoke_saved(
+                            &app.slug,
+                            tool_name,
+                            input.clone(),
+                            approved,
+                            approval_approved,
+                        )
+                        .await
+                    }
+                    "builtin" => self
+                        .invoke_builtin_tool(tool_name, input.clone())
+                        .await
+                        .map(ToolExecOutcome::Completed),
+                    "script" => {
+                        permit
+                            .bind(self)
+                            .invoke_script_tool(
+                                &app,
+                                tool_name,
+                                input.clone(),
+                                approved,
+                                elicitation_answer,
+                                true,
+                            )
+                            .await
+                    }
+                    "mcp" | "openapi" | "graphql" => {
+                        self.invoke_connector(&app, tool_name, input.clone(), approved)
+                            .await
+                    }
+                    other => Err(format!("Unsupported app kind '{other}'")),
+                }
+            })
+            .await;
 
         self.record_activity(&app, tool_name, &input, &outcome, start);
         self.after_tool(
@@ -2720,8 +2738,15 @@ impl LinkEngine {
         }
 
         let start = Instant::now();
-        let outcome = self
-            .invoke_script_tool(
+        let permit = self.admit(
+            &app,
+            tool_name,
+            &input,
+            approval_approved || elicitation_answer.is_some(),
+            false,
+        )?;
+        let outcome = permit
+            .run(permit.bind(self).invoke_script_tool(
                 &app,
                 tool_name,
                 input.clone(),
@@ -2730,7 +2755,7 @@ impl LinkEngine {
                     || self.remembered(&app, tool_name),
                 elicitation_answer,
                 false,
-            )
+            ))
             .await;
 
         self.record_activity(&app, tool_name, &input, &outcome, start);
@@ -2815,6 +2840,7 @@ impl LinkEngine {
             .get_active_source_files(app)
             .map_err(|e| e.to_string())?;
         let app_ctx = Arc::new(AppToolContext {
+            metering: crate::limits::Network::new(self, app, tool_name),
             app_id: self.state_id(&app.id)?,
             access: self.actor.as_ref().map(|_| self.clone()),
             db: self.db.clone(),
@@ -2871,7 +2897,26 @@ impl LinkEngine {
             .get_app(&schedule.app_id)
             .map_err(|e| e.to_string())?;
         engine.record("schedule", "attempted", app.as_ref(), None, None)?;
-        let result = engine.run_bound_schedule(schedule).await;
+        let permit = engine.admit(
+            app.as_ref().ok_or("Schedule target unavailable")?,
+            &format!("schedule.{}", schedule.name),
+            &Value::Null,
+            false,
+            false,
+        )?;
+        let result = permit
+            .run(async {
+                permit
+                    .bind(&engine)
+                    .run_bound_schedule(schedule)
+                    .await
+                    .map(ToolExecOutcome::Completed)
+            })
+            .await
+            .map(|v| match v {
+                ToolExecOutcome::Completed(v) => v,
+                _ => Value::Null,
+            });
         engine.record(
             "schedule",
             if result.is_ok() {
@@ -2901,6 +2946,11 @@ impl LinkEngine {
             .get_active_source_files(&app)
             .map_err(|e| e.to_string())?;
         let app_ctx = Arc::new(AppToolContext {
+            metering: crate::limits::Network::new(
+                self,
+                &app,
+                &format!("schedule.{}", schedule.name),
+            ),
             app_id: self.state_id(&app.id)?,
             access: self.actor.as_ref().map(|_| self.clone()),
             db: self.db.clone(),

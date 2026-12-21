@@ -338,6 +338,9 @@ pub async fn call_graphql_tool(
         .send()
         .await
         .map_err(|e| format!("GraphQL call failed: {e}"))?;
+    if let Some(reason) = crate::limits::feedback(&resp) {
+        return Err(reason);
+    }
     let status = resp.status().as_u16();
     let body: Value = resp
         .json()

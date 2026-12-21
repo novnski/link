@@ -265,6 +265,7 @@ globalThis.__introspect_error = null;
 
 /// Runtime context supplied to an app tool execution.
 pub struct AppToolContext {
+    pub(crate) metering: crate::limits::Network,
     pub access: Option<crate::engine::LinkEngine>,
     pub app_id: String,
     pub db: Database,
@@ -305,7 +306,10 @@ pub fn execute_app_tool(
     rt.set_memory_limit(memory_limit_bytes);
     rt.set_max_stack_size(256 * 1024);
     let tool_deadline = Instant::now() + Duration::from_secs(60);
-    rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= tool_deadline)));
+    let budget = app_ctx.metering.deadline();
+    rt.set_interrupt_handler(Some(Box::new(move || {
+        Instant::now() >= tool_deadline || budget.expired()
+    })));
 
     let ctx = Context::full(&rt).map_err(|e| format!("QuickJS context init failed: {e}"))?;
 
@@ -324,7 +328,8 @@ pub fn execute_app_tool(
             let ac = app_ctx.clone();
             let active=running.clone();
             let fetch_fn = Function::new(ctx.clone(), move |req_json: String| -> String {
-                if ac.access.as_ref().is_some_and(|e|e.revalidate().is_err()){return json!({"error":"Access changed"}).to_string()}
+                if ac.metering.deadline().expired(){return json!({"error":"outcome_unknown: deadline reached"}).to_string()}
+                if ac.access.as_ref().is_some_and(|e|e.revalidate().is_err()) {return json!({"error":"Access changed"}).to_string()}
                 let parsed: Value = match serde_json::from_str(&req_json) {
                     Ok(v) => v,
                     Err(e) => return json!({ "error": format!("Invalid fetch args: {e}") }).to_string(),
@@ -399,6 +404,8 @@ pub fn execute_app_tool(
                     None
                 };
 
+                if let Err(e)=ac.metering.next(){return json!({"error":e}).to_string()}
+                let budget=ac.metering.deadline();
                 let allowed=ac.private_hosts.clone();
                 let secrets=ac.secrets.clone();
                 // Inline code mode already runs under a Handle::block_on.
@@ -416,7 +423,10 @@ pub fn execute_app_tool(
                     if let Some(b) = resolved_body {
                         req = req.body(b);
                     }
-                    let mut resp = req.send().await.map_err(|e| e.to_string())?;
+                    if budget.expired(){return Err("outcome_unknown: deadline reached".into())}
+                    if let Some(left)=budget.remaining(){req=req.timeout(left.max(Duration::from_millis(1)))}
+                    let mut resp=req.send().await.map_err(|e|if e.is_timeout(){"outcome_unknown: provider timeout".to_string()}else{e.to_string()})?;
+                    if let Some(err)=crate::limits::feedback(&resp){return Err(err)}
                     if let Some(cl) = resp.content_length()
                         && cl as usize > MAX_FETCH_RESPONSE_BYTES
                     {
@@ -466,7 +476,8 @@ pub fn execute_app_tool(
             let ac = app_ctx.clone();
             let active=running.clone();
             let sql_fn = Function::new(ctx.clone(), move |req_json: String| -> String {
-                if ac.access.as_ref().is_some_and(|e|e.revalidate().is_err()){return json!({"error":"Access changed"}).to_string()}
+                if ac.metering.deadline().expired(){return json!({"error":"outcome_unknown: deadline reached"}).to_string()}
+                if ac.access.as_ref().is_some_and(|e|e.revalidate().is_err()) {return json!({"error":"Access changed"}).to_string()}
                 let parsed: Value = match serde_json::from_str(&req_json) {
                     Ok(v) => v,
                     Err(e) => return json!({ "error": e.to_string() }).to_string(),
@@ -488,7 +499,8 @@ pub fn execute_app_tool(
             let ac = app_ctx.clone();
             let active=running.clone();
             let cache_fn = Function::new(ctx.clone(), move |req_json: String| -> String {
-                if ac.access.as_ref().is_some_and(|e|e.revalidate().is_err()){return json!({"error":"Access changed"}).to_string()}
+                if ac.metering.deadline().expired(){return json!({"error":"outcome_unknown: deadline reached"}).to_string()}
+                if ac.access.as_ref().is_some_and(|e|e.revalidate().is_err()) {return json!({"error":"Access changed"}).to_string()}
                 let parsed: Value = match serde_json::from_str(&req_json) {
                     Ok(v) => v,
                     Err(e) => return json!({ "error": e.to_string() }).to_string(),

@@ -424,6 +424,9 @@ pub async fn call_openapi_tool(
         .send()
         .await
         .map_err(|e| format!("OpenAPI request failed: {e}"))?;
+    if let Some(reason) = crate::limits::feedback(&resp) {
+        return Err(reason);
+    }
     let status = resp.status().as_u16();
     let text = resp.text().await.map_err(|e| e.to_string())?;
     let body_val = serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text));
