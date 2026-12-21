@@ -535,6 +535,11 @@ impl Pool {
             let stamp = Instant::now();
             slot.generation = c.generation;
             slot.stamp = Some(stamp);
+            // The current slot is already locked and never counted below.
+            // Retain one other recently used personal stdio child. A paired
+            // identity or isolated companion must still evict other idle wires.
+            let personal = matches!(&wire.channel, Channel::Stdio { child: Some(_), .. })
+                && !engine.requires_isolated_stdio();
             slot.idle = Some(wire);
             let slots = self.slots.lock().unwrap();
             let local = c.transport == "stdio";
@@ -545,14 +550,20 @@ impl Pool {
                     if let Some(w) = &g.idle
                         && matches!(w.channel, Channel::Stdio { .. }) == local
                     {
-                        Some((g.stamp, v))
+                        let direct = matches!(&w.channel, Channel::Stdio { child: Some(_), .. });
+                        Some((g.stamp, v, direct))
                     } else {
                         None
                     }
                 })
                 .collect::<Vec<_>>();
             idle.sort_by_key(|x| x.0);
-            for (_, v) in idle.iter().rev().skip(if local { 0 } else { 2 }) {
+            let mut remaining = if local { usize::from(personal) } else { 2 };
+            for (_, v, direct) in idle.iter().rev() {
+                if remaining > 0 && (!local || *direct) {
+                    remaining -= 1;
+                    continue;
+                }
                 if let Ok(mut g) = v.try_lock() {
                     g.idle.take();
                 }

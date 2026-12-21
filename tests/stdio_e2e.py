@@ -205,7 +205,29 @@ with tempfile.TemporaryDirectory(prefix="link-scope-") as folder:
             check("38 generation evicts old worker", await_exit(pid))
             cli("refresh", "worker")
             second = int((write / "started").read_text().splitlines()[-1])
-            check("38 idle worker exits", second != pid and await_exit(second))
+            cli("connection", "add", "billing", "--file", path)
+            cli("refresh", "billing")
+            sibling = int((write / "started").read_text().splitlines()[-1])
+            for _ in range(3):
+                for current in ("worker", "billing"):
+                    assert cli("refresh", current)["toolCount"] == 1
+            check(
+                "103 two alternating providers stay warm",
+                len((write / "started").read_text().splitlines()) == 4
+                and alive(second)
+                and alive(sibling),
+            )
+            cli("connection", "add", "third", "--file", path)
+            cli("refresh", "third")
+            third = int((write / "started").read_text().splitlines()[-1])
+            check(
+                "103 third provider evicts least recent",
+                await_exit(second) and alive(sibling) and alive(third),
+            )
+            check(
+                "38 idle worker exits",
+                second != pid and await_exit(sibling) and await_exit(third),
+            )
             memory.append(resident())
             evidence["load"] = {
                 "calls": 300,
