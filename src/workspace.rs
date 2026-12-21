@@ -72,7 +72,7 @@ pub struct Actor {
 #[derive(clap::Args, Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Command {
-    #[arg(value_parser=["init","list","inspect","add","group","join","leave","invite","rotate","disable","revoke","revoke-all","recover"])]
+    #[arg(value_parser=["init","list","inspect","add","group","join","leave","invite","rotate","disable","revoke","revoke-all","recover","oauth-device"])]
     action: String,
     /// Member or group slug, or device ID for rotate/revoke
     member: Option<String>,
@@ -310,6 +310,23 @@ impl LinkEngine {
                 }
                 json!({"subject":target()?,"groups":groups(&tx,target()?)?})
             }
+            "oauth-device" => {
+                let lifetime = cmd.lifetime.unwrap_or(30 * 86400);
+                if !(1..=90 * 86400).contains(&lifetime) {
+                    return Err("Invalid OAuth binding lifetime".into());
+                }
+                let id = identifier("dev");
+                let credential = identifier("oauth");
+                let expires = now() + lifetime;
+                // The credential is an internal binding. There is no independent bearer.
+                if tx.execute("INSERT INTO workspace_devices(id,subject,name,profile,credential,digest,expires)
+                    SELECT ?1,s.id,'oauth',p.id,?2,?3,?4 FROM workspace_subjects s CROSS JOIN profiles p
+                    WHERE s.id=?5 AND s.disabled=0 AND s.role!='owner' AND p.slug=?6",
+                    params![id,credential,sha256_hex(opaque("unused").as_bytes()),expires,target()?,cmd.profile]).map_err(error)?!=1 {
+                    return Err("Unknown member or profile".into())
+                }
+                json!({"deviceId":id,"credentialId":credential,"expiresAt":expires,"profile":cmd.profile})
+            }
             "invite" => {
                 let ttl = cmd.ttl.unwrap_or(600);
                 let lifetime = cmd.lifetime.unwrap_or(30 * 86400);
@@ -357,8 +374,8 @@ impl LinkEngine {
                 let device = value.ok_or("Missing device ID")?;
                 let token = opaque("device");
                 let rotate = cmd.action == "rotate";
-                if tx.execute("UPDATE workspace_devices SET credential=?, digest=?, revoked=? WHERE id=? AND revoked=0 AND expires>?",
-                    params![identifier("credential"),sha256_hex(token.as_bytes()),!rotate,device,now()]).map_err(error)?!=1{return Err("Inactive device".into())}
+                if tx.execute("UPDATE workspace_devices SET credential=?, digest=?, revoked=? WHERE id=? AND revoked=0 AND expires>? AND (?=0 OR substr(credential,1,6)!='oauth_')",
+                    params![identifier("credential"),sha256_hex(token.as_bytes()),!rotate,device,now(),rotate]).map_err(error)?!=1{return Err("Inactive device".into())}
                 if rotate {
                     json!({"deviceId":device,"token":token})
                 } else {

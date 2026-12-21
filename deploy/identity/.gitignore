@@ -1,0 +1,7 @@
+node_modules/
+*.db*
+*.pem
+*.key
+*.log
+*.private.json
+.identity-*

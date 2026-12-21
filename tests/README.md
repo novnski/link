@@ -165,6 +165,10 @@ Use the [isolated deployment guide](../deploy/cloudflare/README.md) to exercise 
 
 Run `python3 tests/restricted_provider_e2e.py target/debug/mlink target/restricted-provider-e2e.json`. This journey needs Python 3.11+, a Unix host and a local Docker engine for Linux containers. It builds two synthetic images from a pinned base, exercises a real TLS client and removes the images and containers. See the [operator guide](../deploy/providers/README.md) for host setup and limits.
 
+## Verify protected MCP resources with an independent OAuth client
+
+Run `python3 tests/hosted_oauth_e2e.py target/debug/mlink target/hosted-oauth-e2e.json`. Install the locked SDK and issuer with `npm --prefix deploy/identity ci --ignore-scripts` using Node 24. The default journey stays on loopback HTTPS. For optional client metadata verification see the [inbound OAuth guide](../deploy/identity/README.md). Vendor-hosted clients require separate verification.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

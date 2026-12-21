@@ -2,6 +2,7 @@
 pub mod access;
 pub mod auth;
 pub(crate) mod discovery;
+pub(crate) mod inbound;
 mod isolated;
 mod manage;
 pub mod migrate;
@@ -29,6 +30,7 @@ pub struct Gateway {
     pub(crate) tasks: crate::mcp::extensions::Tasks,
     pub(crate) interactive: crate::mcp::interactive::Interactive,
     pub access: Option<String>,
+    pub(crate) inbound: Option<inbound::Server>,
     pub sessions: sessions::Pool,
     pub auth: auth::Auth,
     pub(crate) search: std::sync::Mutex<Option<store::Index>>,

@@ -184,6 +184,12 @@ pub async fn guard(State(engine): State<LinkEngine>, mut req: Request, next: Nex
         },
         None => false,
     };
+    let inbound = engine.gateway.inbound.as_ref().filter(|_| external);
+    if req.method() == "GET"
+        && let Some(response) = inbound.and_then(|s| s.metadata(req.uri().path()))
+    {
+        return response;
+    }
     if external && !super::origin::public_route(&req) {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -245,6 +251,9 @@ pub async fn guard(State(engine): State<LinkEngine>, mut req: Request, next: Nex
         && !pairing
         && let Some(key) = engine.gateway.access.as_ref()
     {
+        if headers.get_all("authorization").iter().count() > 1 {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
         let raw = headers
             .get("authorization")
             .and_then(|v| v.as_bytes().strip_prefix(b"Bearer "))
@@ -298,7 +307,37 @@ pub async fn guard(State(engine): State<LinkEngine>, mut req: Request, next: Nex
                 .strip_prefix("/mcp/")
                 .is_some_and(|slug| engine.profile(slug, Some(raw)).is_ok())
         {
-            return StatusCode::UNAUTHORIZED.into_response();
+            let path = req.uri().path();
+            let Some(server) = inbound.filter(|s| s.protected(path)) else {
+                return StatusCode::UNAUTHORIZED.into_response();
+            };
+            // Never send a local control key, profile token or device secret
+            // to the authorization server.
+            if bool::from(raw.ct_eq(key.as_bytes()))
+                || raw.starts_with(b"device_")
+                || (raw.len() == 64
+                    && raw.iter().all(u8::is_ascii_hexdigit)
+                    && engine
+                        .db
+                        .lock()
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM profiles WHERE token_hash=?)",
+                            [crate::ids::sha256_hex(raw)],
+                            |row| row.get::<_, bool>(0),
+                        )
+                        .unwrap_or(true))
+            {
+                return server.challenge(path, true);
+            }
+            let Some(actor) = server.authorize(&engine, path, raw).await else {
+                return server.challenge(path, !raw.is_empty());
+            };
+            let Ok(scoped) = engine.acting(actor.clone()) else {
+                return server.challenge(path, true);
+            };
+            reader = scoped;
+            req.headers_mut().remove("authorization");
+            req.extensions_mut().insert(actor);
         }
     }
     if skill_request {

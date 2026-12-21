@@ -148,6 +148,19 @@ jobs:
       - name: Verify quarantined stdio providers and cleanup
         if: runner.os == 'Linux'
         run: python tests/restricted_provider_e2e.py target/debug/mlink target/restricted-provider-e2e.json
+      - name: Select Node for the optional identity fixtures
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Prepare pinned identity fixtures
+        if: runner.os == 'Linux'
+        run: |
+          npm --prefix deploy/identity ci --ignore-scripts --no-audit --no-fund
+          npm --prefix deploy/identity run check
+      - name: Verify protected MCP resources with an independent OAuth client
+        if: runner.os == 'Linux'
+        run: python tests/hosted_oauth_e2e.py target/debug/mlink target/hosted-oauth-e2e.json
       - name: Save sanitized end-to-end receipts
         if: always()
         uses: actions/upload-artifact@v4
