@@ -45,6 +45,12 @@ pub fn build_router(engine: LinkEngine) -> Router {
         )
         // Same authenticated service as /mcp.
         .route("/v1/status", get(status_handler))
+        .route(
+            "/v1/skills/registry",
+            post(registry_handler).layer(axum::extract::DefaultBodyLimit::max(
+                crate::skill_registry::HTTP_LIMIT,
+            )),
+        )
         .route("/v1/skills", get(skills_handler).post(skills_post_handler))
         .route("/v1/tools/search", post(tools_search_handler))
         .route("/v1/tools/describe", post(tools_describe_handler))
@@ -236,6 +242,17 @@ struct SkillsQuery {
     app: Option<String>,
     name: Option<String>,
     file: Option<String>,
+}
+
+async fn registry_handler(
+    State(engine): State<LinkEngine>,
+    Json(request): Json<crate::skill_registry::Request>,
+) -> Response {
+    to_api_response(
+        tokio::task::spawn_blocking(move || engine.registry(request))
+            .await
+            .unwrap_or_else(|_| Err("Skill registry interrupted".into())),
+    )
 }
 
 async fn skills_handler(

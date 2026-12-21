@@ -57,6 +57,10 @@ For the installed desktop, open a disposable profile and verify connection searc
 
 Run `python3 tests/public_origin_e2e.py target/debug/mlink target/public-origin-e2e.json` with OpenSSL on PATH. The fixture uses a disposable test CA, two loopback listeners, the real gateway, scoped MCP calls, browser preview and POST, and a controlled secret rotation. The JSON receipt omits raw links, private paths and secret values. Run service_e2e.py and transport_e2e.py alongside it to check local clients.
 
+## Standalone registry
+
+Run `python3 tests/skill_registry_e2e.py target/debug/mlink target/skill-registry-e2e.json`. The journey compares file digests, exercises conflicts and rollback and interrupts a real transaction in a disposable database. The receipt contains only synthetic fixture checks and hashes.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

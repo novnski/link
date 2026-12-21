@@ -72,6 +72,9 @@ jobs:
       - name: Verify shared gateway through a disposable HTTPS proxy
         if: runner.os != 'Windows'
         run: python tests/public_origin_e2e.py target/debug/mlink target/public-origin-e2e.json
+      - name: Verify standalone skill history and transactional publication
+        if: runner.os != 'Windows'
+        run: python tests/skill_registry_e2e.py target/debug/mlink target/skill-registry-e2e.json
       - name: Save sanitized end-to-end receipts
         if: runner.os != 'Windows' && always()
         uses: actions/upload-artifact@v4

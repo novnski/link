@@ -247,6 +247,8 @@ pub enum Commands {
 
     /// List or read skills shipped by Link and installed apps
     Skills {
+        #[command(subcommand)]
+        action: Option<SkillAction>,
         /// App slug (e.g. link or executor)
         #[arg(long)]
         app: Option<String>,
@@ -290,6 +292,63 @@ pub enum Commands {
 
     /// Show Link status, live RSS memory usage, and counts
     Status,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SkillAction {
+    /// Publish a standalone SKILL.md directory
+    Import {
+        path: PathBuf,
+        #[arg(long)]
+        if_match: Option<String>,
+    },
+    Show {
+        name: String,
+        #[arg(long)]
+        version: Option<u64>,
+    },
+    Search {
+        #[arg(default_value = "")]
+        query: String,
+    },
+    History {
+        name: String,
+    },
+    Rollback {
+        name: String,
+        version: u64,
+        #[arg(long)]
+        if_match: String,
+    },
+    Delete {
+        name: String,
+        #[arg(long)]
+        if_match: String,
+    },
+}
+impl SkillAction {
+    fn request(self) -> Result<crate::skill_registry::Request, String> {
+        use crate::skill_registry::{self, Request as R};
+        Ok(match self {
+            Self::Import { path, if_match } => return skill_registry::directory(&path, if_match),
+            Self::Show { name, version } => R::Show { name, version },
+            Self::Search { query } => R::Search { query },
+            Self::History { name } => R::History { name },
+            Self::Rollback {
+                name,
+                version,
+                if_match,
+            } => R::Rollback {
+                name,
+                version,
+                expected: if_match,
+            },
+            Self::Delete { name, if_match } => R::Delete {
+                name,
+                expected: if_match,
+            },
+        })
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -996,7 +1055,16 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
                 )
                 .await
         }
-        Commands::Skills { app, name, file } => {
+        Commands::Skills {
+            action: Some(action),
+            ..
+        } => engine.registry(action.request()?),
+        Commands::Skills {
+            action: None,
+            app,
+            name,
+            file,
+        } => {
             let mut args = json!({});
             if let Some(a) = app {
                 args["app"] = Value::String(a);
@@ -1303,7 +1371,8 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
         Commands::Schedules { app } => {
             http.get(format!("{base}/v1/schedules")).query(&[("app", app)]).send().await
         }
-        Commands::Skills { app, name, file } => {
+        Commands::Skills { action:Some(action),.. } => http.post(format!("{base}/v1/skills/registry")).json(&action.request()?).send().await,
+        Commands::Skills { action:None, app, name, file } => {
             let mut body = json!({});
             if let Some(a) = app {
                 body["app"] = Value::String(a);

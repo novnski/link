@@ -44,6 +44,24 @@ Use one source for server control. Prefer a private regular file owned by the se
 
 A fresh local profile creates gateway.token if no override exists. When an override is used Link marks the directory with gateway.external and refuses to fall back to a stale file after a restart. Keep this marker with the profile. To rotate, replace the protected value and restart the service, then verify the old key fails and the new one can read the existing inventory. Restore the previous protected value and restart to undo rotation. For a deliberate return to file storage, stop the service and install a new protected gateway.token before removing the marker. Verify the volume and vault key before starting. A fresh empty directory is a new installation.
 
+## Standalone skills
+
+Start with a folder named after the skill. It must contain a UTF-8 SKILL.md with [Agent Skills frontmatter](https://agentskills.io/specification) and instructions. Publish from the local owner account. The registry is private. Named profiles cannot use its administration route. Existing `mlink skills --app example --name guide` and `mlink skills --name execute` keep their meanings.
+
+```sh
+mlink skills import ./sample-guide
+mlink skills search guide
+mlink skills show sample-guide
+mlink skills history sample-guide
+mlink skills import ./sample-guide --if-match "$previous_etag"
+mlink skills rollback sample-guide 1 --if-match "$current_etag"
+mlink skills delete sample-guide --if-match "$rollback_etag"
+```
+
+Use the last observed `etag` for each update. An identical upload is a no-op. A revision identifies the bytes, while an ETag also includes the publication number. A rollback publishes another version. Deletion hides a skill from the active catalog. History and all file data are retained indefinitely for owner recovery, including after a deletion. Review content for credentials before publishing. A rollback does not undo an external action.
+
+Imports read a directory, never an archive or installer. They accept up to 512 regular files, 2 MiB each and 10 MiB total. The header is limited to 16 KiB. Instructions and any allowed-tools value are inert metadata. Avoid links, platform-reserved names and ambiguous case or Unicode variants. File names use NFC UTF-8, slash separators and a portable case and compatibility collision check. Tree revisions hash the bytes of `link/skill/v1` and a NUL, followed in ascending UTF-8 path order by each path's four-byte big-endian byte length, normalized path bytes and raw SHA-256 file digest. Single-file digests cover unmodified bytes, including line endings. A digest checks consistency and confers no trust.
+
 ## Upgrade the CLI
 
 Link's executable changed from `link` to `mlink`. The application, profile path, keychain identity, login job label and MCP server name are unchanged. Use the same profile and port throughout. Stop the service and back up the complete private profile before upgrading. If you still use the old binary, invoke it by its known absolute path to avoid the system `link` command.

@@ -17,6 +17,7 @@ pub mod runtime;
 pub mod scheduler;
 pub mod schema;
 mod search_index;
+pub mod skill_registry;
 pub mod ts_strip;
 pub mod tui;
 mod web;
