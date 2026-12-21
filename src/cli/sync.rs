@@ -1,5 +1,6 @@
 //! Local skill installations are opt-in. The private directory beside a
 //! discovery root owns its baseline, transfer journal and recoverable copies.
+pub(crate) mod watch;
 use super::{clients::private_write, remotes::Resolved, skills};
 use crate::{
     ids::{sha256_hex, validate_slug},
@@ -18,7 +19,7 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 type Result<T> = std::result::Result<T, String>;
 
-#[derive(clap::Args, Debug)]
+#[derive(clap::Args, Debug, Clone)]
 pub struct Options {
     /// The discovery directory. Only Link-owned children can be replaced.
     #[arg(long)]
@@ -707,6 +708,7 @@ pub(super) async fn run(r: &Resolved, o: Options) -> Result<Value> {
     }
     let mut reports = vec![];
     let mut downloads = 0;
+    let mut downloaded_bytes = 0usize;
     // Persist the owner before an initial swap so a restart can recover the journal.
     if write && !exists(&root.state())? {
         persist(&root.state(), &state)?;
@@ -795,6 +797,7 @@ pub(super) async fn run(r: &Resolved, o: Options) -> Result<Value> {
                         skills::download(&r.client, &r.url, &item.key, &item.revision).await?;
                     downloads += 1;
                     verify(item, &tree)?;
+                    downloaded_bytes += tree.files.values().map(Vec::len).sum::<usize>();
                     // A file with a text suffix can still carry an interpreter directive.
                     if tree
                         .files
@@ -806,6 +809,29 @@ pub(super) async fn run(r: &Resolved, o: Options) -> Result<Value> {
                         row["reason"] = json!("Interpreter directive in content");
                         reports.push(row);
                         continue;
+                    }
+                    // Recheck permission and the exact catalog after network I/O.
+                    // A revoked, superseded or reordered notification cannot activate files.
+                    if o.unattended {
+                        let res = r
+                            .client
+                            .get(format!("{}/v1/skills/manifest", r.url))
+                            .header("if-none-match", format!("\"{}\"", view.digest))
+                            .timeout(Duration::from_secs(12))
+                            .send()
+                            .await
+                            .map_err(|_| "Cannot verify the latest permissions")?;
+                        if res.status() != reqwest::StatusCode::NOT_MODIFIED
+                            || !res
+                                .headers()
+                                .get("etag")
+                                .is_some_and(|s| s == format!("\"{}\"", view.digest).as_str())
+                        {
+                            return Err(
+                                "Catalog or access changed during transfer. Reconcile again."
+                                    .into(),
+                            );
+                        }
                     }
                     root.swap(&mut state, &item.name, Some((item, &tree)))?;
                 }
@@ -829,6 +855,6 @@ pub(super) async fn run(r: &Resolved, o: Options) -> Result<Value> {
         persist(&root.state(), &state)?;
     }
     Ok(
-        json!({"owner":state.owner,"lastVerified":state.last_verified,"offline":o.offline,"revoked":revoked,"notModified":unchanged,"downloads":downloads,"recovered":recovered,"changes":reports,"dryRun":o.dry_run,"policy":state.policy}),
+        json!({"owner":state.owner,"lastVerified":state.last_verified,"offline":o.offline,"revoked":revoked,"notModified":unchanged,"downloads":downloads,"bytes":downloaded_bytes,"catalog":state.catalog.as_ref().map(|c|&c.digest),"recovered":recovered,"changes":reports,"dryRun":o.dry_run,"policy":state.policy}),
     )
 }

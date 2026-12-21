@@ -246,5 +246,6 @@ pub async fn handle(engine: &LinkEngine, req: Value) -> Option<Value> {
     }
     out["_meta"]["io.modelcontextprotocol/serverInfo"] =
         json!({"name":"Link","version":env!("CARGO_PKG_VERSION")});
+    crate::skill_catalog::hint(engine, &p["_meta"][crate::skill_catalog::HINT], &mut result).await;
     Some(result)
 }

@@ -47,7 +47,14 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                 if k.lower() not in ("connection", "transfer-encoding"):
                     self.send_header(k, v)
             self.end_headers()
-            self.wfile.write(response.read())
+            if (response.getheader("Content-Type") or "").startswith(
+                "text/event-stream"
+            ):
+                while line := response.readline():
+                    self.wfile.write(line)
+                    self.wfile.flush()
+            else:
+                self.wfile.write(response.read())
         except ConnectionRefusedError:
             self.send_error(502, "Gateway offline")
         except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):

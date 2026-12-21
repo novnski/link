@@ -75,6 +75,7 @@ pub async fn run_stdio_proxy(
 ) -> Result<(), String> {
     let mut prompts = super::interactive::Bridge::default();
     prompts.enabled = config.native_prompts;
+    let sync = crate::cli::sync::watch::Bridge::open(config).await?;
     let mut mcp_url = format!("{}/mcp", server_url.trim_end_matches('/'));
     if let Some(profile) = &config.mcp_profile {
         mcp_url.push_str(&format!("/{profile}"));
@@ -135,7 +136,7 @@ pub async fn run_stdio_proxy(
         if init {
             headers.clear();
         }
-        let response = http
+        let request = http
             .post(&mcp_url)
             .headers(if modern {
                 super::modern::headers(&parsed)?
@@ -143,9 +144,16 @@ pub async fn run_stdio_proxy(
                 headers.clone()
             })
             .header("Accept", "application/json, text/event-stream")
-            .json(&parsed)
-            .send()
-            .await;
+            .json(&parsed);
+        let request = if let Some(s) = &sync {
+            s.request(request)
+        } else {
+            request
+        };
+        let response = request.send().await;
+        if let (Some(s), Ok(reply)) = (&sync, &response) {
+            s.response(reply).await;
+        }
         let Some(id) = parsed.get("id") else { continue };
         let result: Result<Value, String> = async {
             let resp = response.map_err(|_| "Link server unreachable")?;

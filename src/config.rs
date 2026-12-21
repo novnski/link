@@ -26,6 +26,7 @@ impl std::str::FromStr for ApprovalMode {
 
 #[derive(Debug, Clone)]
 pub struct Config {
+    pub(crate) skill_sync: Option<(PathBuf, bool)>,
     pub(crate) remote: Option<crate::cli::remotes::Resolved>,
     pub public_origin: Option<crate::gateway::origin::PublicOrigin>,
     pub data_dir: PathBuf,
@@ -80,6 +81,7 @@ impl Config {
         Self {
             public_origin: None,
             remote: None,
+            skill_sync: None,
             data_dir,
             key_storage: env_first(&["LINK_KEY_STORAGE"]).unwrap_or_else(|| "auto".into()),
             private_hosts: env_first(&["LINK_ALLOW_PRIVATE_HOSTS"])

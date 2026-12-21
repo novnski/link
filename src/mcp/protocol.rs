@@ -31,7 +31,9 @@ async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
     if super::modern::selected(&req) {
         return super::modern::handle(engine, req).await;
     }
+    let known = req["params"]["_meta"][crate::skill_catalog::HINT].clone();
     let mut packet = dispatch_checked(engine, req).await?;
+    crate::skill_catalog::hint(engine, &known, &mut packet).await;
     if let Some(hint) = engine.consent_hint(&packet["result"]["structuredContent"]) {
         packet["result"]["_meta"]["link/consent"] = hint;
     }
@@ -523,6 +525,8 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "action":{"type":"string","enum":["status","diff"],"description":"Use status for the scoped catalog validator, or diff with a previous status as baseline."},
+                    "baseline":{"type":"object","description":"A prior skills status result from this same identity."},
                     "app": { "type": "string", "description": "App slug (e.g. 'link' or 'executor'). Omit to list every skill." },
                     "name": { "type": "string", "description": "Skill name. Specify key when names coincide." },
                     "key":{"type":"string","description":"A qualified standalone/name or app/slug/name key."},

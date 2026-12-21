@@ -133,6 +133,10 @@ Run `sh scripts/verify-shared-release.sh` to test the committed tree twice. Read
 
 Run `python3 tests/subscription_e2e.py target/debug/mlink target/subscription-e2e.json`. Runs modern request streams alongside legacy GET streams, alternate tool surfaces, role and credential changes, a slow subscriber, native cleanup and interleaved stdio listeners. Append `--sdk` after the SDK installation above to exercise the official JavaScript client. The private subscription metrics report aggregate counts only.
 
+## Verify skill updates after missed notifications
+
+Run `python3 tests/watch_e2e.py target/debug/mlink target/watch-e2e.json`. Run this journey on a disposable host to compare a connected bridge, conditional polling, a stateless reader and a watcher that slept through edits. It also closes a one-shot bridge, overlaps writers and changes a grant while the response is in flight. Measurements are for the local fixture only.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

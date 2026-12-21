@@ -6,7 +6,7 @@ pub(crate) mod installation;
 mod launchd;
 pub(crate) mod remotes;
 mod skills;
-mod sync;
+pub(crate) mod sync;
 
 use crate::config::{ApprovalMode, Config};
 use crate::connectors::McpConnectorConfig;
@@ -230,6 +230,12 @@ pub enum Commands {
 
     /// Serve MCP over stdio (for Claude Code, Codex, Cursor, etc.)
     Mcp {
+        /// Opt in to managed skill updates using a previously approved directory
+        #[arg(long)]
+        sync_skills: Option<PathBuf>,
+        /// Leave an idle host asleep. Check approved updates on ordinary requests only.
+        #[arg(long, requires = "sync_skills")]
+        sync_on_request: bool,
         #[arg(long,value_parser=["native","model"],default_value="model")]
         elicitation_mode: String,
         #[arg(long)]
@@ -350,6 +356,8 @@ pub enum Commands {
 pub enum SkillAction {
     /// Preview, install or check a managed skill directory from a paired gateway
     Sync(sync::Options),
+    /// Watch a previously approved managed skill directory
+    Watch(sync::watch::Options),
     /// Conditionally publish a directory to the active server
     Push {
         path: PathBuf,
@@ -406,7 +414,8 @@ impl SkillAction {
     fn request(self) -> Result<crate::skill_registry::Request, String> {
         use crate::skill_registry::{self, Request as R};
         Ok(match self {
-            Self::Sync(_)
+            Self::Watch(_)
+            | Self::Sync(_)
             | Self::Push { .. }
             | Self::Pull { .. }
             | Self::Status { .. }
@@ -783,6 +792,17 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         }
     }
     if let Commands::Skills {
+        action: Some(SkillAction::Watch(options)),
+        ..
+    } = command
+    {
+        let remote = config
+            .remote
+            .as_ref()
+            .ok_or("Select a paired gateway with --remote NAME")?;
+        return sync::watch::run(remote.clone(), options).await;
+    }
+    if let Commands::Skills {
         action: Some(SkillAction::Sync(options)),
         app,
         name,
@@ -1099,10 +1119,18 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             Ok(())
         }
         Commands::Mcp {
+            sync_skills,
+            sync_on_request,
             tool_mode,
             profile,
             elicitation_mode,
         } => {
+            if let Some(dir) = sync_skills {
+                if config.remote.is_none() {
+                    return Err("Automatic sync requires a paired --remote".into());
+                }
+                config.skill_sync = Some((dir, sync_on_request));
+            }
             config.native_prompts = elicitation_mode == "native";
             if profile
                 .as_deref()

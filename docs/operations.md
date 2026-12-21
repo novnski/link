@@ -234,6 +234,24 @@ Link compares the local baseline even on a cached response. `--force` refreshes 
 
 The private sibling directory named `.link-sync-…` contains the ownership records and recovery journal. A confirmed loss of access, a deleted skill or an explicit device rejection moves managed copies, including edits, outside discovery. The returned `quarantine` path lets you recover local work. Keep this directory private. A network failure leaves the last copy in place. Offline status reports the last verification time and cannot detect remote revocation or erase copies elsewhere.
 
+## Stay current after sleep
+
+Use a named gateway and review a selection before enabling automatic updates. All clients sharing one directory must use its recorded owner and selection.
+
+```sh
+mlink --remote work skills sync --dir "$HOME/.agents/skills" --source standalone --dry-run
+mlink --remote work skills sync --dir "$HOME/.agents/skills" --source standalone --allow-updates
+mlink --remote work skills watch --dir "$HOME/.agents/skills"
+```
+
+The foreground watcher prints one JSON record for each reconciliation, including the last successful verification, source, conflicts, pending review, bytes and transfer count. It coalesces notifications, periodically rechecks the conditional manifest and backs off on connection failures. A sleeping laptop reconciles against the latest authorized snapshot on reconnect. Use `--poll-only --interval-ms 300000` for a five-minute conditional check without a live stream. Stop foreground watch with Ctrl-C.
+
+A persistent agent can instead use `mlink --remote work mcp --sync-skills DIRECTORY`. The bridges elect one active watcher for that directory. A peer takes over after the leader exits. Add `--sync-on-request` to let an idle server sleep. This mode opens no subscription, sends a validator on each ordinary request and finishes a needed check before returning the result. For on-demand reads, omit both flags. No skill directory is created in that mode.
+
+Link rereads the authorized manifest before activating unattended downloads. It never installs a revision from a notification. Preserved edits and changed scripts still need manual review. Run `skills sync --offline --dir DIRECTORY` against the same remote for the last verified state. A new file is available to local readers after activation. Some agents cache their skill list until a new session or reload. Link cannot force a client to discard its own cached instructions. MCP reads query the current authorized version.
+
+For a stateless client, call the `skills` tool with `{"action":"status"}` to get the scoped digest and known revisions. Pass the previous result under `baseline` to `{"action":"diff"}` for additions, updates and removals. An invalid baseline or changed identity requires a full refresh. On any compatible MCP request put the previous digest under `params._meta["io.github.novnski.link/skills"].digest` to request a compact stale notice in the corresponding result metadata. A client supplying its full previous status can receive a bounded diff. The HTTP alternative uses `X-Link-Skills-Revision` and returns the current validator and `X-Link-Skills-Status`. Unnegotiated requests carry no skill catalog hint.
+
 ## Remote skill authoring
 
 Use `mlink skills push ./guide --create` to create a new standalone skill. Use `mlink skills pull guide --out ./copy/guide --revision "$digest"` to verify and extract into a new destination. An existing directory is never overwritten. Inspect drift with `mlink skills status ./guide` or `mlink skills diff ./guide`, then send a replacement with `mlink skills push ./guide --if-match "$etag"`. The revision pins the bytes, while the ETag protects a specific publication, including a rollback or tombstone.

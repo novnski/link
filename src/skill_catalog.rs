@@ -444,3 +444,35 @@ pub(crate) async fn content(
     }
     Json(value).into_response()
 }
+
+/// A client opts in per request. Never send the manifest with an unrelated
+/// result. History is useful only when its digest authenticates the same view.
+pub(crate) const HINT: &str = "io.github.novnski.link/skills";
+pub(crate) async fn hint(e: &LinkEngine, prior: &Value, reply: &mut Value) {
+    let Some(old) = prior["digest"]
+        .as_str()
+        .filter(|v| !v.is_empty() && v.len() <= 256)
+    else {
+        return;
+    };
+    if !reply["result"].is_object() {
+        return;
+    }
+    let Ok(view) = e.skill_catalog().await else {
+        return;
+    };
+    if view.digest == old {
+        return;
+    }
+    let mut change = json!({"status":"stale","digest":view.digest,"fullRefresh":true});
+    if prior["known"].as_object().is_some_and(|h| h.len() <= 2048)
+        && let Ok(baseline) = serde_json::from_value::<Baseline>(prior.clone())
+    {
+        let delta = view.delta(&baseline);
+        if delta.to_string().len() < 8192 {
+            change = delta;
+            change["status"] = json!("stale");
+        }
+    }
+    reply["result"]["_meta"][HINT] = change;
+}

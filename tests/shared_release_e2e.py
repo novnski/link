@@ -796,6 +796,16 @@ def companions():
     for name, file, checks in [
         ("package-upgrade", "upgrade", ["passed"]),
         (
+            "automatic-sync",
+            "watch",
+            [
+                "one download for two agents",
+                "three surfaces converge without downgrade",
+                "short lived bridge revalidates before exit",
+                "revocation before activation",
+            ],
+        ),
+        (
             "subscriptions",
             "subscription",
             [

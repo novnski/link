@@ -141,6 +141,22 @@ impl LinkEngine {
     }
 
     pub async fn mcp_skills(&self, args: Value) -> Result<Value> {
+        if let Some(action) = args["action"].as_str() {
+            let view = self.skill_catalog().await?;
+            return match action {
+                "status" => {
+                    Ok(json!({"scope":view.scope,"digest":view.digest,"known":view.revisions()}))
+                }
+                "diff" => {
+                    let known = serde_json::from_value::<crate::skill_catalog::Baseline>(
+                        args["baseline"].clone(),
+                    )
+                    .unwrap_or_default();
+                    Ok(view.delta(&known))
+                }
+                _ => Err("Unknown skill action".into()),
+            };
+        }
         let key = args["key"].as_str();
         let name = args["name"].as_str();
         let source = args["source"].as_str();
