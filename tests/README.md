@@ -97,6 +97,10 @@ Run `python3 tests/discovery_e2e.py target/debug/mlink target/discovery-e2e.json
 
 Run `python3 tests/proposal_e2e.py target/debug/mlink target/proposal-e2e.json`. Two synthetic clients, a separate reviewer and a changing provider exercise automatic approval mode, stale and altered requests, discovery failure, removal scope and a real browser consent exchange.
 
+## Verify filtered manifests, pagination and deltas
+
+Run `python3 tests/manifest_e2e.py target/debug/mlink target/manifest-e2e.json`. Two profiles and two devices receive separate inventories. The receipt records HTTP status and transferred bytes for private and visible updates, removed rights, stale pages and version-pinned reads.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

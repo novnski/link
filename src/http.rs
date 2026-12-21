@@ -80,6 +80,9 @@ pub fn build_router(engine: LinkEngine) -> Router {
                 crate::skill_registry::HTTP_LIMIT,
             )),
         )
+        .route("/v1/skills/manifest", get(crate::skill_catalog::manifest))
+        .route("/v1/skills/content", get(crate::skill_catalog::content))
+        .route("/v1/skills/diff", post(crate::skill_catalog::diff))
         .route("/v1/skills", get(skills_handler).post(skills_post_handler))
         .route("/v1/tools/search", post(tools_search_handler))
         .route("/v1/tools/describe", post(tools_describe_handler))

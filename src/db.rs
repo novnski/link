@@ -937,6 +937,7 @@ pub fn configure_low_memory_pragmas(conn: &Connection) -> rusqlite::Result<()> {
 fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     crate::gateway::store::initialize(conn)?;
     crate::skill_registry::init(conn)?;
+    crate::skill_catalog::init(conn)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS apps (
             id TEXT PRIMARY KEY,

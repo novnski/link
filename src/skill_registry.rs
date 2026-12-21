@@ -514,6 +514,9 @@ impl LinkEngine {
             crate::audit::change(&tx, self.actor.as_ref(), "skills", action)?;
         }
         tx.commit().map_err(err)?;
+        if change.is_some() {
+            self.gateway.auth.changed()
+        }
         Ok(result)
     }
 }

@@ -152,6 +152,8 @@ pub enum Commands {
         slug: Option<String>,
         #[arg(long, value_delimiter = ',')]
         allow: Option<Vec<String>>,
+        #[arg(long = "allow-skill", value_delimiter = ',')]
+        allow_skills: Option<Vec<String>>,
         #[arg(long,num_args=0..=1,default_missing_value="true")]
         read_only: Option<bool>,
         #[arg(long)]
@@ -743,12 +745,13 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         action,
         slug,
         allow,
+        allow_skills,
         read_only,
         tool_mode,
         max_result_bytes,
     } = &command
     {
-        let payload = json!({"action":action,"slug":slug,"allow":allow,"readOnly":read_only,"toolMode":tool_mode,"maxResultBytes":max_result_bytes});
+        let payload = json!({"action":action,"slug":slug,"allow":allow,"allowSkills":allow_skills,"readOnly":read_only,"toolMode":tool_mode,"maxResultBytes":max_result_bytes});
         let result = if let Some(url) = cli
             .server
             .clone()

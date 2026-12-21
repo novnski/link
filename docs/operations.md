@@ -150,6 +150,15 @@ The proxy must forward the sign-in page, callback and completion routes. In a wo
 
 A capable modern client receives an input-required URL. With legacy native elicitation Link uses the client's declared URL support. Other clients get a link and status. Opening or accepting a link does not establish a grant. Keep the exchange, PKCE verifier, cookies and returned codes out of chat, diagnostics and proxy logs.
 
+## Read a scoped skill catalog
+
+A device uses its normal bearer for the following routes. A legacy profile client supplies its profile bearer and the matching `X-Link-Profile` header. Its administrator must opt into standalone skills with `mlink profiles edit NAME --allow-skill standalone/guide`. Multiple keys can be comma-separated. Grant a specific workspace member access with `mlink policy set member:alex skill standalone/guide --effect allow`. An explicit profile skill allowlist also caps member access. No grant is inferred from legacy app access.
+
+- GET `/v1/skills/manifest` supplies visible file paths, byte lengths and digests. Keep the scope and digest with every complete inventory. Use `limit` up to 100 and follow `next` as `cursor`. Discard incomplete inventories on any error or 409. A first page alone cannot prove deletion.
+- Send the quoted ETag in `If-None-Match` for a bodyless 304. Use `after` with the current digest and `waitMs` up to 20,000 for bounded waiting. Send `X-Link-Skills-Revision` on a compatible MCP request to receive a current or stale response hint.
+- POST `/v1/skills/diff` with scope, digest and a complete `known` key-to-revision object. If `fullRefresh` is true, restart listing from the beginning. No history is inferred from a digest alone.
+- GET `/v1/skills/content` with the encoded key and revision to obtain a pinned bundle, or include `file` for one raw file. A 409 means re-list and verify again. The existing `/v1/skills` app reader remains available to the local operator.
+
 ## Standalone skills
 
 Start with a folder named after the skill. It must contain a UTF-8 SKILL.md with [Agent Skills frontmatter](https://agentskills.io/specification) and instructions. Publish from the local owner account. The registry is private. Named profiles cannot use its administration route. Existing `mlink skills --app example --name guide` and `mlink skills --name execute` keep their meanings.

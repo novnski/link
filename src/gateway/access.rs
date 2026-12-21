@@ -211,6 +211,13 @@ pub async fn guard(State(engine): State<LinkEngine>, mut req: Request, next: Nex
             && req.uri().path().starts_with("/api/oauth/callback/");
     let public =
         public || req.method() == "GET" && super::discovery::metadata_path(req.uri().path());
+    let skill_request = crate::skill_catalog::path(req.uri().path());
+    let known = req
+        .headers()
+        .get("x-link-skills-revision")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let mut reader = engine.clone();
     let pairing = req.method() == axum::http::Method::POST && req.uri().path() == "/v1/pair";
     if !public
         && !pairing
@@ -225,21 +232,37 @@ pub async fn guard(State(engine): State<LinkEngine>, mut req: Request, next: Nex
                 return StatusCode::UNAUTHORIZED.into_response();
             };
             let p = req.uri().path();
-            if !matches!(
-                p,
-                "/mcp"
-                    | "/api/gateway/auth/status"
-                    | "/api/gateway/auth/refresh"
-                    | "/api/gateway/auth/cancel"
-                    | "/v1/me"
-                    | "/v1/browser-login"
-                    | "/v1/workspace"
-                    | "/v1/audit"
-            ) && p.strip_prefix("/mcp/") != Some(&actor.profile)
+            if !skill_request
+                && !matches!(
+                    p,
+                    "/mcp"
+                        | "/api/gateway/auth/status"
+                        | "/api/gateway/auth/refresh"
+                        | "/api/gateway/auth/cancel"
+                        | "/v1/me"
+                        | "/v1/browser-login"
+                        | "/v1/workspace"
+                        | "/v1/audit"
+                )
+                && p.strip_prefix("/mcp/") != Some(&actor.profile)
             {
                 return StatusCode::UNAUTHORIZED.into_response();
             }
+            if skill_request || known.is_some() {
+                let Ok(scoped) = engine.acting(actor.clone()) else {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                };
+                reader = scoped;
+            }
             req.extensions_mut().insert(actor);
+        } else if skill_request && (external || !bool::from(raw.ct_eq(key.as_bytes()))) {
+            let Some(name) = headers.get("x-link-profile").and_then(|v| v.to_str().ok()) else {
+                return StatusCode::UNAUTHORIZED.into_response();
+            };
+            let Ok(profile) = engine.profile(name, Some(raw)) else {
+                return StatusCode::UNAUTHORIZED.into_response();
+            };
+            reader = engine.scoped(profile);
         } else if (external
             || req.uri().path() == "/v1/me"
             || !bool::from(raw.ct_eq(key.as_bytes())))
@@ -252,10 +275,45 @@ pub async fn guard(State(engine): State<LinkEngine>, mut req: Request, next: Nex
             return StatusCode::UNAUTHORIZED.into_response();
         }
     }
+    if skill_request {
+        req.extensions_mut()
+            .insert(crate::skill_catalog::Reader(reader.clone()));
+    } else if known.is_some()
+        && let Some(profile) = req.uri().path().strip_prefix("/mcp/")
+        && reader.actor.is_none()
+    {
+        let Ok(scope) = engine.profile(profile, None) else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        reader = engine.scoped(scope);
+    }
+    let mcp = req.uri().path() == "/mcp" || req.uri().path().starts_with("/mcp/");
     let mut response = next.run(req).await;
-    response
-        .headers_mut()
-        .insert("cache-control", HeaderValue::from_static("no-store"));
+    if mcp
+        && response.status().is_success()
+        && let Some(prior) = known
+        && let Ok(view) = reader.skill_catalog().await
+    {
+        response.headers_mut().insert(
+            "x-link-skills-status",
+            HeaderValue::from_static(if prior == view.digest {
+                "current"
+            } else {
+                "stale"
+            }),
+        );
+        response
+            .headers_mut()
+            .insert("x-link-skills-revision", view.digest.parse().unwrap());
+    }
+    response.headers_mut().insert(
+        "cache-control",
+        HeaderValue::from_static(if skill_request {
+            "private, no-cache"
+        } else {
+            "no-store"
+        }),
+    );
     response
         .headers_mut()
         .insert("referrer-policy", HeaderValue::from_static("no-referrer"));

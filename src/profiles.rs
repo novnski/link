@@ -14,6 +14,8 @@ pub struct Scope {
     pub id: String,
     pub slug: String,
     pub allow: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_skills: Option<Vec<String>>,
     pub read_only: bool,
     pub tool_mode: Option<String>,
     pub max_result_bytes: Option<usize>,
@@ -94,6 +96,19 @@ impl LinkEngine {
                 .collect::<Result<Vec<_>, _>>()?;
             scope.allow.sort();
             scope.allow.dedup();
+        }
+        if let Some(names) = v["allowSkills"].as_array() {
+            let mut all = vec![];
+            for n in names {
+                let n = n.as_str().ok_or("Invalid skill key")?;
+                if n != "*" && !n.starts_with("standalone/") && !n.starts_with("app/") {
+                    return Err("Use a qualified skill key".into());
+                }
+                all.push(n.to_owned());
+            }
+            all.sort();
+            all.dedup();
+            scope.allow_skills = Some(all)
         }
         if let Some(read) = v["readOnly"].as_bool() {
             scope.read_only = read;

@@ -185,6 +185,13 @@ impl LinkEngine {
                 .is_none_or(|a| a.policy.skill_source(&format!("app/{}", app.slug)))
     }
     pub(crate) fn skill_allowed(&self, slug: &str, name: &str) -> bool {
+        if let Some(list) = self.scope.as_ref().and_then(|s| s.allow_skills.as_ref())
+            && !list
+                .iter()
+                .any(|v| v == "*" || v == &format!("app/{slug}/{name}"))
+        {
+            return false;
+        }
         self.actor
             .as_ref()
             .is_none_or(|a| a.policy.allows("skill", &format!("app/{slug}/{name}")))
