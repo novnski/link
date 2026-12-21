@@ -1,0 +1,9 @@
+node_modules/
+.cloudflare/
+.dev.vars*
+.worker-configuration.d.ts
+dist/
+.secrets*
+*.log
+generated/
+!.dev.vars.example

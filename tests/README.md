@@ -157,6 +157,10 @@ Run `python3 tests/limits_e2e.py target/debug/mlink target/limits-e2e.json`. The
 
 Run `python3 tests/packages_e2e.py target/debug/mlink target/packages-e2e.json`. A disposable Git repository, two member accounts and a separate reviewer exercise pinned source, instruction and permission diffs, account isolation, transactional failure after staging and dependency withdrawal. The receipt contains a synthetic example package and two sanitized installation plans.
 
+## Cloudflare recovery rehearsal
+
+Use the [isolated deployment guide](../deploy/cloudflare/README.md) to exercise both the local Worker with Docker and the optional paid staging environment. The [redacted evidence](../deploy/cloudflare/evidence.json) separates both runs and includes teardown counts. These tests are operator-initiated and never provision resources in CI.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

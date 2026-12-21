@@ -1,0 +1,159 @@
+{
+  "environment": {
+    "nativeCommit": "3946f4073792aeaa3b37f03c4616fd421214f43e",
+    "dateUTC": "2026-12-21",
+    "schedulingPolicy": "durable_object",
+    "architecture": "linux/amd64",
+    "class": "lite",
+    "inventory": {
+      "staging": {
+        "workers": 1,
+        "namespaces": 1,
+        "applications": 1,
+        "images": 2
+      },
+      "after": {
+        "workers": 0,
+        "namespaces": 0,
+        "applications": 0,
+        "images": 0
+      }
+    },
+    "remainingLocalTags": 0,
+    "remainingContainers": 0,
+    "localListenerStopped": true,
+    "disposedCredentials": true
+  },
+  "local": {
+    "measurements": {
+      "acknowledgedCompetingWrites": 1,
+      "acknowledgedRowsLost": 0,
+      "archiveBytes": 84884,
+      "asyncBackups": 0,
+      "checkpoints": 45,
+      "coldMs": [
+        19952,
+        9612,
+        10818,
+        6212,
+        6903,
+        6969,
+        8768,
+        6711,
+        11298,
+        7246,
+        7049
+      ],
+      "competingWrites": 4,
+      "maxCheckpointCommitMs": 89,
+      "maxRssKiB": 22500,
+      "medianWarmMs": 1004,
+      "p95WarmMs": 3202,
+      "requests": {
+        "200": 55,
+        "401": 5,
+        "404": 2,
+        "405": 1,
+        "409": 9,
+        "503": 9
+      },
+      "storageChunkWrites": 88,
+      "totalMs": 153579,
+      "unacknowledgedOutcomes": 2,
+      "warmCount": 34
+    },
+    "platform": "local Worker plus Docker",
+    "tests": {
+      "absent snapshot refused": "pass",
+      "browser callback survives sleep": "pass",
+      "cold restore with no shutdown flush": "pass",
+      "concurrent requests have a single writer": "pass",
+      "consumed approval cannot replay": "pass",
+      "explicit shutdown": "pass",
+      "five acknowledged cross-database writes": "pass",
+      "incomplete snapshot refused": "pass",
+      "initial state is closed": "pass",
+      "interrupt-commit fenced without acknowledged loss": "pass",
+      "kill-write fenced without acknowledged loss": "pass",
+      "new write after reconciliation": "pass",
+      "old callback rejected": "pass",
+      "one successful enrollment under concurrent starts": "pass",
+      "pending review survives a cold start": "pass",
+      "private routes and stream restrictions": "pass",
+      "provider grant rotated": "pass",
+      "revocation survives replacement": "pass",
+      "rollout changes image and retains rows": "pass",
+      "rotated grant reads after restart": "pass",
+      "stale snapshot refused": "pass",
+      "strictly advancing durable checkpoints": "pass",
+      "unavailable snapshot refused": "pass",
+      "unknown caller sees no bootstrap": "pass"
+    }
+  },
+  "live": {
+    "measurements": {
+      "acknowledgedCompetingWrites": 1,
+      "acknowledgedRowsLost": 0,
+      "archiveBytes": 85620,
+      "asyncBackups": 0,
+      "checkpoints": 45,
+      "coldMs": [
+        4496,
+        1216,
+        1228,
+        1174,
+        1199,
+        1189,
+        1156,
+        1150,
+        4014,
+        1200,
+        1152
+      ],
+      "competingWrites": 4,
+      "maxCheckpointCommitMs": 28,
+      "maxRssKiB": 11004,
+      "medianWarmMs": 550,
+      "p95WarmMs": 582,
+      "requests": {
+        "200": 55,
+        "401": 5,
+        "404": 2,
+        "405": 1,
+        "409": 9,
+        "503": 9
+      },
+      "storageChunkWrites": 88,
+      "totalMs": 54234,
+      "unacknowledgedOutcomes": 2,
+      "warmCount": 34
+    },
+    "platform": "Cloudflare Containers",
+    "tests": {
+      "absent snapshot refused": "pass",
+      "browser callback survives sleep": "pass",
+      "cold restore with no shutdown flush": "pass",
+      "concurrent requests have a single writer": "pass",
+      "consumed approval cannot replay": "pass",
+      "explicit shutdown": "pass",
+      "five acknowledged cross-database writes": "pass",
+      "incomplete snapshot refused": "pass",
+      "initial state is closed": "pass",
+      "interrupt-commit fenced without acknowledged loss": "pass",
+      "kill-write fenced without acknowledged loss": "pass",
+      "new write after reconciliation": "pass",
+      "old callback rejected": "pass",
+      "one successful enrollment under concurrent starts": "pass",
+      "pending review survives a cold start": "pass",
+      "private routes and stream restrictions": "pass",
+      "provider grant rotated": "pass",
+      "revocation survives replacement": "pass",
+      "rollout changes image and retains rows": "pass",
+      "rotated grant reads after restart": "pass",
+      "stale snapshot refused": "pass",
+      "strictly advancing durable checkpoints": "pass",
+      "unavailable snapshot refused": "pass",
+      "unknown caller sees no bootstrap": "pass"
+    }
+  }
+}
