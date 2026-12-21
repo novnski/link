@@ -33,4 +33,5 @@ pub mod skill_registry;
 pub mod ts_strip;
 pub mod tui;
 mod web;
+mod workflows;
 pub mod workspace;

@@ -84,7 +84,7 @@ pub fn spawn_scheduler(engine: LinkEngine) {
     });
 }
 
-fn compute_next_run(kind: &str, spec: &str, from: DateTime<Utc>) -> Option<String> {
+pub(crate) fn compute_next_run(kind: &str, spec: &str, from: DateTime<Utc>) -> Option<String> {
     match kind {
         "interval" => {
             let secs = spec.parse::<i64>().unwrap_or(3600).max(10);

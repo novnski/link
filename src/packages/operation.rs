@@ -14,7 +14,7 @@ pub(crate) struct Step {
     accounts: BTreeSet<String>,
     pub destinations: BTreeSet<String>,
     #[serde(default)]
-    deployment: String,
+    pub(crate) deployment: String,
     #[serde(default)]
     schema: String,
     #[serde(default)]

@@ -96,6 +96,11 @@ pub enum Commands {
     },
     /// Enroll, inspect and revoke members and devices
     Workspace(crate::workspace::Command),
+    /// Define, schedule, review or reconcile a durable workflow on this host
+    Workflow {
+        #[arg(long)]
+        file: String,
+    },
     /// Preview or confirm a directory invitation or SCIM User snapshot
     Directory {
         #[arg(long)]
@@ -1359,6 +1364,7 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
         Commands::Directory { file } => {
             engine.directory_control(read_json_input(None, Some(&file))?)
         }
+        Commands::Workflow { .. } => Err("Run the gateway before submitting a workflow".into()),
         Commands::Workspace(cmd) => engine.workspace_control(None, cmd),
         Commands::Policy(cmd) => engine.policy_control(cmd).await,
         Commands::BrowserLogin => Err("Browser login requires the running gateway".into()),
@@ -1683,6 +1689,7 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
         Commands::Binding{file}=>http.post(format!("{base}/v1/bindings")).json(&read_json_input(None,Some(&file))?).send().await,
         Commands::Proposal{file}=>http.post(format!("{base}/v1/proposals")).json(&read_json_input(None,Some(&file))?).send().await,
         Commands::Directory{file}=>http.post(format!("{base}/v1/directory")).json(&read_json_input(None,Some(&file))?).send().await,
+        Commands::Workflow{file}=>http.post(format!("{base}/v1/workflows")).json(&read_json_input(None,Some(&file))?).send().await,
         Commands::Workspace(cmd)=>http.post(format!("{base}/v1/workspace")).json(&cmd).send().await,
         Commands::Status => http.get(format!("{base}/v1/status")).send().await,
         Commands::Activity { limit } => {

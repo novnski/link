@@ -231,6 +231,13 @@ impl LinkEngine {
         offload: bool,
     ) -> Result<(), String> {
         self.revalidate()?;
+        if self
+            .pinned_deployment
+            .as_ref()
+            .is_some_and(|id| app.active_deployment.as_ref() != Some(id))
+        {
+            return Err("Deployment changed before dispatch. Review the binding again.".into());
+        }
         if !self.includes(app, Some(name)) {
             return Err("Forbidden: tool outside profile".into());
         }

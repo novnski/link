@@ -245,6 +245,7 @@ pub struct LinkEngine {
     pub(crate) actor: Option<crate::workspace::Actor>,
     pub(crate) audit: crate::audit::Context,
     pub(crate) operation_hosts: Option<std::collections::BTreeSet<String>>,
+    pub(crate) pinned_deployment: Option<String>,
     pub config: Config,
     pub gateway: Arc<crate::gateway::Gateway>,
     pub db: Database,
@@ -301,6 +302,7 @@ impl LinkEngine {
             activity,
             deadline: Default::default(),
             audit: Default::default(),
+            pinned_deployment: None,
             operation_hosts: None,
             actor: None,
             scope: None,
@@ -341,6 +343,7 @@ impl LinkEngine {
             activity: None,
             deadline: Default::default(),
             audit: Default::default(),
+            pinned_deployment: None,
             operation_hosts: None,
             actor: None,
             scope: None,
@@ -3628,6 +3631,7 @@ impl CodeModeBridge for EngineCodeModeBridge {
                     worker.engine = parent.engine.operation_executor(grant.as_deref())?;
                     worker.engine.check_operation_step(step)?;
                     worker.engine.operation_hosts = Some(step.destinations.clone());
+                    worker.engine.pinned_deployment = Some(step.deployment.clone());
                     let result = worker.trusted_call(&step.path, input, Some(step))?;
                     parent.engine.operation_executor(grant.as_deref())?;
                     Ok(result)

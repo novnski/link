@@ -185,6 +185,10 @@ The [private host guide](../deploy/volume/README.md) builds an isolated Linux im
 
 Run `python3 tests/promote_e2e.py target/debug/mlink target/promote-e2e.json`. An explicit source and synthetic fixture are checked before independent publication. The live run checks a three-service join, scoped accounts, record counts, denied access, mid-program approval, changed MCP metadata, rollback and withdrawal. See [operation authoring](../docs/packages.md#turn-a-reviewed-program-into-one-operation).
 
+## Verify workflow restart, approval, timers and uncertain delivery
+
+Run `python3 tests/workflow_e2e.py target/debug/mlink target/workflow-e2e.json`. This fixture kills the real gateway after a provider accepts a write. It verifies one winner among concurrent reconciliation requests, encrypted checkpoints, stable delivery keys, browser approval, two schedule types, offboarding, expiry, backup and restore. See [the workflow contract](../docs/workflows.md).
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

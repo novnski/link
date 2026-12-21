@@ -173,6 +173,9 @@ jobs:
       - name: Verify promoted operations, projection and live caller permissions
         if: runner.os != 'Windows'
         run: python tests/promote_e2e.py target/debug/mlink target/promote-e2e.json
+      - name: Verify workflow restart, approval, timers and uncertain delivery
+        if: runner.os != 'Windows'
+        run: python tests/workflow_e2e.py target/debug/mlink target/workflow-e2e.json
       - name: Save sanitized end-to-end receipts
         if: always()
         uses: actions/upload-artifact@v4

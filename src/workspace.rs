@@ -42,6 +42,7 @@ pub(crate) fn init(c: &Connection) -> rusqlite::Result<()> {
         expires INTEGER NOT NULL,last_used INTEGER,revoked INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS workspace_devices_subject ON workspace_devices(subject);
     ")?;
+    crate::workflows::init(c)?;
     crate::directory::init(c)?;
     crate::policy::init(c)?;
     crate::bindings::init(c)?;

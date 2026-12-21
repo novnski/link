@@ -166,7 +166,16 @@ impl LinkEngine {
             {
                 continue;
             }
-            let title = if path.starts_with("/review/") {
+            let title = if d["workflow"] == true {
+                let id = d["preview"]["run"].as_str().unwrap_or_default();
+                if !crate::workflows::current_review(self, id, &d["review"]) {
+                    continue;
+                }
+                format!(
+                    "Workflow · {}",
+                    d["preview"]["name"].as_str().unwrap_or("step")
+                )
+            } else if path.starts_with("/review/") {
                 let grant = d["kind"].as_str().unwrap_or_default();
                 if !self.operator_for(grant)
                     || !self

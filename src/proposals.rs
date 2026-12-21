@@ -259,6 +259,9 @@ impl LinkEngine {
         let Some((_, d)) = self.pending_page(&path) else {
             return StatusCode::GONE.into_response();
         };
+        if d["workflow"] == true {
+            return self.workflow_review(req, &viewer, &session, &d).await;
+        }
         let grant = d["kind"].as_str().unwrap_or_default();
         if d["package"] == true && viewer.actor.is_none() && d["subject"] == "local" {
             return StatusCode::FORBIDDEN.into_response();

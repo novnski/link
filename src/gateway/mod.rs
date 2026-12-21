@@ -24,6 +24,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default)]
 pub struct Gateway {
+    pub(crate) workflow_wakeup: tokio::sync::Notify,
     pub(crate) limits: crate::limits::Limits,
     pub(crate) streams: crate::mcp::subscriptions::Registry,
     pub(crate) stopping: tokio::sync::watch::Sender<bool>,

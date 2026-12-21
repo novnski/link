@@ -1,0 +1,345 @@
+{
+  "actual cron and interval workflows fired": true,
+  "first checkpoint durable": true,
+  "no canaries in output": true,
+  "one exclusive reconciliation after kill": true,
+  "provider": {
+    "attempts": {
+      "catchup": 1,
+      "crash": 1,
+      "manual": 1,
+      "review-page": 1,
+      "safe-retry": 2,
+      "transient": 1,
+      "unknown": 2
+    },
+    "consistentIdempotency": true,
+    "deliveries": {
+      "catchup": 1,
+      "crash": 1,
+      "manual": 1,
+      "review-page": 1,
+      "safe-retry": 1,
+      "transient": 1,
+      "unknown": 1
+    },
+    "reads": {
+      "catchup": 1,
+      "crash": 1,
+      "cron": 1,
+      "denied": 1,
+      "exhaust": 3,
+      "interval": 1,
+      "manual": 1,
+      "permanent": 1,
+      "retired": 1,
+      "review-page": 1,
+      "safe-retry": 1,
+      "transient": 2,
+      "unknown": 1
+    }
+  },
+  "restart between steps and during review without replay": true,
+  "restored run cannot deliver without fresh authorization": true,
+  "timeline": {
+    "account rotated": {
+      "attempts": [
+        0,
+        0,
+        0
+      ],
+      "checkpointCount": 0,
+      "events": 3,
+      "reason": "Workflow is unavailable. Check the deployment and service grant.",
+      "states": [
+        "queued",
+        "waiting",
+        "failed"
+      ]
+    },
+    "browser decision": {
+      "attempts": [
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1
+      ],
+      "checkpointCount": 3,
+      "events": 9,
+      "reason": "All steps committed",
+      "states": [
+        "queued",
+        "running",
+        "queued",
+        "waiting",
+        "queued",
+        "review",
+        "queued",
+        "running",
+        "completed"
+      ]
+    },
+    "catch-up once": {
+      "attempts": [
+        0,
+        1,
+        0,
+        1,
+        1
+      ],
+      "checkpointCount": 2,
+      "events": 5,
+      "reason": "All steps committed",
+      "states": [
+        "queued",
+        "running",
+        "queued",
+        "running",
+        "completed"
+      ]
+    },
+    "definite non-delivery": {
+      "attempts": [
+        0,
+        1,
+        0,
+        1,
+        1,
+        2,
+        2
+      ],
+      "checkpointCount": 2,
+      "events": 7,
+      "reason": "All steps committed",
+      "states": [
+        "queued",
+        "running",
+        "queued",
+        "running",
+        "retry",
+        "running",
+        "completed"
+      ]
+    },
+    "delivery interrupted": {
+      "attempts": [
+        0,
+        1,
+        0,
+        1,
+        1,
+        1
+      ],
+      "checkpointCount": 2,
+      "events": 6,
+      "reason": "Confirmed upstream delivery",
+      "states": [
+        "queued",
+        "running",
+        "queued",
+        "running",
+        "uncertain",
+        "completed"
+      ]
+    },
+    "deployment changed": {
+      "attempts": [
+        0,
+        0,
+        0
+      ],
+      "checkpointCount": 0,
+      "events": 3,
+      "reason": "Workflow is unavailable. Check the deployment and service grant.",
+      "states": [
+        "queued",
+        "waiting",
+        "failed"
+      ]
+    },
+    "exhausted": {
+      "attempts": [
+        0,
+        1,
+        1,
+        2,
+        2,
+        3,
+        3
+      ],
+      "checkpointCount": 0,
+      "events": 7,
+      "reason": "Retry limit reached",
+      "states": [
+        "queued",
+        "running",
+        "retry",
+        "running",
+        "retry",
+        "running",
+        "failed"
+      ]
+    },
+    "expired review": {
+      "attempts": [
+        0,
+        0,
+        0
+      ],
+      "checkpointCount": 0,
+      "events": 3,
+      "reason": "Workflow or review expired",
+      "states": [
+        "queued",
+        "review",
+        "expired"
+      ]
+    },
+    "explicit retry": {
+      "attempts": [
+        0,
+        1,
+        0,
+        1,
+        1,
+        1,
+        2,
+        2
+      ],
+      "checkpointCount": 2,
+      "events": 8,
+      "reason": "All steps committed",
+      "states": [
+        "queued",
+        "running",
+        "queued",
+        "running",
+        "uncertain",
+        "retry",
+        "running",
+        "completed"
+      ]
+    },
+    "late": {
+      "attempts": [
+        0,
+        0
+      ],
+      "checkpointCount": 0,
+      "events": 2,
+      "reason": "Missed the allowed start window",
+      "states": [
+        "queued",
+        "skipped"
+      ]
+    },
+    "permanent": {
+      "attempts": [
+        0,
+        1,
+        1
+      ],
+      "checkpointCount": 0,
+      "events": 3,
+      "reason": "Provider returned a permanent refusal",
+      "states": [
+        "queued",
+        "running",
+        "failed"
+      ]
+    },
+    "policy revoked": {
+      "attempts": [
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "checkpointCount": 2,
+      "events": 7,
+      "reason": "Workflow is unavailable. Check the deployment and service grant.",
+      "states": [
+        "queued",
+        "running",
+        "queued",
+        "waiting",
+        "queued",
+        "review",
+        "failed"
+      ]
+    },
+    "retry read": {
+      "attempts": [
+        0,
+        1,
+        1,
+        2,
+        0,
+        1,
+        1
+      ],
+      "checkpointCount": 2,
+      "events": 7,
+      "reason": "All steps committed",
+      "states": [
+        "queued",
+        "running",
+        "retry",
+        "running",
+        "queued",
+        "running",
+        "completed"
+      ]
+    },
+    "reviewed": {
+      "attempts": [
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1
+      ],
+      "checkpointCount": 3,
+      "events": 9,
+      "reason": "All steps committed",
+      "states": [
+        "queued",
+        "running",
+        "queued",
+        "waiting",
+        "queued",
+        "review",
+        "queued",
+        "running",
+        "completed"
+      ]
+    },
+    "user cancellation": {
+      "attempts": [
+        0,
+        0,
+        0
+      ],
+      "checkpointCount": 0,
+      "events": 3,
+      "reason": "Cancelled by operator",
+      "states": [
+        "queued",
+        "waiting",
+        "cancelled"
+      ]
+    }
+  }
+}

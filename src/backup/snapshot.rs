@@ -158,9 +158,11 @@ pub(super) fn invalidate(dir: &Path) -> Result<()> {
     UPDATE policy_versions SET revision=revision+1;
     UPDATE schedules SET enabled=0,next_run_at=NULL;
     DELETE FROM service_schedules;
-    UPDATE skill_instance SET id=lower(hex(randomblob(24)));
-    COMMIT; PRAGMA wal_checkpoint(TRUNCATE);",
+    UPDATE skill_instance SET id=lower(hex(randomblob(24)));",
     )
     .map_err(err)?;
+    crate::workflows::invalidate(&db)?;
+    db.execute_batch("COMMIT; PRAGMA wal_checkpoint(TRUNCATE);")
+        .map_err(err)?;
     Ok(())
 }
