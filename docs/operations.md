@@ -49,6 +49,31 @@ Use one source for server control. Prefer a private regular file owned by the se
 
 A fresh local profile creates gateway.token if no override exists. When an override is used Link marks the directory with gateway.external and refuses to fall back to a stale file after a restart. Keep this marker with the profile. To rotate, replace the protected value and restart the service, then verify the old key fails and the new one can read the existing inventory. Restore the previous protected value and restart to undo rotation. For a deliberate return to file storage, stop the service and install a new protected gateway.token before removing the marker. Verify the volume and vault key before starting. A fresh empty directory is a new installation.
 
+## Five-minute orientation for a new team
+
+Start with a working HTTPS host from the [Compose guide](../deploy/compose/README.md). These are the first checks after deploying. Allow additional time for provisioning DNS, TLS, image builds and user sign-in.
+
+1. Check private readiness on the host and public health from a second machine. Keep the operator credential on the host.
+2. Create a profile with one read-only provider. Add a person, grant the specific app and skill, and deliver a one-use invitation privately. Give unattended work a separate service identity.
+3. On the other computer pair with `mlink remote add work https://gateway.example.com --device laptop`. Check `mlink remote test work`, then run `mlink --remote work search` and a read whose account you can verify upstream. Connect an agent using `mlink mcp --remote work`.
+4. Read a skill on demand or preview a local install using `mlink --remote work skills sync --dir "$HOME/.agents/skills" --dry-run`. Check the selected version, diff and requested permissions before installation. Review account and skill changes in a separate browser session.
+5. Revoke a test device while a sample approval is pending. Verify the old browser action and resume fail, the authorized user can still read and no provider wrote data. Stop rollout on an unexpected identity, extra call, missing edit, leaked secret or failed recovery. Follow [rollback instructions](#planned-move-and-rollback) with a verified snapshot.
+
+### What the release test verifies
+
+The macOS debug fixture took 419 ms from gateway startup through the first reviewed provider and skill setup, then 147 ms for local fixture setup, pairing machine B and its first provider read. A full run took 14.70 seconds including companion checks. These are automated loopback measurements. Provisioning and human review time are excluded. Use the [repeatable release journey](../tests/shared_release_matrix.md) to measure your own environment.
+
+| Surface | Verification boundary |
+| --- | --- |
+| HTTP and stdio | Synthetic legacy 2025-11-25 and modern 2026-07-28 traffic, direct tools, per-app tools and code mode |
+| Local and team routes | Independent routes with the same journal display name and shared read path, tested across removal, reconnection and new pairing |
+| Team credentials | Separate accounts at local MCP, OpenAPI and GraphQL test providers, service identity, rotation, consent and browser reauthorization |
+| Skill delivery | On-demand reads without installation, selected synchronization, conflicts, removal and offline inspection |
+| Linux host | Isolated Caddy CA, streaming, volume replacement, rollback and new-volume restore in the Compose job |
+| Other clients and hosts | Require their own receipts. A fixture handshake cannot establish vendor-specific acceptance |
+
+For a staging check, use explicitly approved test accounts. Verify TLS from a different machine, the actual client version, the expected identity at the provider, the callback after a restart, and a read after restore. Stop on consent mismatch or a stale grant. Capture only aggregate counts, timings and pass or fail by scenario. Remove temporary access and retain the old host offline until the new one passes.
+
 ## Shared workspace and device pairing
 
 Single-user operation remains the default. Run these commands on the server as its local operator. Use a new test profile before enabling team access. Back up the whole profile before upgrading. To roll back, stop the service, restore the previous full profile and revoke any credentials issued since the restore point before allowing access.

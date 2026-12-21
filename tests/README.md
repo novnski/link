@@ -125,6 +125,10 @@ Run `python3 tests/backup_e2e.py target/debug/mlink target/backup-e2e.json`. Thi
 
 Run `python3 tests/installation_e2e.py target/debug/mlink target/installation-e2e.json`. The process must refuse absent and mismatched secrets, unexpected volumes and second writers. The Linux job also runs `python3 tests/compose_e2e.py target/compose-e2e.json` against isolated Docker resources. To reuse a locally built image append its tag. The test binds HTTPS only on loopback, checks a streamed approval prompt, restarts on the original volume, exercises rollback and restores a separate new volume. Never supply an existing production project or volume.
 
+## Verify the complete shared release
+
+Run `sh scripts/verify-shared-release.sh` to test the committed tree twice. Read the [release failure matrix](shared_release_matrix.md) and [JSON schema](shared_release.schema.json). The single Linux CI run publishes a redacted receipt. Only required scenarios with passing evidence contribute to release acceptance. An unsupported optional integration remains unverified.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.
