@@ -17,6 +17,7 @@
 <p align="center">
   <a href="#install--build">Install</a> ·
   <a href="#quick-start">Quick start</a> ·
+  <a href="#share-a-gateway-with-a-team">Teams</a> ·
   <a href="#cli-reference">CLI</a> ·
   <a href="#performance--memory">Benchmarks</a> ·
   <a href="https://github.com/novnski/link/blob/main/docs/operations.md">Docs</a>
@@ -40,7 +41,7 @@ brew install novnski/tap/link
 npm install -g @novnski/link
 ```
 
-Try it without a global install using `npx @novnski/link --version`.
+Try it without a global install using `npx @novnski/link --version`. Use a persistent installation for saved clients and login jobs because the npx cache can be cleared.
 
 **Shell installer** · macOS and Linux
 
@@ -65,20 +66,9 @@ export PATH="$PWD/target/release:$PATH"
 
 </details>
 
-<details>
-<summary><strong>Upgrade an existing installation</strong></summary>
-
-Use `brew upgrade novnski/tap/link` or reinstall with `npm install -g @novnski/link@latest`. Stop the service first on Windows. Restart the gateway after updating.
-
-To run a shared gateway on one Linux server, follow the [Docker Compose and Caddy guide](deploy/compose/README.md). It covers one-time setup, pairing, persistent storage, upgrades and recovery.
-
-Moving from the old `link` executable? Your profile stays in `~/.link`. Follow the [upgrade guide](docs/operations.md#upgrade-the-cli) to update saved commands and macOS login jobs.
-
-</details>
-
 ## Quick start
 
-Run an isolated JavaScript expression to check your installation. Look for `"value":42` in the result.
+For a local setup you only need `mlink`. Run `mlink --help` and an isolated JavaScript expression to check your installation. Look for `"value":42` in the result.
 
 ```sh
 mlink --standalone execute --code 'return 6 * 7'
@@ -105,6 +95,8 @@ For clients that use `mcpServers`, add the following entry to your configuration
   }
 }
 ```
+
+After connecting, list the tools and call `skills` with `{"name":"link"}` to read the built-in guide.
 
 For Codex or Cursor, preview the configuration change with `mlink connect --client codex,cursor --dry-run`. Remove `--dry-run` to save and verify it.
 
@@ -180,9 +172,20 @@ mlink accounts add --provider prv_... --label "Example" --fields-file /path/to/p
 mlink accounts link --app github --requirement github --account acc_...
 ```
 
+To stop the local gateway when you finish testing, run `mlink service stop`.
+
+## Share a gateway with a team
+
+The shared gateway features below require a [source build](#install--build) from this branch. The published v0.2.1 packages support the local quick start.
+
+1. [Deploy Link with Docker Compose and Caddy](deploy/compose/README.md) on one persistent Linux host. See [other hosting options and their test results](deploy/volume/README.md) for private networks and the experimental Cloudflare setup.
+2. [Invite a teammate and pair a second machine](docs/operations.md#five-minute-orientation-for-a-new-team). Use a separate identity per person and device. [Connect an agent](docs/clients.md), preview skill updates before installing them or read skills on demand.
+3. [Manage the gateway remotely](docs/console.md). For centralized sign-in, see [directory integration](deploy/identity/directory.md) and [OAuth clients](deploy/identity/README.md).
+4. Share [reviewed packages](docs/packages.md), run [durable workflows](docs/workflows.md) and subscribe to [signed events](docs/events.md).
+
 ## MCP tools
 
-Agents use the same six tools over stdio and Streamable HTTP. Link supports protocol versions `2026-07-28`, `2025-11-25`, `2025-06-18`, and `2025-03-26`.
+The default configuration exposes six tools over stdio and Streamable HTTP. [Other tool lists](docs/operations.md#select-the-mcp-tool-list) are available for specific clients. Link supports protocol versions `2026-07-28`, `2025-11-25`, `2025-06-18`, and `2025-03-26`.
 
 | Tool | Purpose |
 | --- | --- |
@@ -213,20 +216,23 @@ Use `mlink --help` or append `--help` to any command for all options.
 
 ## Performance & memory
 
-| Measurement | Observed result |
-| --- | --- |
-| Stripped CLI and gateway on Apple Silicon | About 4.5 MiB in the benchmark build |
-| Gateway physical footprint | About 3.5 MiB at startup and 8 MiB after a mixed workload |
-| Loopback search latency | 1.20 ms median · 1.98 ms p95 · 1.63 ms first lookup |
-| Optional macOS desktop peak | 13.68 MB across 12 launches · 15.25 MB during a 3,000-tool run |
+The [local benchmark](docs/benchmarks/2026-12-21/results.md#1000-tools) ran six fresh profiles with 1,000 synthetic tools on an Apple M3 Max. These measurements describe commit `0f0a60f`. They exclude network provisioning, hosted services and the optional [macOS desktop](desktop/bench/README.md).
 
-The [loopback benchmark](tests/README.md) used four clients, 1,000 searches, and 300 synthetic tools. Half the requests used code mode. Physical footprint excludes downstream processes. RSS includes shared pages and reached about 16 MiB after load. The [desktop check](desktop/bench/README.md) reports the desktop process separately. Results vary by machine, profile, and workload.
+| Measurement | Median |
+| --- | ---: |
+| First start through tool listing | 27.77 ms |
+| Search across two providers | 1.28 ms |
+| Repeated single-provider lookup | 1.35 ms |
+| Loaded gateway, idle | 4.73 MB |
+| Sampled peak including downstream processes | 30.00 MB |
+
+The installed runtime occupied 12.32 MB. See the [method, comparison and raw receipts](docs/benchmarks/README.md) to reproduce the measurements or compare other workloads.
 
 Link keeps a bounded tool index, loads schemas on demand, and uses short-lived QuickJS runtimes, a small SQLite page cache, and expiring upstream sessions.
 
 ## Configuration
 
-Command-line flags take precedence over environment variables.
+Command-line flags take precedence over environment variables. The shared HTTPS and server credential settings below require the [source build](#install--build).
 
 - `LINK_DATA_DIR` (default: `~/.link`)
 - `LINK_BIND` (alias `LINK_HOST_BIND`, default: `127.0.0.1`)

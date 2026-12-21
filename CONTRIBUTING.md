@@ -19,7 +19,7 @@ Use a current stable Rust toolchain with Cargo, Clippy and rustfmt, a C compiler
 git switch -c fix/short-description
 cargo build --locked
 export LINK_DATA_DIR="$(mktemp -d)"
-unset LINK_SERVER LINK_SERVER_TOKEN EXECUTOR_SERVER
+unset LINK_SERVER LINK_SERVER_TOKEN
 ./target/debug/mlink --version
 ./target/debug/mlink --standalone apps list
 ```

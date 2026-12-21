@@ -45,12 +45,7 @@ fn installed_executable() -> std::io::Result<PathBuf> {
 }
 
 #[derive(Parser, Debug)]
-#[command(
-    name = "mlink",
-    version,
-    about = "Ultra-fast, sub-10MB Rust port of Executor — everything your agent needs, drivable as code",
-    long_about = "Link runs TypeScript/JavaScript apps, remote MCP proxies, OpenAPI specs, and GraphQL APIs behind one MCP endpoint (/mcp or stdio) with encrypted downstream credentials and sub-10MB RAM."
-)]
+#[command(name = "mlink", version, about)]
 pub struct Cli {
     #[arg(long,global=true,value_parser=["file","os","auto"])]
     pub key_storage: Option<String>,
@@ -339,7 +334,7 @@ pub enum Commands {
     Skills {
         #[command(subcommand)]
         action: Option<SkillAction>,
-        /// App slug (e.g. link or executor)
+        /// App slug (e.g. link)
         #[arg(long)]
         app: Option<String>,
         /// Skill name (requires --app)

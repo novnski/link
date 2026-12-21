@@ -8,7 +8,9 @@ Run `mlink service start --port 4312` and then `mlink service status`. Start the
 
 For stdio use `mlink mcp`. For HTTP use the reported MCP URL. Provide the contents of `gateway.token` as the bearer using the client's protected secret mechanism. Never put credentials in a URL. The local Link CLI discovers the registered endpoint and credential automatically. A separate explicit server can use `LINK_SERVER` and `LINK_SERVER_TOKEN`. Do not expose the unencrypted local HTTP listener to the network.
 
-On macOS, first put the executable in a stable location. Run `mlink service install --port 4312` **instead of** starting an ordinary background process. If you already started one, stop it first. Installation creates a per-profile user LaunchAgent, starts it, and disables local activity history for that job. It uses the file-backed key and model approvals. Use `mlink service restart` after updating the binary. The registered job retains its endpoint. `mlink service stop` unloads the job for the current session. `mlink service uninstall` also removes its login registration and keeps the data directory.
+Before replacing a running executable on Windows, stop the service with `mlink service stop`. Restart the gateway after an update and check `mlink service status`. Homebrew registrations use the stable `opt/link/bin/mlink` path when it resolves to the installed executable.
+
+On macOS, use a persistent installation. Run `mlink service install --port 4312` **instead of** starting an ordinary background process. If you already started one, stop it first. Installation creates a per-profile user LaunchAgent, starts it, and disables local activity history for that job. It uses the file-backed key and model approvals. Use `mlink service restart` to keep the registered endpoint. `mlink service stop` unloads the job for the current session. `mlink service uninstall` also removes its login registration and keeps the data directory.
 
 The desktop reads the running gateway's endpoint and local bearer. It does not serve requests or open the credential database. See [desktop controls](../desktop/README.md). The terminal uses the active gateway when present. For a disposable offline app workspace, use `mlink --data-dir /path/to/scratch --standalone tui`.
 
@@ -76,7 +78,7 @@ For a staging check, use explicitly approved test accounts. Verify TLS from a di
 
 ## Shared workspace and device pairing
 
-Single-user operation remains the default. Run these commands on the server as its local operator. Use a new test profile before enabling team access. Back up the whole profile before upgrading. To roll back, stop the service, restore the previous full profile and revoke any credentials issued since the restore point before allowing access.
+Single-user operation remains the default. Run these commands on the server as its local operator. Try these commands with a new test profile and make a [verified backup](#back-up-and-recover-an-installation) before enabling team access on an existing installation.
 
 ```sh
 mlink workspace init
@@ -343,6 +345,8 @@ Imports read a directory, never an archive or installer. They accept up to 512 r
 
 ## Back up and recover an installation
 
+Make a verified backup before updating Link, moving a profile or changing key storage. Recover each database and its SQLite sidecars only with the vault key from the same installation. Older backups may contain plaintext connector settings. Protect them as credentials and never attach them to an issue. After restoring a snapshot, revoke credentials issued since that snapshot and sign in again for any rotated provider tokens.
+
 Use the local CLI on the gateway host. Store the independent, randomly generated backup key and the original vault recovery key separately from the archive. A restored installation needs both. Use private directories on local storage with working cross-process file locks. Use absolute paths for unattended operation.
 
 ```sh
@@ -387,32 +391,45 @@ mlink --data-dir OLD backup rollback /private/return.receipt --key-file /private
 
 Restore an ordinary archive using the same restore command. Fence the old machine and storage independently before using `backup activate --confirm BACKUP_ID --source-offline`. Downtime lasts through restore, review, activation and re-enrollment. Data since the last successful snapshot may be lost. Restored device credentials, profile bearer tokens, pending decisions, browser and OAuth handoffs, invitations, grants and catalog cursors are invalid. Schedules stay disabled. Issue a fresh private control secret, review memberships, account links and rules against changes since the backup, rotate profile tokens, pair only approved devices and check provider access. Reauthorize expired or rotated provider grants. Rebind service identities and reconcile past writes before enabling scheduled work.
 
-## Upgrade the CLI
+## Optional Executor import
 
-Link's executable changed from `link` to `mlink`. The application, profile path, keychain identity, login job label and MCP server name are unchanged. Use the same profile and port throughout. Stop the service and back up the complete private profile before upgrading. If you still use the old binary, invoke it by its known absolute path to avoid the system `link` command.
+Only use this workflow to copy an existing single-user Executor profile. For a new Link profile, [start locally](#start-locally).
 
-1. Install `mlink` in a persistent location. Check `mlink --version`. Use a global npm install, Homebrew or the standalone binary for saved commands. An npx cache can be cleared.
-2. For an existing macOS login job that points at the old executable, use `mlink service uninstall`, then `mlink service install --port 4312` with your original port. This preserves the profile. Otherwise restart your regular service with `mlink service start --port 4312`.
-3. Check `mlink service status` and `mlink connections`. Preview changes with `mlink connect --client cursor --dry-run`, substituting your original clients and profile flags. Repeat without `--dry-run` to back up and verify the configuration. For custom client entries, update only the executable path and keep the existing arguments.
-
-New Homebrew registrations use the stable `opt/link/bin/mlink` path after checking that it resolves to the running binary. Future upgrades within the same package manager normally need only a service restart. On Windows, stop the service before replacing the running executable.
-
-## Migrate a single-user profile
-
-Back up the source, stop changes to it and use an empty destination. The importer reads the source database, file-backed credentials and server-control token. It supports saved MCP connections and tools, their policies and supported public-client OAuth grants. It does not transfer account history or provision new providers. Other source schemas and confidential OAuth clients may require separate setup.
+Stop changes to the source and make a private backup. Choose an empty destination and run the offline check. The importer reads the source database, file-backed credentials and server-control token. It supports saved MCP connections and tools, their policies and supported public-client OAuth grants. It skips account history. Other source schemas and confidential OAuth clients may need separate setup.
 
 ```sh
 export LINK_DATA_DIR="$HOME/.link-import"
 mlink import-executor --from /path/to/source --dry-run
+```
+
+Review compatibility counts and row diagnostics. The check may create a local vault key and an empty database. It leaves the connections and source bearer uncommitted. Resolve address collisions by choosing a fresh destination. When ready, keep the same shell and run the import once.
+
+```sh
 mlink import-executor --from /path/to/source
 mlink service start --port 4312
 mlink connections
 mlink auth status
 ```
 
-The dry run may initialize an empty Link database and local vault key. It does not commit imported connections or the source bearer. Compare the resulting tool inventory with your source before redirecting any client. To preserve the old endpoint, stop the original service and use its port. OAuth callback ports must match the registered redirect. Avoid running two profiles that renew the same grant.
+Compare the inventory with the source before connecting clients. To keep an existing endpoint, stop the old service and use its port. Match OAuth callback ports to the registered redirect. Only one service should renew a given grant.
 
-For recovery, stop Link first. Preserve the whole private profile, including the database, key material and any SQLite sidecar files. Restore the previous service and its client URL. A rotated refresh token can invalidate an older backup, in which case sign in again. Never attach a backup to an issue.
+If interrupted, leave the source untouched, stop Link, preserve the entire destination including SQLite sidecars and repeat the dry run. A committed import reports a collision on retry. An incomplete transaction rolls back, although a matching control token may already exist. Follow the [recovery guidance](#back-up-and-recover-an-installation) before resuming.
+
+### Compatibility notes
+
+Existing integrations can use `tools.executor` for `tools.link` and the `executor` skill for the `link` overview. New integrations should use the Link names.
+
+When a corresponding `LINK_` variable is absent, Link reads the following fallback settings.
+
+| Preferred | Also read |
+| --- | --- |
+| `LINK_DATA_DIR` | `EXECUTOR_DATA_DIR` |
+| `LINK_PORT` | `EXECUTOR_PORT` |
+| `LINK_MCP_MAX_TOOL_CALLS` | `EXECUTOR_MCP_MAX_TOOL_CALLS` |
+| `LINK_MCP_TIMEOUT_MS` | `EXECUTOR_MCP_TIMEOUT_MS` |
+| `LINK_ENCRYPTION_KEY` | `EXECUTOR_ENCRYPTION_KEY` |
+
+Use `LINK_SERVER` to select a server URL explicitly.
 
 ## Inspect and refresh
 
@@ -446,7 +463,7 @@ Use exact addresses from `mlink connections` and `mlink search`. An explicit too
 
 In `model` mode, OpenAPI GET and HEAD operations and generated GraphQL queries run without a prompt by default. MCP tools need a read-only hint and no destructive hint. Other operations, including raw GraphQL documents, request approval. In `automatic` mode Link skips approval prompts. An effective block still stops the call. Input requests still need a response.
 
-Imported rules apply in ascending position order, with the rule ID breaking ties. The last matching ask or approve wins. Any matching block or deny wins within the imported rules. The first time Link opens an older profile, it reads the position from each stored policy and recomputes inherited choices in a transaction. Explicit local overrides are preserved. To undo an upgrade, stop the service and restore the complete pre-upgrade profile as described in the recovery instructions above.
+Imported rules apply in ascending position order, with the rule ID breaking ties. The last matching ask or approve wins. Any matching block or deny wins within the imported rules. Explicit local overrides are preserved.
 
 ## Outbound destinations
 
@@ -454,7 +471,7 @@ Link checks the resolved addresses of app fetches and connector requests and pin
 
 ## Authenticated OpenAPI and GraphQL calls
 
-OpenAPI imports send the configured default headers with both the spec request and subsequent API calls. Spec downloads accept HTTPS and loopback HTTP, reject redirects and stop at 16 MiB. If an authenticated spec names a different API origin, choose the destination explicitly with `--base-url` or `baseUrl`. Keep credentials out of shell history. Link seals native connector settings under each app identity. Before upgrading, stop Link and back up the whole profile. The first open migrates existing settings in one transaction. Restore the matching key and database together if decryption fails. Old backups may still contain plaintext.
+OpenAPI imports send the configured default headers with both the spec request and subsequent API calls. Spec downloads accept HTTPS and loopback HTTP, reject redirects and stop at 16 MiB. If an authenticated spec names a different API origin, choose the destination explicitly with `--base-url` or `baseUrl`. Keep credentials out of shell history. Link seals native connector settings under each app identity.
 
 Linked tokens use `Authorization` with a `Bearer ` prefix by default. Choose a different name with `--auth-header X-API-Key` and optionally set `--auth-prefix 'Key '`. A custom header defaults to an empty prefix. The HTTP and built-in imports accept `authHeader` and `authPrefix`. Include the target host in the linked account's allowed hosts. A provider can narrow that list. Script apps receive opaque handles even for nested credentials and fields marked raw by an app.
 
@@ -480,9 +497,7 @@ Direct calls replay the handler using the ordered answers to earlier `ctx.elicit
 
 For OAuth providers with separate HTTPS origins, set `LINK_OAUTH_ENDPOINTS` to a JSON object mapping each exact issuer to its permitted endpoint URLs, for example `{"https://login.example.org":["https://api.example.org/token"]}`. Only add endpoints verified with the provider. Loopback HTTP remains restricted to the issuer origin.
 
-## Import checks and catalog recovery
-
-Run `mlink import-executor --from /path/to/export --dry-run` offline. Review compatibility counts and row diagnostics first. Use a new destination for address collisions. If interrupted, leave the source alone, stop Link, preserve the entire destination including sidecars, and repeat the dry run. A committed import reports a collision on retry. An uncommitted transaction rolls back and a matching control token may already exist. Never combine a database and key from different snapshots. Rotated remote tokens can require a fresh sign-in after restoring an older snapshot.
+## Catalog recovery
 
 Native and saved tools appear in the shared connection catalog. Rows advertise their capabilities. The native catalog retains encrypted metadata across restarts. Refresh a native app by slug to update discovery. Failed discovery preserves its last usable catalog. Saved tool aliases are reserved across refreshes, and grants on deleted tools are removed.
 
@@ -547,7 +562,7 @@ Use `mlink profiles create coding --allow github,linear --read-only` to create a
 
 Inspect `mlink clients`, then preview `mlink connect --client cursor,codex --profile coding --dry-run`. Omit the dry-run flag to back up each file and verify initialization. Use `mlink disconnect cursor codex` to remove the Link entries. The default transport is stdio. Codex HTTP setup uses `LINK_SERVER_TOKEN` from the client environment.
 
-New interactive profiles use native key storage on macOS and Windows. Linux uses the Secret Service via secret-tool when available. Headless and CI profiles can choose `LINK_KEY_STORAGE=file`. Existing key files continue to work. Stop Link and back up your entire private profile before migrating. Check `mlink keys status`, then run `mlink keys migrate-to-keychain` or `mlink keys export-to-file`. The keychain entry is specific to the canonical profile path. Export before moving it. An explicit `LINK_ENCRYPTION_KEY` takes precedence.
+New interactive profiles use native key storage on macOS and Windows. Linux uses the Secret Service via secret-tool when available. Headless and CI profiles can choose `LINK_KEY_STORAGE=file`. Existing key files continue to work. Follow the [key recovery steps](#key-recovery) and stop Link before changing key storage. Check `mlink keys status`, then run `mlink keys migrate-to-keychain` or `mlink keys export-to-file`. The keychain entry is specific to the canonical profile path. Export before moving it. An explicit `LINK_ENCRYPTION_KEY` takes precedence.
 
 ## Review, activity and permissions
 

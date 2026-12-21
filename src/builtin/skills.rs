@@ -5,7 +5,7 @@ pub const MCP_INSTRUCTIONS: &str = r#"# Link
 
 ## What Link is
 
-Link is an ultra-fast, sub-10MB Rust host that runs apps: TypeScript/JavaScript packages, remote MCP proxies, OpenAPI specs, and GraphQL APIs exposed through one MCP endpoint. Agents reach every app through the MCP tools `skills`, `search`, `describe`, `call`, `execute`, and `resume`, with each app's slug as its namespace. Credentials stay encrypted in Link's vault and are injected only on allowed provider hosts, never exposed to chat or source code. Some calls pause for approval or input.
+Link exposes TypeScript and JavaScript apps, MCP servers, OpenAPI specs and GraphQL APIs through one MCP endpoint. Agents reach every app through the MCP tools `skills`, `search`, `describe`, `call`, `execute`, and `resume`, with each app's slug as its namespace. Credentials stay encrypted in Link's vault and are injected only on allowed provider hosts, never exposed to chat or source code. Some calls pause for approval or input.
 
 Read Link's built-in skills with `skills({ app: "link", name: "code-mode" })` or `skills({ app: "link", name: "app-authoring" })`; `skills({})` lists every skill.
 
@@ -17,11 +17,11 @@ Write a JavaScript program for `execute` when one call's result feeds another, o
 
 ## Saved connections
 
-Read saved addresses with `await tools.link.coreTools.connections.list({})`. The alias `tools.executor` also works. Use `tools.search({query,limit})`, `tools.describe.tool({path})`, then `tools[path](input)`. For saved MCP calls check result.ok before using result.data and check upstream isError. Use `tools.link.coreTools.connections.authStatus({address})` and `refreshToken({address,mode:"silent"})` in that namespace. Only open browser sign-in with user permission. Never ask for private codes or replay a mutation on failure.
+Read saved addresses with `await tools.link.coreTools.connections.list({})`. Use `tools.search({query,limit})`, `tools.describe.tool({path})`, then `tools[path](input)`. For saved MCP calls check result.ok before using result.data and check upstream isError. Use `tools.link.coreTools.connections.authStatus({address})` and `refreshToken({address,mode:"silent"})` in that namespace. Only open browser sign-in with user permission. Never ask for private codes or replay a mutation on failure.
 
 ## Manage apps
 
-Use the built-in `link` app (`tools.link.*`) or the `link` CLI to create, deploy, rollback, or delete apps, or import any remote MCP server, OpenAPI spec, or GraphQL API."#;
+Use the built-in `link` app (`tools.link.*`) or the `mlink` CLI to create, deploy, roll back or delete apps. You can also import an MCP server, OpenAPI spec or GraphQL API."#;
 
 pub fn builtin_skills() -> Vec<DiscoveredSkill> {
     let mut authoring_files = HashMap::new();
@@ -143,7 +143,7 @@ You can import external services without writing boilerplate:
         },
         DiscoveredSkill {
             name: "executor".to_string(),
-            description: "Executor-compatible overview skill (alias for the link skill).".to_string(),
+            description: "Overview of Link for existing clients.".to_string(),
             content: MCP_INSTRUCTIONS.to_string(),
             files: HashMap::new(),
         },
@@ -175,7 +175,7 @@ Return `{ type: "image", mimeType, data }`, `{ type: "audio", mimeType, data }`,
         },
         DiscoveredSkill {
             name: "app-authoring".to_string(),
-            description: "Build and deploy Link/Executor TypeScript apps with tools, storage, accounts, approvals, and schedules.".to_string(),
+            description: "Build and deploy Link TypeScript apps with tools, storage, accounts, approvals, and schedules.".to_string(),
             content: r#"# Build a Link App
 
 A Link app is TypeScript or JavaScript source exporting `default defineApp(requirements, definition)` from `"apps"` (or `"link"`).

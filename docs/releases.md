@@ -11,11 +11,11 @@ Check [GitHub Releases](https://github.com/novnski/link/releases) for available 
 | Homebrew | `brew install novnski/tap/link` |
 | npm with Node.js 22 or newer | `npm install -g @novnski/link` |
 | One-off npx | `npx @novnski/link --version` |
-| npm beta | `npx @novnski/link@beta --version` |
+| npm beta, when published | `npx @novnski/link@beta --version` |
 | Standalone | Download the matching archive and verify it against `SHA256SUMS` before unpacking. |
 | Shell on macOS or Linux | Download `link-installer.sh` from the release, verify it and run `sh link-installer.sh`. |
 
-Use a persistent install to register MCP clients and login jobs. See [upgrading the CLI](operations.md#upgrade-the-cli) when moving from an old executable. The release covers Apple Silicon and Intel Macs, x64 and ARM64 glibc Linux, and x64 Windows. The npm tarball includes the five native binaries. It has no install script or registry dependencies. The desktop app is a separate build.
+Release archives cover Apple Silicon and Intel Macs, x64 and ARM64 glibc Linux, and x64 Windows. The npm tarball includes the five native binaries. It has no install script or registry dependencies. The desktop app is a separate build.
 
 ## Local rehearsal
 
@@ -32,7 +32,9 @@ Omit `--brew` without Homebrew. The upgrade check is for Unix. For a logged-in M
 
 Rehearsal replaces `target/release-assets/` with host-only files. Its npm manifest has `private: true`. Never publish those files. The install check uses a temporary home, offline npm, the local archive and a disposable Homebrew prefix. Homebrew may fetch its own metadata. Check `target/install-e2e.json` and `target/upgrade-e2e.json` for the results.
 
-## First public release
+## One-time publishing setup
+
+For an existing release channel, skip to the [regular release process](#routine-releases). These steps describe bootstrapping a new channel.
 
 1. Merge the reviewed workflow into `main`. Enable [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) **before** publishing. Create a GitHub environment named `release` with a required reviewer. Restrict the `release`, `npm` and `homebrew` environments to `main`. The publishing job uses the repository's short-lived GitHub token.
 2. Create the public [tap](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap) `novnski/homebrew-tap` with a README on `main`. Give that repository a dedicated write-enabled deploy key and store the private half as `HOMEBREW_TAP_DEPLOY_KEY` in Link's `homebrew` environment. The workflow writes only `Formula/link.rb`. A beta skips the tap.
@@ -56,4 +58,4 @@ Prepare the version in a reviewed change as above. Use `X.Y.Z-beta.N` for prerel
 
 The [workflow](../.github/workflows/release.yml) tags the approved commit, generates release notes, uploads the archives, installer, formula, npm tarball and checksums, then verifies the release attestation. npm uses the `beta` or `latest` tag. Stable releases also update the tap. The npm job verifies registry integrity and the npx command. The tap job checks the remote commit after pushing.
 
-If a downstream channel fails, rerun the failed job on the same run. Keep the original release and tarball. Check for the same npm integrity or tap commit before retrying a partial publish. If an artifact itself is wrong, fix it in a new version. Never move a published tag or replace a released binary. Follow the [profile recovery guidance](operations.md#migrate-a-single-user-profile) before downgrading a migrated database.
+If a downstream channel fails, rerun the failed job on the same run. Keep the original release and tarball. Check for the same npm integrity or tap commit before retrying a partial publish. If an artifact itself is wrong, fix it in a new version. Never move a published tag or replace a released binary. For a rollback, follow the [backup and recovery guidance](operations.md#back-up-and-recover-an-installation).

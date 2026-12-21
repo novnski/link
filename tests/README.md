@@ -193,6 +193,10 @@ Run `python3 tests/workflow_e2e.py target/debug/mlink target/workflow-e2e.json`.
 
 Run `python3 tests/events_e2e.py target/debug/mlink target/events-e2e.json`. The synthetic [webhook journey](../docs/events.md) checks signature and replay handling, per-field access, stable delivery IDs, bounded intake, process replacement, receiver failures, manual redelivery, revocation and restoration. No public network, destination credentials or hosted provider is required.
 
+## Verify first launch and the README client
+
+Run `python3 tests/onboarding_e2e.py target/debug/mlink target/onboarding-e2e.json`. This starts a private service in a new home, checks the CLI help, exercises the README’s stdio client, reads the built-in Link skill and its saved alias, then verifies shutdown. No provider account or login job is needed.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.
