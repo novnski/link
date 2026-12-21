@@ -218,6 +218,7 @@ impl LinkEngine {
             return Err("Owner access required".into());
         }
         let action = required(&input, "action")?;
+        self.record("binding.manage", "attempted", None, None, None)?;
         if action == "rotate" {
             let id = required(&input, "account")?;
             let fields = input["fields"]
@@ -231,8 +232,12 @@ impl LinkEngine {
                     &serde_json::to_vec(fields).map_err(|_| "Invalid credential")?,
                 )
                 .map_err(|_| "Cannot seal credential")?;
-            if self.db.lock().execute("UPDATE accounts SET encrypted_credentials=?,updated_at=? WHERE id=? AND id IN (SELECT account FROM account_custody)",
+            let mut db = self.db.lock();
+            let tx = db.transaction().map_err(err)?;
+            if tx.execute("UPDATE accounts SET encrypted_credentials=?,updated_at=? WHERE id=? AND id IN (SELECT account FROM account_custody)",
                 params![sealed,chrono::Utc::now().to_rfc3339(),id]).map_err(err)?!=1{return Err("Unknown binding".into())}
+            crate::audit::change(&tx, None, "binding", "rotate")?;
+            tx.commit().map_err(err)?;
             return Ok(json!({"rotated":alias(id)}));
         }
         let app = self
@@ -271,6 +276,7 @@ impl LinkEngine {
                 .map_err(err)?;
                 tx.execute("UPDATE schedules SET enabled=1 WHERE id=?", [&s.id])
                     .map_err(err)?;
+                crate::audit::change(&tx, None, "binding", "schedule")?;
                 tx.commit().map_err(err)?;
                 return Ok(json!({"subject":actor.subject,"schedule":name}));
             }
@@ -323,6 +329,7 @@ impl LinkEngine {
                 .map_err(err)?;
             }
             tx.execute("UPDATE policy_versions SET revision=revision+1 WHERE device IN(SELECT id FROM workspace_devices WHERE subject=?)",[member]).map_err(err)?;
+            crate::audit::change(&tx, None, "binding", "collection")?;
             tx.commit().map_err(err)?;
             return Ok(json!({"collection":collection}));
         }
@@ -333,6 +340,7 @@ impl LinkEngine {
         }
         if action == "unset" {
             if tx.execute("UPDATE member_accounts SET account=NULL WHERE subject=? AND app=? AND scope=? AND requirement=?",params![member,app.id,scope,slot]).map_err(err)?!=1{return Err("Missing binding".into())}
+            crate::audit::change(&tx, None, "binding", "unset")?;
             tx.commit().map_err(err)?;
             return Ok(json!({"unlinked":true}));
         }
@@ -393,6 +401,7 @@ impl LinkEngine {
         .map_err(err)?;
         tx.execute("INSERT INTO member_accounts VALUES(?,?,?,?,?) ON CONFLICT(subject,app,scope,requirement) DO UPDATE SET account=excluded.account",
             params![member,app.id,scope,slot,id]).map_err(err)?;
+        crate::audit::change(&tx, None, "binding", "set")?;
         tx.commit().map_err(err)?;
         Ok(json!({"subject":member,"alias":alias(id),"kind":kind,"requirement":slot}))
     }

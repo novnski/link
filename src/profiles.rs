@@ -69,6 +69,7 @@ impl LinkEngine {
             .map_err(err)?;
             tx.execute("DELETE FROM profiles WHERE slug=?", [slug])
                 .map_err(err)?;
+            crate::audit::change(&tx, self.actor.as_ref(), "profile", "delete")?;
             tx.commit().map_err(err)?;
             return Ok(json!({"deleted":slug}));
         }
@@ -135,6 +136,7 @@ impl LinkEngine {
             )
             .map_err(err)?;
         }
+        crate::audit::change(&tx, self.actor.as_ref(), "profile", action)?;
         tx.commit().map_err(err)?;
         Ok(reply)
     }

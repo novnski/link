@@ -84,6 +84,9 @@ jobs:
       - name: Verify account isolation at the upstream provider
         if: runner.os != 'Windows'
         run: python tests/binding_e2e.py target/debug/mlink target/binding-e2e.json
+      - name: Verify private audit export and mandatory records
+        if: runner.os != 'Windows'
+        run: python tests/audit_e2e.py target/debug/mlink target/audit-e2e.json
       - name: Save sanitized end-to-end receipts
         if: runner.os != 'Windows' && always()
         uses: actions/upload-artifact@v4

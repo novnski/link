@@ -264,6 +264,7 @@ impl LinkEngine {
             )
             .map_err(err)?;
         }
+        crate::audit::change(&tx, None, "policy", &command.action)?;
         tx.commit().map_err(err)?;
         Ok(json!({"changed":changed>0}))
     }

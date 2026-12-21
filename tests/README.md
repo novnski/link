@@ -73,6 +73,10 @@ Run `python3 tests/policy_e2e.py target/debug/mlink target/policy-e2e.json`. A l
 
 Run `python3 tests/binding_e2e.py target/debug/mlink target/binding-e2e.json`. This journey verifies two different users and a service using real HTTP, OpenAPI, script and saved MCP requests. It also checks cached authorization after rotation and private versus shared app state.
 
+## Verify private audit export and mandatory records
+
+Run `python3 tests/audit_e2e.py target/debug/mlink target/audit-e2e.json`. The fixture uses a separate requester and local reviewer, a paginated audit-only reader, synthetic canaries and an interrupted audit store. It checks both batch and JS execution.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

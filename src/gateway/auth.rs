@@ -242,6 +242,17 @@ impl LinkEngine {
                 None
             }
         };
+        self.record(
+            "provider.renew",
+            match &outcome {
+                Ok(_) => "completed",
+                Err(code) if code == "cancelled" => "cancelled",
+                _ => "failed",
+            },
+            None,
+            None,
+            None,
+        )?;
         let saved = self.update_saved(c, private);
         self.gateway.auth.changed();
         saved?;

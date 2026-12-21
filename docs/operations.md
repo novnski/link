@@ -109,6 +109,14 @@ The selected account must satisfy both a binding and a current account permissio
 - SQL and cache state are partitioned by application, subject and selected account IDs. To share data, set action `collection` with app, subject and the same collection slug for each participant. Use `private` to return to private state. Changing a collection does not copy or erase prior data. Every participant must trust the app and its contributors.
 - Pin a background report with action `schedule`, app, schedule name and the device ID of a noninteractive service identity. Grant the app and required account independently. `run` with app and schedule executes the same authorized job immediately and returns safe attribution. After a failed protected run, check access, account state and pinned deployment before scheduling again. An unbound legacy schedule continues to run under the local owner.
 
+## Workspace audit
+
+An initialized workspace records a separate timeline, even when local call history is disabled. Personal mode keeps its previous activity settings. Inspect `mlink audit --health` for a rollback-only write probe and `mlink audit --limit 100` to read the first page. Pass the last non-null `next` value to `mlink audit --after ID`. Results are JSON, ordered by increasing ID and capped at 500 events per page. Protect exported metadata like any internal operational record.
+
+A human device with an explicit `admin audit` allow can read `GET /v1/audit` over the trusted proxy. Other ordinary devices and services are excluded. The owner can revoke a reader's grant immediately. The trace ID ties nested tools, pending requests and their decisions together. Entries identify the device, subject, deployment, profile, redacted account alias, reviewer and outcome when applicable. No arguments, source, URL, account labels, response bodies or provider errors are included.
+
+At most 50,000 events are kept. Entries over 90 days old are excluded from export and purged on the next write. There is no external retry queue. Enrollment, role and policy changes, connection changes and skill publication write audit entries in the same database transaction. If storage fails, those changes roll back. A tool must record an attempt before execution. A missing final record or an unknown result requires checking the upstream before retrying a write. Export before restoring an earlier backup. Workspace audit is operational history and does not provide tamper-proof external storage.
+
 ## Standalone skills
 
 Start with a folder named after the skill. It must contain a UTF-8 SKILL.md with [Agent Skills frontmatter](https://agentskills.io/specification) and instructions. Publish from the local owner account. The registry is private. Named profiles cannot use its administration route. Existing `mlink skills --app example --name guide` and `mlink skills --name execute` keep their meanings.

@@ -57,6 +57,7 @@ impl LinkEngine {
                 return Err("connection_changed".into());
             }
             tx.execute("DELETE FROM apps WHERE id=?1 AND kind='saved-mcp' AND NOT EXISTS(SELECT 1 FROM gateway_connections WHERE app_id=?1)",[&app_id]).map_err(err)?;
+            crate::audit::change(&tx, self.actor.as_ref(), "connection", "remove")?;
             tx.commit().map_err(err)?;
             drop(db);
             self.gateway.auth.forget(&address);
@@ -220,6 +221,7 @@ impl LinkEngine {
             tx.execute("INSERT INTO apps(id,slug,name,kind,active_deployment,created_at,updated_at) VALUES(?,?,?,'saved-mcp',?,?,?)",params![app_id,slug,label,crate::ids::new_deployment_id(),now,now]).map_err(err)?;
             tx.execute("INSERT INTO gateway_connections(address,app_id,public,sealed,generation) VALUES(?,?,?,?,?)",params![address,app_id,public,sealed,generation]).map_err(err)?;
         }
+        crate::audit::change(&tx, self.actor.as_ref(), "connection", op)?;
         tx.commit().map_err(err)?;
         drop(db);
         self.gateway.auth.forget(&address);

@@ -19,6 +19,7 @@ use tokio::net::TcpListener;
 
 pub fn build_router(engine: LinkEngine) -> Router {
     Router::new()
+        .route("/v1/audit", get(crate::audit::handler))
         .route(
             "/v1/bindings",
             post(

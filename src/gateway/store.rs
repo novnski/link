@@ -276,6 +276,7 @@ impl LinkEngine {
         if action == "approve" {
             tx.execute("UPDATE tool_review SET approved=current,approved_schema_hash=current_hash WHERE path=?",[target]).map_err(err)?;
         }
+        crate::audit::change(&tx, self.actor.as_ref(), "access", action)?;
         tx.commit().map_err(err)?;
         drop(db);
         self.gateway.auth.changed();

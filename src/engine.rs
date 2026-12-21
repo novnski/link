@@ -85,6 +85,8 @@ enum PendingKind {
 #[derive(Serialize, Deserialize)]
 struct PendingRequest {
     #[serde(default)]
+    trace: String,
+    #[serde(default)]
     profile: String,
     summary: PendingSummary,
     kind: PendingKind,
@@ -239,6 +241,7 @@ pub struct LinkEngine {
     pub(crate) cancelled: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) scope: Option<crate::profiles::Scope>,
     pub(crate) actor: Option<crate::workspace::Actor>,
+    pub(crate) audit: crate::audit::Context,
     pub config: Config,
     pub gateway: Arc<crate::gateway::Gateway>,
     pub db: Database,
@@ -288,6 +291,7 @@ impl LinkEngine {
         let (vault, _) = crate::keys::load(&config)?;
 
         let engine = Self {
+            audit: Default::default(),
             actor: None,
             scope: None,
             cancelled: Default::default(),
@@ -322,6 +326,7 @@ impl LinkEngine {
         let (vault, _) = crate::keys::load(&config)?;
 
         let engine = Self {
+            audit: Default::default(),
             actor: None,
             scope: None,
             cancelled: Default::default(),
@@ -1855,6 +1860,9 @@ impl LinkEngine {
     // ==================== MCP TOOL 4: CALL ====================
 
     pub async fn mcp_call(&self, args: Value) -> Result<Value, String> {
+        self.traced().call_traced(args).await
+    }
+    async fn call_traced(&self, args: Value) -> Result<Value, String> {
         let calls_val = args
             .get("calls")
             .ok_or_else(|| "InvalidToolInput: missing 'calls' argument".to_string())?;
@@ -2023,6 +2031,7 @@ impl LinkEngine {
         self.remember(
             req_id,
             PendingRequest {
+                trace: self.audit.trace.clone(),
                 profile: self.scope_id().to_string(),
                 summary,
                 kind: PendingKind::DirectCall {
@@ -2043,6 +2052,9 @@ impl LinkEngine {
     // ==================== MCP TOOL 5: EXECUTE (CODE MODE) ====================
 
     pub async fn mcp_execute(&self, code: String) -> Result<Value, String> {
+        self.traced().execute_traced(code).await
+    }
+    async fn execute_traced(&self, code: String) -> Result<Value, String> {
         if code.len() > 65536 {
             return Err("Code exceeds the 64 KiB limit".into());
         }
@@ -2109,6 +2121,7 @@ impl LinkEngine {
                 self.remember(
                     request_id.clone(),
                     PendingRequest {
+                        trace: self.audit.trace.clone(),
                         profile: self.scope_id().to_string(),
                         summary,
                         kind: PendingKind::CodeMode {
@@ -2157,6 +2170,27 @@ impl LinkEngine {
         request_id: &str,
         response: ResumeResponse,
     ) -> Result<Value, String> {
+        let mut instance = self.traced();
+        let prior = self
+            .pending
+            .lock()
+            .unwrap()
+            .get(request_id)
+            .filter(|p| p.profile == self.scope_id())
+            .map(|p| p.trace.clone());
+        if let Some(trace) = prior
+            && !trace.is_empty()
+        {
+            instance.audit.trace = trace
+        }
+        instance.resume_traced(request_id, response).await
+    }
+
+    async fn resume_traced(
+        &self,
+        request_id: &str,
+        response: ResumeResponse,
+    ) -> Result<Value, String> {
         self.revalidate()?;
         if self.actor.as_ref().is_some_and(|a| a.role == "service") && response.action == "accept" {
             return Err("A service cannot approve an interaction".into());
@@ -2177,6 +2211,7 @@ impl LinkEngine {
                 if existing.profile != self.scope_id() {
                     return Err("Forbidden: request belongs to a different profile".into());
                 }
+                self.record("approval", "attempted", None, Some(request_id), None)?;
                 if !self.claim_decision(request_id)? {
                     map.remove(request_id);
                     return Ok(
@@ -2216,6 +2251,19 @@ impl LinkEngine {
             .unwrap()
             .insert(request_id.to_string(), "answered".to_string());
 
+        let decision = match response.action.as_str() {
+            "accept" => "approved",
+            "cancel" => "cancelled",
+            _ => "declined",
+        };
+        let selected = self.db.get_app(&pending.summary.app).ok().flatten();
+        self.record(
+            "approval",
+            decision,
+            selected.as_ref(),
+            Some(request_id),
+            None,
+        )?;
         match pending.kind {
             PendingKind::DirectCall {
                 app_id,
@@ -2344,6 +2392,7 @@ impl LinkEngine {
                         self.remember(
                             next_id.clone(),
                             PendingRequest {
+                                trace: self.audit.trace.clone(),
                                 profile: self.scope_id().to_string(),
                                 summary,
                                 kind: PendingKind::CodeMode {
@@ -2465,7 +2514,9 @@ impl LinkEngine {
         if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
             return Err("Execution cancelled".into());
         }
-        self.check_profile(&app, tool_name, true).await?;
+        let allowed = self.check_profile(&app, tool_name, true).await;
+        self.before_tool(&app, tool_name, allowed.is_ok())?;
+        allowed?;
         if input.get("$accounts").is_some() {
             return Err("AccountChoiceUnsupported: calls cannot pass $accounts; link accounts to the app instead".to_string());
         }
@@ -2508,6 +2559,12 @@ impl LinkEngine {
         };
 
         self.record_activity(&app, tool_name, &input, &outcome, start);
+        self.after_tool(
+            &app,
+            tool_name,
+            &outcome,
+            start.elapsed().as_millis() as u64,
+        )?;
         outcome
     }
 
@@ -2632,7 +2689,11 @@ impl LinkEngine {
         if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
             return Err("Execution cancelled".into());
         }
-        self.check_profile(&app, tool_name, false).await?;
+        let allowed = self.check_profile(&app, tool_name, false).await;
+        if app.kind == "script" || allowed.is_err() {
+            self.before_tool(&app, tool_name, allowed.is_ok())?;
+        }
+        allowed?;
         if input.get("$accounts").is_some() {
             return Err("AccountChoiceUnsupported: calls cannot pass $accounts; link accounts to the app instead".to_string());
         }
@@ -2658,6 +2719,12 @@ impl LinkEngine {
             .await;
 
         self.record_activity(&app, tool_name, &input, &outcome, start);
+        self.after_tool(
+            &app,
+            tool_name,
+            &outcome,
+            start.elapsed().as_millis() as u64,
+        )?;
         outcome
     }
 
@@ -2782,6 +2849,28 @@ impl LinkEngine {
         &self,
         schedule: &ScheduleRecord,
     ) -> Result<Value, String> {
+        let engine = self.traced();
+        let started = Instant::now();
+        let app = engine
+            .db
+            .get_app(&schedule.app_id)
+            .map_err(|e| e.to_string())?;
+        engine.record("schedule", "attempted", app.as_ref(), None, None)?;
+        let result = engine.run_bound_schedule(schedule).await;
+        engine.record(
+            "schedule",
+            if result.is_ok() {
+                "completed"
+            } else {
+                "unknown"
+            },
+            app.as_ref(),
+            None,
+            Some(started.elapsed().as_millis() as u64),
+        )?;
+        result
+    }
+    async fn run_bound_schedule(&self, schedule: &ScheduleRecord) -> Result<Value, String> {
         self.revalidate()?;
         let app = self
             .db

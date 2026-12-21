@@ -456,6 +456,12 @@ impl LinkEngine {
         }
         let mut c = self.db.lock();
         let tx = c.transaction().map_err(err)?;
+        let change = match &request {
+            Request::Import { .. } => Some("publish"),
+            Request::Delete { .. } => Some("delete"),
+            Request::Rollback { .. } => Some("rollback"),
+            _ => None,
+        };
         let result = match request {
             Request::Import {
                 name,
@@ -504,6 +510,9 @@ impl LinkEngine {
                 json!({"versions":versions})
             }
         };
+        if let Some(action) = change {
+            crate::audit::change(&tx, self.actor.as_ref(), "skills", action)?;
+        }
         tx.commit().map_err(err)?;
         Ok(result)
     }

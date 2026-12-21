@@ -49,18 +49,14 @@ impl LinkEngine {
         let Some((owner, summary)) = prior else {
             return Ok(json!({"status":"unavailable","reason":"not-found"}));
         };
-        let instance = if owner.is_empty() {
-            self.clone()
-        } else {
-            let raw = self
-                .db
-                .lock()
-                .query_row("SELECT settings FROM profiles WHERE id=?", [&owner], |r| {
-                    r.get::<_, String>(0)
-                })
-                .map_err(|_| "Profile no longer exists")?;
-            self.scoped(serde_json::from_str(&raw).map_err(|_| "Invalid profile")?)
-        };
+        if let Some(reviewer) = &self.actor {
+            self.revalidate()?;
+            if reviewer.role == "service" || !reviewer.policy.allows("admin", "review") {
+                return Err("Reviewer permission required".into());
+            }
+        }
+        let mut instance = self.request_owner(&owner)?;
+        instance.audit.reviewer = Some(self.actor.as_ref().map_or("local", |a| &a.subject).into());
         let remember =
             scope != "once" && answer.action == "accept" && summary.status == "approval-required";
         let result = instance.mcp_resume(id, answer).await?;

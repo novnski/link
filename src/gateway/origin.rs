@@ -110,7 +110,7 @@ pub fn browser_path(path: &str) -> bool {
 
 pub fn public_route(req: &Request) -> bool {
     let path = req.uri().path();
-    matches!(path, "/v1/pair" | "/v1/me" | "/v1/workspace")
+    matches!(path, "/v1/pair" | "/v1/me" | "/v1/workspace" | "/v1/audit")
         || (req.method() == Method::GET && path == "/health")
         || browser_path(path)
         || path == "/mcp"

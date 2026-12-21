@@ -43,7 +43,8 @@ pub(crate) fn init(c: &Connection) -> rusqlite::Result<()> {
     CREATE INDEX IF NOT EXISTS workspace_devices_subject ON workspace_devices(subject);
     ")?;
     crate::policy::init(c)?;
-    crate::bindings::init(c)
+    crate::bindings::init(c)?;
+    crate::audit::init(c)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -222,6 +223,7 @@ impl LinkEngine {
         tx.execute("INSERT INTO workspace_devices(id,subject,name,profile,credential,digest,expires) VALUES(?,?,?,?,?,?,?)",
             params![id,member,p.device,profile,key,sha256_hex(token.as_bytes()),now()+lifetime]).map_err(error)?;
         let a = actor(&tx, &key)?;
+        crate::audit::change(&tx, Some(&a), "workspace", "pair")?;
         tx.commit().map_err(error)?;
         Ok(json!({"token":token,"deviceId":id,"caller":a}))
     }
@@ -259,6 +261,7 @@ impl LinkEngine {
                 [],
             )
             .map_err(error)?;
+            crate::audit::change(&tx, None, "workspace", "init")?;
             tx.commit().map_err(error)?;
             return Ok(json!({"workspace":workspace,"owner":"local"}));
         };
@@ -358,6 +361,7 @@ impl LinkEngine {
             }
             _ => return Err("Unknown workspace request".into()),
         };
+        crate::audit::change(&tx, who, "workspace", &cmd.action)?;
         tx.commit().map_err(error)?;
         Ok(result)
     }
