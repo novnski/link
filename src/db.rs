@@ -1074,6 +1074,13 @@ pub fn execute_app_sql(
     read_only: bool,
 ) -> Result<Vec<Value>, String> {
     std::fs::create_dir_all(app_db_dir).map_err(|e| e.to_string())?;
+    let _access = if app_db_dir.file_name().is_some_and(|n| n == "app_dbs") {
+        Some(crate::backup::activity(
+            app_db_dir.parent().ok_or("Missing profile directory")?,
+        )?)
+    } else {
+        None
+    };
     let db_file = app_db_dir.join(format!("{app_id}.db"));
     let conn = Connection::open(&db_file).map_err(|e| e.to_string())?;
     configure_low_memory_pragmas(&conn).map_err(|e| e.to_string())?;

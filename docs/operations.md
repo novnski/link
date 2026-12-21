@@ -231,6 +231,52 @@ Use the last observed `etag` for each update. An identical upload is a no-op. A 
 
 Imports read a directory, never an archive or installer. They accept up to 512 regular files, 2 MiB each and 10 MiB total. The header is limited to 16 KiB. Instructions and any allowed-tools value are inert metadata. Avoid links, platform-reserved names and ambiguous case or Unicode variants. File names use NFC UTF-8, slash separators and a portable case and compatibility collision check. Tree revisions hash the bytes of `link/skill/v1` and a NUL, followed in ascending UTF-8 path order by each path's four-byte big-endian byte length, normalized path bytes and raw SHA-256 file digest. Single-file digests cover unmodified bytes, including line endings. A digest checks consistency and confers no trust.
 
+## Back up and recover an installation
+
+Use the local CLI on the gateway host. Store the independent, randomly generated backup key and the original vault recovery key separately from the archive. A restored installation needs both. Use private directories on local storage with working cross-process file locks. Use absolute paths for unattended operation.
+
+```sh
+umask 077
+mlink backup keygen --key-file /private/link-backup.key
+mlink backup create /backups/link-001.mlb --key-file /private/link-backup.key
+mlink backup inspect /backups/link-001.mlb --key-file /private/link-backup.key
+mlink backup verify /backups/link-001.mlb --key-file /private/link-backup.key --vault-key-file /recovery/keys.json
+```
+
+Inspect authenticates the encrypted inventory. Verify reads every authenticated block, checks each digest and SQLite database, checks active script deployments and decrypts the saved accounts and connectors in private scratch storage. Always verify a completed backup. The version 1 archive supports up to 8,192 files and 64 GiB of input. Allow space for a temporary unencrypted database snapshot in the protected output directory. After a power loss, check for private `.link-recovery-*` directories and handle them like the original data.
+
+Ordinary backup waits up to 15 seconds for active operations to finish. Close long-running standalone clients and answer outstanding prompts if it reports a busy profile. New requests can receive 503 while Link holds the exclusive snapshot lock. Link fences database writers and uses the [SQLite backup API](https://www.sqlite.org/backup.html) for the main database and every app, account and collection database. Stop independent database editors and configuration writers. The supported settings in `profile.json` are included. Supply environment settings, TLS, owner credentials, private client pairings and native executable dependencies independently. Service registrations, process IDs and machine-local client credentials are excluded. Writes after the snapshot boundary need a newer backup.
+
+### Key recovery
+
+- For file storage, protect the original `keys.json` with mode 0600 and pass its path through `--vault-key-file`. Recovery writes a private copy into the staged profile.
+- For native storage, stop the source service. Use `mlink keys export-to-file`, protect a recovery copy and run `mlink keys migrate-to-keychain` before restarting. Restore with that recovery copy. At the final destination path run `mlink --data-dir NEW --key-storage file keys migrate-to-keychain` and verify `mlink --data-dir NEW --key-storage os keys status` before activation. A native key belongs to the canonical profile path.
+- For an environment key, inject the same `LINK_ENCRYPTION_KEY` for backup, verification, recovery, activation and service startup. Omit `--vault-key-file`. No vault key file is created. A missing or wrong key prevents startup after recovery.
+
+### Planned move and rollback
+
+Stop the original service and disable automatic restarts for the move. Keep the existing directory. Choose a nonexistent destination on the new host. Use one target per handoff and transfer the archive and keys through separate protected channels.
+
+```sh
+mlink --data-dir OLD backup create /backups/move.mlb --key-file /private/link-backup.key --handoff
+mlink backup restore /backups/move.mlb --key-file /private/link-backup.key --vault-key-file /recovery/keys.json --to NEW
+mlink --data-dir NEW backup status
+mlink --data-dir NEW backup activate --confirm BACKUP_ID
+```
+
+The source is fenced before a handoff archive is published. The destination cannot serve until activated. Activation is a separate operator decision. Keep a single authoritative archive and control physical access to the hosts. File locks cannot enforce exclusivity across independently cloned storage. During an interruption use `backup status` on each host. Preserve both directories. Finish a staged activation or retire the target to return to the source. Never delete a fence to start a second writer.
+
+For rollback, stop the destination before retiring it. Transfer the authenticated receipt back to the source. A retired target stays fenced. New writes made on the destination are absent from the previous installation. Reconcile external effects and data before resuming. For a lossless reverse move, perform a fresh handoff of the current data to a new directory.
+
+```sh
+mlink --data-dir NEW backup retire /private/return.receipt --key-file /private/link-backup.key
+mlink --data-dir OLD backup rollback /private/return.receipt --key-file /private/link-backup.key
+```
+
+### Disaster recovery
+
+Restore an ordinary archive using the same restore command. Fence the old machine and storage independently before using `backup activate --confirm BACKUP_ID --source-offline`. Downtime lasts through restore, review, activation and re-enrollment. Data since the last successful snapshot may be lost. Restored device credentials, profile bearer tokens, pending decisions, browser and OAuth handoffs, invitations, grants and catalog cursors are invalid. Schedules stay disabled. Issue a fresh private control secret, review memberships, account links and rules against changes since the backup, rotate profile tokens, pair only approved devices and check provider access. Reauthorize expired or rotated provider grants. Rebind service identities and reconcile past writes before enabling scheduled work.
+
 ## Upgrade the CLI
 
 Link's executable changed from `link` to `mlink`. The application, profile path, keychain identity, login job label and MCP server name are unchanged. Use the same profile and port throughout. Stop the service and back up the complete private profile before upgrading. If you still use the old binary, invoke it by its known absolute path to avoid the system `link` command.

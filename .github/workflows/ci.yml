@@ -115,6 +115,9 @@ jobs:
         run: python tests/remotes_e2e.py target/debug/mlink target/remotes-e2e.json
       - name: Verify managed sync and recovery on disposable homes
         run: python tests/sync_e2e.py target/debug/mlink${{ runner.os == 'Windows' && '.exe' || '' }} target/sync-e2e.json
+      - name: Verify consistent backup, recovery and migration
+        if: runner.os != 'Windows'
+        run: python tests/backup_e2e.py target/debug/mlink target/backup-e2e.json
       - name: Save sanitized end-to-end receipts
         if: always()
         uses: actions/upload-artifact@v4

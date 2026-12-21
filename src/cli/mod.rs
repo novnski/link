@@ -73,6 +73,11 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
+    /// Encrypt, inspect, verify or recover a local gateway installation
+    Backup {
+        #[command(subcommand)]
+        action: crate::backup::Action,
+    },
     /// Pair and manage local references to shared gateways
     Remote {
         #[command(subcommand)]
@@ -696,6 +701,13 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         }
     };
 
+    if let Commands::Backup { action } = command {
+        if cli.remote.is_some() || cli.server.is_some() {
+            return Err("Use backup on the local installation".into());
+        }
+        print_json(&crate::backup::run(&config, action)?);
+        return Ok(());
+    }
     if let Commands::Remote { action } = command {
         if cli.remote.is_some() || cli.server.is_some() || cli.standalone {
             return Err("Configure remotes without target overrides".into());

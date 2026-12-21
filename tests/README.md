@@ -117,6 +117,10 @@ Run `python3 tests/remotes_e2e.py target/debug/mlink target/remotes-e2e.json`. T
 
 Run `python3 tests/sync_e2e.py target/debug/mlink target/sync-e2e.json`. The test counts HTTPS responses, checks dirty files, colliding folders and links, kills a download, blocks a concurrent writer and interrupts activation by denying the final state write. It verifies recovery, offline status, pinned script approval and withdrawal. On Windows, use `target/debug/mlink.exe` and put OpenSSL on PATH.
 
+## Verify consistent backup, recovery and migration
+
+Run `python3 tests/backup_e2e.py target/debug/mlink target/backup-e2e.json`. This holds an authenticated write open between two SQLite operations, cancels one backup, tests a multi-block archive and restores into a clean home. It verifies database rows, actual provider access, authorization resets, environment keys, handoff and rollback. On a Mac with an unlocked login keychain add `--keychain` to verify recovery under a new native keychain identity. The test removes its one temporary key and never publishes an archive.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

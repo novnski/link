@@ -179,6 +179,11 @@ pub async fn native_http(
         )
             .into_response();
     }
+    let Ok(activity) = crate::backup::activity(&engine.config.data_dir) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let mut engine = engine;
+    engine.activity = Some(std::sync::Arc::new(activity));
     let (tx, rx) = mpsc::channel::<String>(4);
     tokio::spawn(async move {
         let mut bridge = Bridge {

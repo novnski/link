@@ -103,6 +103,14 @@ fn install(c: &Config, v: &Vault) -> Result<(), String> {
     crate::cli::clients::private_write(&marker(c), fingerprint(v).as_bytes())
 }
 pub fn load(c: &Config) -> Result<(Vault, &'static str), String> {
+    let expected = crate::backup::expected_key(c)?;
+    let (v, backend) = load_backend(c)?;
+    if expected.is_some_and(|id| id != sha256_hex(&v.key)) {
+        return Err("Incorrect key for restored profile".into());
+    }
+    Ok((v, backend))
+}
+fn load_backend(c: &Config) -> Result<(Vault, &'static str), String> {
     if let Some(s) = &c.encryption_key_hex {
         return Ok((Vault::from_hex(s).map_err(|e| e.to_string())?, "env"));
     }
@@ -147,6 +155,7 @@ pub fn load(c: &Config) -> Result<(Vault, &'static str), String> {
 pub fn manage(c: &Config, action: &str, keep: bool) -> Result<Value, String> {
     c.ensure_dirs().map_err(|e| e.to_string())?;
     let _lock = crate::cli::daemon::profile_lock(c)?;
+    let _access = crate::backup::key_activity(&c.data_dir)?;
     let (mut vault, mut source) = load(c)?;
     if action != "status" {
         if source == "env" {

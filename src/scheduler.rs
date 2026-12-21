@@ -11,6 +11,9 @@ pub fn spawn_scheduler(engine: LinkEngine) {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
+            let Ok(_activity) = crate::backup::activity(&engine.config.data_dir) else {
+                continue;
+            };
             let Ok(schedules) = engine.db.list_schedules(None) else {
                 continue;
             };

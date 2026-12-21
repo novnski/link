@@ -46,6 +46,7 @@ impl Tasks {
             return Err("Task capacity reached".into());
         }
         let mut worker = engine.clone();
+        worker.activity = Some(Arc::new(crate::backup::activity(&worker.config.data_dir)?));
         let stop = Arc::new(AtomicBool::new(false));
         worker.cancelled = stop.clone();
         let id = crate::ids::new_call_id();

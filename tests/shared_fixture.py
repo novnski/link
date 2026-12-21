@@ -249,7 +249,10 @@ class Hub:
         )
         self.clean(p.stderr)
         if bool(p.returncode) != fail:
-            raise AssertionError(f"CLI {args[0]} unexpected exit {p.returncode}")
+            detail = p.stderr[:220] if args[0] in ("backup", "keys") else ""
+            raise AssertionError(
+                f"CLI {args[0]} unexpected exit {p.returncode} {detail}"
+            )
         return p.stderr if fail else json.loads(p.stdout)
 
     @contextlib.contextmanager

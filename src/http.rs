@@ -133,7 +133,7 @@ pub fn build_router(engine: LinkEngine) -> Router {
         .with_state(engine)
 }
 
-pub async fn serve(engine: LinkEngine) -> Result<(), String> {
+pub async fn serve(mut engine: LinkEngine) -> Result<(), String> {
     let addr: SocketAddr = format!("{}:{}", engine.config.host, engine.config.port)
         .parse()
         .map_err(|e| format!("Invalid bind address: {e}"))?;
@@ -143,11 +143,16 @@ pub async fn serve(engine: LinkEngine) -> Result<(), String> {
         .map_err(|e| format!("Failed to bind {addr}: {e}"))?;
 
     let _registration = crate::cli::daemon::publish(&engine.config)?;
+    // A daemon holds the shared snapshot lock only while processing work.
+    engine.activity.take();
     spawn_scheduler(engine.clone());
     let cleanup = engine.clone();
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            let Ok(_activity) = crate::backup::activity(&cleanup.config.data_dir) else {
+                continue;
+            };
             cleanup.list_pending_approvals();
             let _ = crate::browser::prune(&cleanup.db.lock());
         }

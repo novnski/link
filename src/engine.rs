@@ -238,6 +238,7 @@ struct CachedAppCatalog {
 
 #[derive(Clone)]
 pub struct LinkEngine {
+    pub(crate) activity: Option<Arc<std::fs::File>>,
     pub(crate) cancelled: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) scope: Option<crate::profiles::Scope>,
     pub(crate) actor: Option<crate::workspace::Actor>,
@@ -287,10 +288,12 @@ impl LinkEngine {
         config
             .ensure_dirs()
             .map_err(|e| format!("Failed to create data directory: {e}"))?;
+        let activity = Some(Arc::new(crate::backup::activity(&config.data_dir)?));
         let db = Database::open(&config.db_path()).map_err(|e| e.to_string())?;
         let (vault, _) = crate::keys::load(&config)?;
 
         let engine = Self {
+            activity,
             audit: Default::default(),
             actor: None,
             scope: None,
@@ -326,6 +329,7 @@ impl LinkEngine {
         let (vault, _) = crate::keys::load(&config)?;
 
         let engine = Self {
+            activity: None,
             audit: Default::default(),
             actor: None,
             scope: None,
@@ -2059,7 +2063,8 @@ impl LinkEngine {
             return Err("Code exceeds the 64 KiB limit".into());
         }
         let (step_tx, mut step_rx) = mpsc::channel::<CodeModeStep>(4);
-        let engine = self.clone();
+        let mut engine = self.clone();
+        engine.activity = Some(Arc::new(crate::backup::activity(&engine.config.data_dir)?));
         let handle = tokio::runtime::Handle::current();
         let max_calls = self.config.max_tool_calls;
         let mem_limit = self.config.js_memory_limit_bytes;
