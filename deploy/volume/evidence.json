@@ -1,0 +1,41 @@
+{
+  "tested": "private Serve TCP to loopback TLS, two container nodes, attached Docker volume",
+  "dateUTC": "2026-12-21",
+  "checks": [
+    "isolated control plane",
+    "two different overlay devices",
+    "private Serve path verifies TLS",
+    "missing and empty mounts refused",
+    "unenrolled device cannot reach port 443",
+    "unenrolled device cannot reach port 8443",
+    "unenrolled device cannot reach port 8080",
+    "unenrolled device cannot reach port 4312",
+    "application checks also apply inside the tailnet",
+    "single volume writer",
+    "paired device writes main and app state",
+    "replacement keeps workspace, scope, data and skills",
+    "fresh browser grant succeeds before handoff",
+    "pending login cannot continue on restored host",
+    "fresh pairing after restore sees saved app and correct revision",
+    "no test credentials in logs"
+  ],
+  "platform": "linux/aarch64",
+  "versions": {
+    "docker": "29.10.1",
+    "headscale": "0.29.8",
+    "tailscale": "1.106.6",
+    "curl": "8.17.0",
+    "caddy": "2.11.9"
+  },
+  "unverified": [
+    "commercial tailnet",
+    "Funnel",
+    "Fly.io",
+    "Railway"
+  ],
+  "resourcesAfterTeardown": {
+    "containers": 0,
+    "volumes": 0,
+    "networks": 0
+  }
+}

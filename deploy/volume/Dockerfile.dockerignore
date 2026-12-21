@@ -1,0 +1,10 @@
+**
+!Cargo.lock
+!Cargo.toml
+!build.rs
+!src/
+!src/**
+!deploy/
+!deploy/volume/
+!deploy/volume/Caddyfile
+!deploy/volume/start

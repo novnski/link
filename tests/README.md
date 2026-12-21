@@ -177,6 +177,10 @@ Run `python3 tests/directory_e2e.py target/debug/mlink target/directory-e2e.json
 
 Run `python3 tests/console_e2e.py target/debug/mlink target/console-e2e.json`. First install the pinned browser fixture with `npm --prefix tests/browser ci --ignore-scripts`. Use Google Chrome and Node 24. Add `--terminal` with tmux for local and remote interactive sessions. On a logged-in Mac the [console guide](../docs/console.md) shows how to include a `--desktop` test window, compare release overhead and inspect the redacted accessibility snapshots.
 
+## Two-device private deployment
+
+The [private host guide](../deploy/volume/README.md) builds an isolated Linux image and runs `python3 tests/private_host_e2e.py target/private-host-e2e.json link-host:smoke`. The test creates an internal network, two real Tailscale nodes using a disposable local coordinator, three installation volumes and a temporary backup volume. It never changes a signed-in tailnet or public DNS. It is an opt-in operator journey.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

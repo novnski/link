@@ -1,0 +1,16 @@
+{
+  "version": "2026-12-21",
+  "mode": "file validation only",
+  "liveDeployment": false,
+  "flyctl": "v0.5.38 requires a signed-in account, not used for validation",
+  "railway": {
+    "schema": "https://railway.com/railway.schema.json",
+    "sha256": "0302fd53109298d9c277dbaedae772630506d8da43636e69875268a8782dd68f",
+    "valid": true
+  },
+  "fly": {
+    "schema": "https://www.schemastore.org/fly.json",
+    "sha256": "eeb33ca37afc2db32fd108d9fa3b26625ca2798463fa64e533e41cc80a2997fb",
+    "valid": true
+  }
+}

@@ -1,0 +1,34 @@
+{
+	admin off
+	auto_https off
+	log default {
+		output discard
+	}
+}
+
+(gateway) {
+	reverse_proxy 127.0.0.1:4312 {
+		header_up -Forwarded
+		header_up -X-Forwarded-For
+		header_up Host {$LINK_HOST}
+		header_up X-Forwarded-Host {$LINK_HOST}
+		header_up X-Forwarded-Proto https
+		flush_interval 5ms
+	}
+}
+
+:{$PORT:8080} {
+	bind {$LINK_EDGE_BIND:0.0.0.0}
+	@ready {
+		method GET
+		path /health
+	}
+	handle @ready {
+		import gateway
+	}
+	@public host {$LINK_HOST}
+	handle @public {
+		import gateway
+	}
+	respond 404
+}

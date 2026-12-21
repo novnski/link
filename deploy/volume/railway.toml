@@ -1,0 +1,15 @@
+# Select this file in service settings. Keep the repository root as build context.
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "deploy/volume/Dockerfile"
+
+[deploy]
+numReplicas = 1
+requiredMountPath = "/data"
+overlapSeconds = 0
+drainingSeconds = 45
+healthcheckPath = "/health"
+healthcheckTimeout = 90
+sleepApplication = false
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 3
