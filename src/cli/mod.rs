@@ -125,6 +125,8 @@ pub enum Commands {
         profile: Option<String>,
         #[arg(long,default_value="stdio",value_parser=["stdio","http"])]
         transport: String,
+        #[command(flatten)]
+        setup: clients::Setup,
     },
     Disconnect {
         clients: Vec<String>,
@@ -705,7 +707,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
     }
     config.load_profile_options()?;
     // Default command when invoked as bare `mlink`
-    let command = match cli.command {
+    let mut command = match cli.command {
         Some(c) => c,
         None => {
             if std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
@@ -749,7 +751,14 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             | Commands::Desktop
             | Commands::ImportExecutor { .. }
     );
-    if cli.remote.is_some() && local_only {
+    let client_setup = matches!(
+        command,
+        Commands::Clients | Commands::Connect { .. } | Commands::Disconnect { .. }
+    );
+    if client_setup && cli.remote.is_some() {
+        config.remote = remotes::resolve(&config, cli.remote.as_deref())?;
+    }
+    if cli.remote.is_some() && local_only && !client_setup {
         return Err("This command is local only".into());
     }
     if !local_only && !cli.standalone && cli.server.is_none() {
@@ -819,13 +828,36 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         print_json(&sync::run(remote, options).await?);
         return Ok(());
     }
+    if let Commands::Connect {
+        clients,
+        all,
+        setup,
+        ..
+    } = &mut command
+    {
+        clients::guide(&config, clients, *all, setup)?;
+    }
     match &command {
         Commands::Keys { action, keep_file } => {
             print_json(&crate::keys::manage(&config, action, *keep_file)?);
             return Ok(());
         }
         Commands::Clients => {
-            print_json(&clients::run(&config, "clients", &[], false, true, None, "stdio").await?);
+            print_json(
+                &clients::run(
+                    &config,
+                    clients::Plan {
+                        action: "clients",
+                        chosen: &[],
+                        all: false,
+                        dry: true,
+                        profile: None,
+                        transport: "stdio",
+                        setup: &clients::Setup::default(),
+                    },
+                )
+                .await?,
+            );
             return Ok(());
         }
         Commands::Connect {
@@ -834,16 +866,20 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             dry_run,
             profile,
             transport,
+            setup,
         } => {
             print_json(
                 &clients::run(
                     &config,
-                    "connect",
-                    clients,
-                    *all,
-                    *dry_run,
-                    profile.clone(),
-                    transport,
+                    clients::Plan {
+                        action: "connect",
+                        chosen: clients,
+                        all: *all,
+                        dry: *dry_run,
+                        profile: profile.clone(),
+                        transport,
+                        setup,
+                    },
                 )
                 .await?,
             );
@@ -857,12 +893,15 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             print_json(
                 &clients::run(
                     &config,
-                    "disconnect",
-                    clients,
-                    *all,
-                    *dry_run,
-                    None,
-                    "stdio",
+                    clients::Plan {
+                        action: "disconnect",
+                        chosen: clients,
+                        all: *all,
+                        dry: *dry_run,
+                        profile: None,
+                        transport: "stdio",
+                        setup: &clients::Setup::default(),
+                    },
                 )
                 .await?,
             );

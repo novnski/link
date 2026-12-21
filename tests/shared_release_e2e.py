@@ -796,6 +796,16 @@ def companions():
     for name, file, checks in [
         ("package-upgrade", "upgrade", ["passed"]),
         (
+            "client-installers",
+            "clients",
+            [
+                "pinned after changing global default",
+                "disconnect only managed data",
+                "late handshake failure restored all configurations",
+                "shared directory avoids duplicate installation",
+            ],
+        ),
+        (
             "automatic-sync",
             "watch",
             [

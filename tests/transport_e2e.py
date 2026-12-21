@@ -77,6 +77,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 "data": {"address": "tools.demo", "pendingUntil": "pending"},
             }
         elif path.path == "/mcp":
+            if self.command == "GET":
+                self.send_error(405)
+                return
             if body["method"] == "fail":
                 self.send_error(502)
                 return
@@ -162,6 +165,7 @@ def transport():
             "24 source HTTP error prevents export",
             "403" in err and not (root / "export").exists(),
         )
+        before = len(seen)
         replies = run(
             *remote,
             "mcp",
@@ -174,6 +178,7 @@ def transport():
                 ]
             ),
         )
+        check("No companion stream without advertised support", len(seen) == before + 4)
         check(
             "23 structured HTTP failure and SSE",
             len(replies) == 3

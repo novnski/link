@@ -188,6 +188,7 @@ pub async fn run_stdio_proxy(
                     headers.insert("mcp-session-id", session);
                 }
                 let version = if init {
+                    events.negotiated(&packet["result"]["capabilities"]);
                     packet["result"]["protocolVersion"]
                         .as_str()
                         .map(reqwest::header::HeaderValue::from_str)

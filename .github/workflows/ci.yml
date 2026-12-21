@@ -130,6 +130,9 @@ jobs:
       - name: Verify skill updates after missed notifications
         if: runner.os != 'Windows'
         run: python tests/watch_e2e.py target/debug/mlink target/watch-e2e.json
+      - name: Verify setup on ten client formats and owned removal
+        if: runner.os != 'Windows'
+        run: python tests/clients_e2e.py target/debug/mlink target/clients-e2e.json
       - name: Save sanitized end-to-end receipts
         if: always()
         uses: actions/upload-artifact@v4

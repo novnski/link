@@ -46,6 +46,7 @@ pub(super) struct Streams {
     tx: mpsc::Sender<Item>,
     rx: mpsc::Receiver<Item>,
     local: Option<LocalLegacy>,
+    advertised: bool,
 }
 impl Drop for Streams {
     fn drop(&mut self) {
@@ -63,7 +64,14 @@ impl Streams {
             tx,
             rx,
             local: None,
+            advertised: false,
         }
+    }
+    pub fn negotiated(&mut self, capabilities: &Value) {
+        self.advertised = capabilities["tools"]["listChanged"] == true
+            || capabilities["resources"]["listChanged"] == true
+            || capabilities["resources"]["subscribe"] == true
+            || capabilities["prompts"]["listChanged"] == true;
     }
     fn cancel(&mut self, key: &str) {
         if let Some((_, job)) = self.active.remove(key) {
@@ -104,6 +112,7 @@ impl Streams {
     fn control(&mut self, p: &Value) -> bool {
         if p["method"] == "initialize" {
             self.cancel(LEGACY);
+            self.advertised = false;
             self.local = None;
         }
         if p["method"] == "notifications/cancelled" {
@@ -185,7 +194,8 @@ impl Streams {
         }
         let is_modern = p["method"] == "subscriptions/listen";
         if !is_modern
-            && (self.active.contains_key(LEGACY)
+            && (!self.advertised
+                || self.active.contains_key(LEGACY)
                 || modern::selected(p)
                 || !h.contains_key("mcp-session-id")
                 || !matches!(

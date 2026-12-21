@@ -38,6 +38,8 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         headers["X-Forwarded-Proto"] = "https"
         headers["X-Forwarded-Host"] = self.headers["Host"]
         payload = self.rfile.read(int(self.headers.get("content-length", 0)))
+        if hasattr(self, "observe") and self.observe(payload) is False:
+            return
         client = http.client.HTTPConnection("127.0.0.1", hub.port, timeout=26)
         try:
             client.request(self.command, self.path, payload, headers)

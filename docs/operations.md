@@ -476,6 +476,8 @@ Discovery indexes public tool metadata in SQLite FTS5 using weighted BM25 rankin
 
 ## Client access and profile keys
 
+Use the [client setup and compatibility matrix](clients.md) for named gateways, guided setup, shared skill discovery and version-specific verification.
+
 Use `mlink profiles create coding --allow github,linear --read-only` to create a restricted `/mcp/coding` endpoint. Store its bearer immediately. Link retains a hash. Use `profiles edit`, `list`, `rotate-token` and `delete` to manage access. A member may be an app slug, a full saved connection address or `*`. Named profiles omit administrative builtins. Use `mlink mcp --profile coding` for local stdio.
 
 Inspect `mlink clients`, then preview `mlink connect --client cursor,codex --profile coding --dry-run`. Omit the dry-run flag to back up each file and verify initialization. Use `mlink disconnect cursor codex` to remove the Link entries. The default transport is stdio. Codex HTTP setup uses `LINK_SERVER_TOKEN` from the client environment.

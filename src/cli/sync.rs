@@ -858,3 +858,27 @@ pub(super) async fn run(r: &Resolved, o: Options) -> Result<Value> {
         json!({"owner":state.owner,"lastVerified":state.last_verified,"offline":o.offline,"revoked":revoked,"notModified":unchanged,"downloads":downloads,"bytes":downloaded_bytes,"catalog":state.catalog.as_ref().map(|c|&c.digest),"recovered":recovered,"changes":reports,"dryRun":o.dry_run,"policy":state.policy}),
     )
 }
+
+/// A setup plan can retire only its own, still-clean installations. The
+/// recovery directory stays private and local modifications stay in place.
+pub(super) fn detach(dir: &Path, keys: &BTreeSet<String>) -> Result<()> {
+    let root = Root::open(dir, false)?;
+    let Some(mut state) = read::<State>(&root.state())? else {
+        return Ok(());
+    };
+    root.recover(&mut state, true)?;
+    for (name, item) in state.installed.clone() {
+        validate(&item)?;
+        if item.name != name || !keys.contains(&item.key) {
+            continue;
+        }
+        let path = root.dir.join(&name);
+        if owned(&state, &name, &path) && changes(&path, &item).is_ok_and(|c| c.clean()) {
+            root.swap(&mut state, &name, None)?;
+        }
+    }
+    if state.installed.is_empty() {
+        state.policy = None;
+    }
+    persist(&root.state(), &state)
+}

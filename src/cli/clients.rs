@@ -1,5 +1,8 @@
 //! Explicit local configuration changes only. No discovery-time writes.
-use crate::config::Config;
+use crate::{config::Config, ids::sha256_hex};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+mod placements;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -11,12 +14,20 @@ use std::{
 use tokio::io::AsyncWriteExt;
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
-fn targets() -> Result<Vec<(&'static str, PathBuf, &'static str)>, String> {
+fn user_home() -> Result<PathBuf, String> {
     let home = PathBuf::from(
         std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .ok_or("Missing home directory")?,
     );
+    if !home.is_absolute() {
+        return Err("Home directory must be absolute".into());
+    }
+    Ok(home)
+}
+
+fn targets() -> Result<Vec<(&'static str, PathBuf, &'static str)>, String> {
+    let home = user_home()?;
     let config = if cfg!(target_os = "macos") {
         home.join("Library/Application Support")
     } else if cfg!(windows) {
@@ -28,7 +39,14 @@ fn targets() -> Result<Vec<(&'static str, PathBuf, &'static str)>, String> {
     };
     let common = "mcpServers";
     Ok(vec![
-        ("codex", home.join(".codex/config.toml"), "mcp_servers"),
+        (
+            "codex",
+            std::env::var_os("CODEX_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".codex"))
+                .join("config.toml"),
+            "mcp_servers",
+        ),
         ("claude-code", home.join(".claude.json"), common),
         (
             "claude-desktop",
@@ -46,6 +64,17 @@ fn targets() -> Result<Vec<(&'static str, PathBuf, &'static str)>, String> {
             "zed",
             home.join(".config/zed/settings.json"),
             "context_servers",
+        ),
+        (
+            "antigravity",
+            home.join(".gemini/config/mcp_config.json"),
+            common,
+        ),
+        ("gemini", home.join(".gemini/settings.json"), common),
+        (
+            "opencode",
+            home.join(".config/opencode/opencode.json"),
+            "mcp.servers",
         ),
     ])
 }
@@ -109,13 +138,21 @@ fn patch(raw: &str, section: &str, entry: &Value, remove: bool) -> Result<(bool,
         } else {
             serde_json::from_str(raw).map_err(|_| "Malformed JSON. No changes made.")?
         };
-        let servers = root
-            .as_object_mut()
-            .ok_or("Expected a JSON object")?
-            .entry(section)
-            .or_insert(json!({}))
-            .as_object_mut()
-            .ok_or("Expected a server map")?;
+        if section == "mcp" && root["mcp"].get("servers").is_some() {
+            return Err("OpenCode 2 configuration detected. Use the v2 layout.".into());
+        }
+        if section == "mcp.servers" && root["mcp"].get("link").is_some() {
+            return Err("Legacy OpenCode Link entry found. Review the existing configuration before connecting.".into());
+        }
+        let mut node = &mut root;
+        for key in section.split('.') {
+            node = node
+                .as_object_mut()
+                .ok_or("Expected a JSON object")?
+                .entry(key)
+                .or_insert(json!({}));
+        }
+        let servers = node.as_object_mut().ok_or("Expected a server map")?;
         let had = servers.contains_key("link");
         if remove {
             servers.remove("link");
@@ -183,120 +220,529 @@ async fn verify(entry: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn run(
-    config: &Config,
-    action: &str,
-    chosen: &[String],
+#[derive(clap::Args, Debug, Default)]
+pub struct Setup {
+    /// Select clients interactively and review the plan before applying it
+    #[arg(long)]
+    pub(super) guided: bool,
+    /// OpenCode 2 uses mcp.servers. Choose v1 for the classic layout.
+    #[arg(long,value_parser=["v1","v2"])]
+    opencode_format: Option<String>,
+    /// Keep skills on the server. This is the default until a directory is chosen.
+    #[arg(long, conflicts_with = "sync_skills")]
+    on_demand: bool,
+    /// Confirm installation at this destination after reviewing --dry-run
+    #[arg(long)]
+    sync_skills: Option<PathBuf>,
+    /// Select a qualified skill. Repeat to include more.
+    #[arg(long, requires = "sync_skills")]
+    skill: Vec<String>,
+    /// Use managed links or portable copies for clients with a different skill root
+    #[arg(long,requires="sync_skills",value_parser=["auto","link","copy"])]
+    placement: Option<String>,
+    /// Authorize subsequent non-executable updates through the bridge
+    #[arg(long, requires = "sync_skills")]
+    watch_skills: bool,
+}
+fn ask(label: &str) -> Result<String, String> {
+    eprint!("{label} ");
+    std::io::stderr().flush().map_err(err)?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).map_err(err)?;
+    Ok(answer.trim().to_owned())
+}
+pub(super) fn guide(
+    c: &Config,
+    chosen: &mut Vec<String>,
     all: bool,
-    dry: bool,
-    profile: Option<String>,
-    transport: &str,
-) -> Result<Value, String> {
-    let exe = super::installed_executable().map_err(|e| e.to_string())?;
+    setup: &mut Setup,
+) -> Result<(), String> {
+    if !setup.guided {
+        return Ok(());
+    }
+    if let Some(r) = &c.remote {
+        eprintln!("Pairing {} at {} with profile {}", r.name, r.url, r.profile)
+    }
+    if !all && chosen.is_empty() {
+        let choices = targets()?
+            .into_iter()
+            .map(|(name, _, _)| name)
+            .collect::<Vec<_>>();
+        eprintln!("Available clients are {}", choices.join(", "));
+        *chosen = ask("Which clients should Link configure? Separate names with commas.")?
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
+    if c.remote.is_some() && !setup.on_demand && setup.sync_skills.is_none() {
+        let preferred = user_home()?.join(".agents/skills");
+        eprintln!(
+            "For local discovery the recommended directory is {}",
+            preferred.display()
+        );
+        let directory = ask(
+            "Enter a directory to install approved skills, or press Enter for on-demand reads.",
+        )?;
+        if !directory.is_empty() {
+            setup.sync_skills = Some(if directory == "~/.agents/skills" {
+                preferred
+            } else {
+                PathBuf::from(directory)
+            })
+        }
+    }
+    Ok(())
+}
+pub struct Plan<'a> {
+    pub action: &'a str,
+    pub chosen: &'a [String],
+    pub all: bool,
+    pub dry: bool,
+    pub profile: Option<String>,
+    pub transport: &'a str,
+    pub setup: &'a Setup,
+}
+#[derive(Serialize, Deserialize, Default, Clone)]
+struct Ownership {
+    clients: BTreeMap<String, Owned>,
+    roots: BTreeMap<PathBuf, BTreeSet<String>>,
+}
+#[derive(Serialize, Deserialize, Clone)]
+struct Owned {
+    #[serde(default)]
+    classic: bool,
+    path: PathBuf,
+    entry: Value,
+    remote: Option<String>,
+    original: Option<(PathBuf, String)>,
+    written: String,
+    root: Option<PathBuf>,
+    placements: Vec<placements::Placement>,
+}
+struct Change {
+    name: String,
+    path: PathBuf,
+    raw: Option<String>,
+    next: Option<String>,
+    entry: Value,
+    owned: Option<Owned>,
+    report: Value,
+}
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+fn read_file(path: &Path) -> Result<Option<String>, String> {
+    match path.symlink_metadata() {
+        Ok(m) if m.is_file() && m.len() <= 16 * 1024 * 1024 => fs::read_to_string(path)
+            .map(Some)
+            .map_err(|_| "Cannot read client configuration".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => Err("Refusing invalid or non-regular client configuration".into()),
+    }
+}
+fn contents(raw: &str, section: &str) -> Result<Option<Value>, String> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    if section == "mcp_servers" {
+        let doc = raw
+            .parse::<DocumentMut>()
+            .map_err(|_| "Malformed TOML. No changes made.")?;
+        let Some(server) = doc.get(section).and_then(|s| s.get("link")) else {
+            return Ok(None);
+        };
+        let Some(table) = server.as_table_like() else {
+            return Ok(Some(Value::Null));
+        };
+        let mut v = json!({});
+        for (k, item) in table.iter() {
+            v[k] = if let Some(s) = item.as_str() {
+                json!(s)
+            } else if let Some(array) = item.as_array() {
+                json!(array.iter().map(|v| v.as_str()).collect::<Vec<_>>())
+            } else {
+                Value::Null
+            };
+        }
+        return Ok(Some(v));
+    }
+    let doc: Value = serde_json::from_str(raw).map_err(|_| "Malformed JSON. No changes made.")?;
+    let Some(node) = section.split('.').try_fold(&doc, |n, k| n.get(k)) else {
+        return Ok(None);
+    };
+    Ok(node.get("link").cloned())
+}
+
+fn entry_for(id: &str, standard: &Value) -> Value {
+    if id == "opencode" {
+        let mut command = vec![standard["command"].clone()];
+        command.extend(standard["args"].as_array().unwrap().iter().cloned());
+        return json!({"type":"local","command":command});
+    }
+    let mut entry = standard.clone();
+    if id == "vscode" && entry["command"].is_string() {
+        entry["type"] = json!("stdio")
+    }
+    entry
+}
+fn entry(c: &Config, p: &Plan, dir: Option<&Path>) -> Result<Value, String> {
+    if let Some(profile) = &p.profile
+        && !crate::ids::validate_slug(profile)
+    {
+        return Err("Invalid profile".into());
+    }
+    if p.transport == "http" {
+        if c.remote.is_some() {
+            return Err(
+                "Remote pairing uses stdio. No credentials are exported to client config.".into(),
+            );
+        }
+        let port = super::daemon::read_service_record(c).map_or(c.port, |r| r.port);
+        return Ok(
+            json!({"url":format!("http://127.0.0.1:{port}/mcp{}",p.profile.as_ref().map(|s|format!("/{s}")).unwrap_or_default()),"bearer_token_env_var":"LINK_SERVER_TOKEN"}),
+        );
+    }
+    let exe = super::installed_executable().map_err(err)?;
+    let data = std::path::absolute(&c.data_dir).map_err(err)?;
     let mut args = vec![
         "--data-dir".to_string(),
-        config.data_dir.to_string_lossy().into_owned(),
-        "mcp".into(),
+        data.to_string_lossy().into_owned(),
     ];
-    if let Some(name) = profile.as_ref() {
-        if !crate::ids::validate_slug(name) {
-            return Err("Invalid profile".into());
-        }
-        args.extend(["--profile".into(), name.clone()]);
+    if c.key_storage != "auto" {
+        args.extend(["--key-storage".into(), c.key_storage.clone()])
     }
-    let mut result = Vec::new();
-    let targets = targets()?;
-    if chosen
+    let name = c.remote.as_ref().map_or("local", |r| r.name.as_str());
+    args.extend(["--remote".into(), name.into(), "mcp".into()]);
+    if let Some(r) = &c.remote
+        && p.profile.as_ref().is_some_and(|n| n != &r.profile)
+    {
+        return Err("Profile does not match the paired remote".into());
+    }
+    if let Some(s) = c.remote.as_ref().map(|r| &r.profile).or(p.profile.as_ref()) {
+        args.extend(["--profile".into(), s.clone()])
+    }
+    if p.setup.watch_skills
+        && let Some(dir) = dir
+    {
+        args.extend(["--sync-skills".into(), dir.to_string_lossy().into_owned()])
+    }
+    Ok(json!({"command":exe,"args":args}))
+}
+
+fn previous(owned: &Owned) -> Result<Option<String>, String> {
+    match &owned.original {
+        None => Ok(None),
+        Some((p, digest)) => {
+            let data = read_file(p)?.ok_or("Missing client backup")?;
+            if sha256_hex(data.as_bytes()) != *digest {
+                return Err("Client backup changed".into());
+            }
+            Ok(Some(data))
+        }
+    }
+}
+fn store(path: &Path, raw: Option<&str>) -> Result<(), String> {
+    if let Some(text) = raw {
+        private_write(path, text.as_bytes())
+    } else {
+        fs::remove_file(path).map_err(err)
+    }
+}
+async fn probe(entry: &Value) -> Result<(), String> {
+    tokio::time::timeout(Duration::from_secs(14), verify(entry))
+        .await
+        .map_err(|_| "Initialization timed out")?
+}
+
+pub async fn run(config: &Config, plan: Plan<'_>) -> Result<Value, String> {
+    let home = user_home()?;
+    let selection = targets()?;
+    let list = plan.action == "clients";
+    let remove = plan.action == "disconnect";
+    let write = !list && !plan.dry;
+    if !list && !plan.all && plan.chosen.is_empty() {
+        return Err("Specify --client NAME or --all".into());
+    }
+    if plan
+        .chosen
         .iter()
-        .any(|c| !targets.iter().any(|(n, _, _)| n == c))
+        .any(|client| !selection.iter().any(|(n, _, _)| n == client))
     {
         return Err("Unknown client. Use mlink clients.".into());
     }
-    for (id, path, section) in targets {
+    let root = plan
+        .setup
+        .sync_skills
+        .as_deref()
+        .map(std::path::absolute)
+        .transpose()
+        .map_err(err)?;
+    if root.is_some() && config.remote.is_none() {
+        return Err("Skill installation requires a named --remote".into());
+    }
+    let standard = entry(config, &plan, root.as_deref())?;
+    let client_dir = config.data_dir.join("client");
+    let _lock = if write {
+        Some(super::daemon::profile_lock(
+            &config.clone().with_data_dir(&client_dir),
+        )?)
+    } else {
+        None
+    };
+    let state_path = client_dir.join("managed.json");
+    let mut state = read_file(&state_path)?
+        .map(|s| serde_json::from_str::<Ownership>(&s))
+        .transpose()
+        .map_err(|_| "Invalid client ownership state")?
+        .unwrap_or_default();
+    let original = state.clone();
+    let remote = config.remote.as_ref().map(|v| v.name.clone());
+    let workspace = std::env::current_dir()
+        .map_err(err)?
+        .join(".agents/mcp_config.json");
+    let legacy = home.join(".gemini/antigravity/mcp_config.json");
+    let mut rows = vec![];
+    let mut changes = vec![];
+    for (id, path, section) in selection {
+        let classic = id == "opencode"
+            && if remove || list {
+                state.clients.get(id).is_some_and(|o| o.classic)
+            } else {
+                plan.setup.opencode_format.as_deref() == Some("v1")
+            };
+        let section = if classic { "mcp" } else { section };
         let detected = path.is_file()
-            || path.parent().is_some_and(|p| {
-                p.is_dir() && p != Path::new(&std::env::var_os("HOME").unwrap_or_default())
-            })
-            || id == "claude-code" && path.with_file_name(".claude").is_dir();
-        if action != "clients" && !(all && detected || chosen.iter().any(|c| c == id)) {
+            || path.parent().is_some_and(|p| p.is_dir() && p != home)
+            || id == "claude-code" && home.join(".claude").is_dir()
+            || id == "antigravity" && (legacy.exists() || workspace.exists());
+        if !list
+            && !(plan.all && (detected || state.clients.contains_key(id))
+                || plan.chosen.iter().any(|n| n == id))
+        {
             continue;
         }
-        if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
-            return Err("Refusing non-regular client configuration".into());
+        if plan.transport == "http" && id != "codex" {
+            return Err("HTTP setup supports local Codex only. Choose stdio.".into());
         }
-        let exists = path.is_file();
-        let raw = if exists {
-            fs::read_to_string(&path).map_err(|_| "Cannot read client configuration")?
-        } else {
-            String::new()
-        };
-        let mut entry = json!({"command":exe,"args":args});
-        if id == "vscode" {
-            entry["type"] = json!("stdio")
-        }
-        if transport == "http" {
-            if id != "codex" {
-                return Err(
-                    "Use stdio for this client. HTTP configuration is supported for Codex.".into(),
-                );
+        let mut report = json!({"client":id,"path":path,"detected":detected,"skillRoot":placements::destination(id,&home),"transport":plan.transport,"target":remote.as_deref().unwrap_or("local"),"managed":state.clients.contains_key(id)});
+        if id == "antigravity" {
+            if legacy.exists() {
+                report["legacy"] = json!(legacy)
             }
-            let port = super::daemon::read_service_record(config).map_or(config.port, |r| r.port);
-            entry = json!({"url":format!("http://127.0.0.1:{port}/mcp{}",profile.as_ref().map(|s|format!("/{s}")).unwrap_or_default()),"bearer_token_env_var":"LINK_SERVER_TOKEN"});
+            if workspace.exists() {
+                report["workspace"] = json!(workspace);
+                if !list
+                    && !remove
+                    && contents(&read_file(&workspace)?.unwrap_or_default(), section)?.is_some()
+                {
+                    return Err(
+                        "Workspace already defines link. Resolve its precedence before connecting."
+                            .into(),
+                    );
+                }
+            }
         }
-        let remove = action == "disconnect";
-        let (had, next) = match patch(&raw, section, &entry, remove) {
+        let raw = match read_file(&path) {
             Ok(v) => v,
-            Err(_) if action == "clients" => {
-                result.push(json!({"client":id,"path":path,"detected":detected,"invalid":true}));
+            Err(_) if list => {
+                report["invalid"] = json!(true);
+                rows.push(report);
                 continue;
             }
             Err(e) => return Err(e),
         };
-        let mut report = json!({"client":id,"path":path,"detected":detected,"connected":had});
-        if action != "clients" {
-            let changed = if remove { had } else { raw != next };
-            report["changed"] = json!(changed);
-            report["dryRun"] = json!(dry);
-            report["change"] = json!({"path":format!("{section}.link"),"operation":if remove{"remove"}else{"set"},"value":if remove{Value::Null}else{entry.clone()}});
-            if !dry {
-                if !remove {
-                    tokio::time::timeout(Duration::from_secs(10), verify(&entry))
-                        .await
-                        .map_err(|_| "Initialize timed out")??;
-                }
-                if changed {
-                    if exists {
-                        let backup = path.with_file_name(format!(
-                            "{}.link-{}.bak",
-                            path.file_name().unwrap().to_string_lossy(),
-                            chrono::Utc::now().timestamp_micros()
-                        ));
-                        private_write(&backup, raw.as_bytes())?;
-                        report["backup"] = json!(backup);
+        let text = raw.as_deref().unwrap_or("");
+        let desired = entry_for(id, &standard);
+        let (had, patched) = match patch(text, section, &desired, remove) {
+            Ok(v) => v,
+            Err(_) if list => {
+                report["invalid"] = json!(true);
+                rows.push(report);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        report["connected"] = json!(had);
+        if list {
+            rows.push(report);
+            continue;
+        }
+        let mut owned = state.clients.get(id).cloned();
+        if let Some(o) = &owned {
+            if o.path != path
+                || (remote.is_some() && remote != o.remote)
+                || (!remove && remote != o.remote && had)
+            {
+                return Err(format!(
+                    "The existing {id} setup belongs to another target. Disconnect it first."
+                ));
+            }
+            if had && contents(text, section)?.as_ref() != Some(&o.entry) {
+                return Err(format!(
+                    "{id} Link entry was edited outside Link. Preserving it."
+                ));
+            }
+            if !remove && o.root.is_some() && o.root != root {
+                return Err("Disconnect before changing a managed skill directory".into());
+            }
+        } else if had && !remove {
+            return Err(format!("{id} already has an unmanaged link entry"));
+        }
+        if !had && !remove {
+            owned = None
+        }
+        let next = if remove {
+            match &owned {
+                Some(o) if had && sha256_hex(text.as_bytes()) == o.written => previous(o)?,
+                Some(_) if had => Some(patched),
+                _ => raw.clone(),
+            }
+        } else if had && owned.as_ref().is_some_and(|s| s.entry == desired) {
+            raw.clone()
+        } else {
+            Some(patched)
+        };
+        if !remove && contents(next.as_deref().unwrap_or(""), section)?.as_ref() != Some(&desired) {
+            return Err("Cannot validate planned entry".into());
+        }
+        report["changed"] = json!(next != raw);
+        report["dryRun"] = json!(plan.dry);
+        report["change"] = json!({"path":format!("{section}.link"),"operation":if next==raw{"keep"}else if remove{"remove"}else{"set"},"value":if remove{Value::Null}else{desired.clone()}});
+        changes.push(Change {
+            name: id.into(),
+            path,
+            raw,
+            next,
+            entry: desired,
+            owned,
+            report,
+        });
+    }
+    if list {
+        return Ok(
+            json!({"clients":rows,"recommendedSkillRoot":home.join(".agents/skills"),"skillsDefault":"on-demand","next":"Preview with connect --remote NAME --client CLIENT --sync-skills DIR --dry-run"}),
+        );
+    }
+    if changes.is_empty() {
+        return Err("No selected clients were detected".into());
+    }
+    let mut placement =
+        placements::Plan::preview(config, &plan, &changes, &home, root.clone()).await?;
+    if !write {
+        return Ok(
+            json!({"clients":changes.into_iter().map(|c|c.report).collect::<Vec<_>>(),"skills":placement.summary()}),
+        );
+    }
+    if plan.setup.guided {
+        let details = json!({"clients":changes.iter().map(|c|&c.report).collect::<Vec<_>>(),"skills":placement.summary()});
+        eprintln!("{}", serde_json::to_string_pretty(&details).map_err(err)?);
+        if ask("Type yes to apply this plan.")? != "yes" {
+            return Ok(json!({"cancelled":true,"applied":false}));
+        }
+    }
+    let mut probe_entry = standard.clone();
+    if let Some(args) = probe_entry["args"].as_array_mut()
+        && let Some(i) = args.iter().position(|v| v == "--sync-skills")
+    {
+        args.truncate(i);
+    }
+    if !remove {
+        probe(&probe_entry).await?;
+    }
+    let mut written: Vec<usize> = vec![];
+    let transaction: Result<(), String> = async {
+        for (i, change) in changes.iter_mut().enumerate() {
+            if read_file(&change.path)? != change.raw {
+                return Err("Client configuration changed. Retry the plan.".into());
+            }
+            let mut original_backup = change.owned.as_ref().and_then(|o| o.original.clone());
+            if change.raw != change.next {
+                if let Some(old) = change.raw.as_deref() {
+                    let path = client_dir.join("backups").join(crate::ids::new_call_id());
+                    private_write(&path, old.as_bytes())?;
+                    change.report["backup"] = json!(path);
+                    if change.owned.is_none() {
+                        original_backup = Some((path, sha256_hex(old.as_bytes())))
                     }
-                    private_write(&path, next.as_bytes())?;
                 }
-                if !remove {
-                    let probe = tokio::time::timeout(Duration::from_secs(10), verify(&entry)).await;
-                    if !matches!(probe, Ok(Ok(()))) {
-                        if changed {
-                            if exists {
-                                private_write(&path, raw.as_bytes())?
-                            } else {
-                                fs::remove_file(&path).map_err(|e| e.to_string())?
-                            }
-                        }
-                        return Err("Handshake failed. Restored prior configuration.".into());
-                    }
-                    report["verified"] = json!(true);
+                store(&change.path, change.next.as_deref())?;
+                written.push(i);
+                if read_file(&change.path)? != change.next {
+                    return Err("Client write verification failed".into());
                 }
-                report["connected"] = json!(!remove);
+            }
+            if remove {
+                state.clients.remove(&change.name);
+            } else {
+                let mut item = change.owned.clone().unwrap_or_else(|| Owned {
+                    classic: change.name == "opencode"
+                        && plan.setup.opencode_format.as_deref() == Some("v1"),
+                    path: change.path.clone(),
+                    entry: change.entry.clone(),
+                    remote: remote.clone(),
+                    original: original_backup,
+                    written: String::new(),
+                    root: root.clone(),
+                    placements: vec![],
+                });
+                if let Some(prior) = &change.owned
+                    && change
+                        .raw
+                        .as_ref()
+                        .is_some_and(|s| sha256_hex(s.as_bytes()) != prior.written)
+                {
+                    // A sibling edit must survive the next disconnect too.
+                    let backup = client_dir.join("backups").join(crate::ids::new_call_id());
+                    let section = if item.classic {
+                        "mcp"
+                    } else {
+                        placements::section(&change.name)
+                    };
+                    let (_, preserved) =
+                        patch(change.raw.as_ref().unwrap(), section, &Value::Null, true)?;
+                    private_write(&backup, preserved.as_bytes())?;
+                    item.original = Some((backup, sha256_hex(preserved.as_bytes())));
+                }
+                item.written = sha256_hex(change.next.as_deref().unwrap().as_bytes());
+                item.entry = change.entry.clone();
+                item.root = root.clone();
+                state.clients.insert(change.name.clone(), item);
+                change.report["verified"] = json!(true);
+            }
+            change.report["connected"] =
+                json!(!remove || change.owned.is_none() && change.report["connected"] == true);
+        }
+        if !remove {
+            placement.apply(config, &mut state).await?;
+            probe(&probe_entry).await?;
+        }
+        private_write(&state_path, &serde_json::to_vec(&state).map_err(err)?)?;
+        Ok(())
+    }
+    .await;
+    if let Err(reason) = transaction {
+        let mut restored = placement.rollback().is_ok();
+        for i in written.into_iter().rev() {
+            let c = &changes[i];
+            if read_file(&c.path)? == c.next {
+                restored &= store(&c.path, c.raw.as_deref()).is_ok()
+            } else {
+                restored = false
             }
         }
-        result.push(report);
+        return Err(if restored {
+            format!("{reason}. Restored client configurations.")
+        } else {
+            "Setup interrupted. Existing edits were preserved. Check private client backups.".into()
+        });
     }
-    if action != "clients" && !all && chosen.is_empty() {
-        return Err("Specify --client NAME or --all".into());
+    if remove {
+        placements::remove(&original, &mut state)?;
+        private_write(&state_path, &serde_json::to_vec(&state).map_err(err)?)?;
     }
-    Ok(json!({"clients":result}))
+    Ok(
+        json!({"clients":changes.into_iter().map(|c|c.report).collect::<Vec<_>>(),"skills":placement.summary()}),
+    )
 }
