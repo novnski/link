@@ -134,7 +134,7 @@ impl Catalog {
     }
 }
 
-fn app_entry(
+pub(crate) fn app_entry(
     app: &str,
     name: &str,
     description: &str,

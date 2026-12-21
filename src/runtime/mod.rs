@@ -265,6 +265,7 @@ globalThis.__introspect_error = null;
 
 /// Runtime context supplied to an app tool execution.
 pub struct AppToolContext {
+    pub(crate) destinations: Option<std::collections::BTreeSet<String>>,
     pub(crate) metering: crate::limits::Network,
     pub access: Option<crate::engine::LinkEngine>,
     pub app_id: String,
@@ -351,6 +352,8 @@ pub fn execute_app_tool(
                     Some(h) => h.to_string(),
                     None => return json!({ "error": "URL has no host" }).to_string(),
                 };
+
+                if ac.destinations.as_ref().is_some_and(|hosts|!hosts.contains(&target_host.to_lowercase())){return json!({"error":"Destination outside reviewed package","networkRefused":true}).to_string()}
 
                 // Resolve secret handles in URL, headers, and body with host enforcement
 

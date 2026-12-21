@@ -153,6 +153,10 @@ Run `python3 tests/upstream_e2e.py target/debug/mlink target/upstream-e2e.json`.
 
 Run `python3 tests/limits_e2e.py target/debug/mlink target/limits-e2e.json`. The fixture compares provider counts for direct, batch, nested JavaScript and scheduled calls, pauses a write, holds a stream, injects Retry-After and repeated failures, checks an ambiguous commit and measures latency with and without tracing.
 
+## Verify reviewed packages, dependency withdrawal and Git pins
+
+Run `python3 tests/packages_e2e.py target/debug/mlink target/packages-e2e.json`. A disposable Git repository, two member accounts and a separate reviewer exercise pinned source, instruction and permission diffs, account isolation, transactional failure after staging and dependency withdrawal. The receipt contains a synthetic example package and two sanitized installation plans.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

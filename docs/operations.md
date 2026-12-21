@@ -311,6 +311,10 @@ Link rereads the authorized manifest before activating unattended downloads. It 
 
 For a stateless client, call the `skills` tool with `{"action":"status"}` to get the scoped digest and known revisions. Pass the previous result under `baseline` to `{"action":"diff"}` for additions, updates and removals. An invalid baseline or changed identity requires a full refresh. On any compatible MCP request put the previous digest under `params._meta["io.github.novnski.link/skills"].digest` to request a compact stale notice in the corresponding result metadata. A client supplying its full previous status can receive a bounded diff. The HTTP alternative uses `X-Link-Skills-Revision` and returns the current validator and `X-Link-Skills-Status`. Unnegotiated requests carry no skill catalog hint.
 
+## Private packages and Git imports
+
+Use the [package workflow](packages.md) to publish a reviewed script and skills to a specific audience, pin a release, obtain individual account consent or propose an immutable Git skill tree.
+
 ## Remote skill authoring
 
 Use `mlink skills push ./guide --create` to create a new standalone skill. Use `mlink skills pull guide --out ./copy/guide --revision "$digest"` to verify and extract into a new destination. An existing directory is never overwritten. Inspect drift with `mlink skills status ./guide` or `mlink skills diff ./guide`, then send a replacement with `mlink skills push ./guide --if-match "$etag"`. The revision pins the bytes, while the ETag protects a specific publication, including a rollback or tombstone.

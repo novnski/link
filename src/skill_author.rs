@@ -239,6 +239,24 @@ impl LinkEngine {
         if self.skill_preview(&d["input"])? != reviewed {
             return Err("Conflict: review outdated".into());
         }
-        self.registry(serde_json::from_value(d["input"].clone()).map_err(|_| "Invalid proposal")?)
+        let source = &d["preview"]["upstream"];
+        let provenance = if source["kind"] == "git" {
+            format!(
+                "git:{}:{}",
+                source["commit"].as_str().unwrap_or_default(),
+                source["subdir"].as_str().unwrap_or_default()
+            )
+        } else if let Some(origin) = source["source"].as_str() {
+            format!(
+                "upstream:{origin}:{}",
+                source["revision"].as_str().unwrap_or_default()
+            )
+        } else {
+            "directory".into()
+        };
+        self.registry_source(
+            serde_json::from_value(d["input"].clone()).map_err(|_| "Invalid proposal")?,
+            &provenance,
+        )
     }
 }

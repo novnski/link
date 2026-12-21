@@ -57,6 +57,7 @@ pub struct Command {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Policy {
+    pub(crate) packages: std::collections::BTreeSet<String>,
     pub binding: String,
     rules: Vec<Rule>,
 }
@@ -96,10 +97,13 @@ fn binding(c: &Connection, credential: &str) -> Result<String> {
 
 impl Policy {
     pub fn load(c: &Connection, a: &Actor) -> Result<Self> {
-        Ok(Self {
+        let mut view = Self {
+            packages: Default::default(),
             binding: binding(c, &a.credential_id)?,
             rules: rules(c, Some(a))?,
-        })
+        };
+        view.packages = crate::packages::installed(c, a, &view).map_err(err)?;
+        Ok(view)
     }
     fn matches(r: &Rule, kind: &str, target: &str) -> bool {
         if r.kind == kind && r.target == target {

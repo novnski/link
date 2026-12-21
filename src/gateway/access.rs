@@ -268,6 +268,7 @@ pub async fn guard(State(engine): State<LinkEngine>, mut req: Request, next: Nex
                         | "/v1/workspace"
                         | "/v1/audit"
                         | "/v1/limits"
+                        | "/v1/packages"
                 )
                 && p.strip_prefix("/mcp/") != Some(&actor.profile)
             {

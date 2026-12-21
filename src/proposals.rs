@@ -260,6 +260,9 @@ impl LinkEngine {
             return StatusCode::GONE.into_response();
         };
         let grant = d["kind"].as_str().unwrap_or_default();
+        if d["package"] == true && viewer.actor.is_none() && d["subject"] == "local" {
+            return StatusCode::FORBIDDEN.into_response();
+        }
         if !viewer.operator_for(grant)
             || viewer
                 .actor
@@ -327,6 +330,8 @@ impl LinkEngine {
         }
         let result = match grant {
             "connections" => self.apply_connection(&d).await,
+            "publish" if d["package"] == true => requester.release_package(&d),
+            "publish" if d["preview"]["upstream"]["kind"] == "git" => self.apply_skill(&d),
             "publish" if d["preview"]["upstream"].is_object() => {
                 crate::mcp::upstream::recheck(&requester, &d["preview"]["upstream"])
                     .await

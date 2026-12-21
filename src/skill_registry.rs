@@ -470,6 +470,9 @@ pub(crate) fn search(c: &Connection, query: &str) -> Result<Vec<Value>> {
 
 impl LinkEngine {
     pub fn registry(&self, request: Request) -> Result<Value> {
+        self.registry_source(request, "directory")
+    }
+    pub(crate) fn registry_source(&self, request: Request, source: &str) -> Result<Value> {
         if self.scope.is_some() {
             return Err("Forbidden: owner action".into());
         }
@@ -488,7 +491,7 @@ impl LinkEngine {
                 expected,
             } => {
                 let tree = validate(&name, files)?;
-                publish(&tx, &name, expected.as_deref(), Some(tree), "directory")?
+                publish(&tx, &name, expected.as_deref(), Some(tree), source)?
             }
             Request::Rollback {
                 name,

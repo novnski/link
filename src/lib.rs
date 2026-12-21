@@ -16,6 +16,7 @@ mod keys;
 mod limits;
 pub mod mcp;
 pub(crate) mod outbound;
+mod packages;
 pub mod policy;
 pub(crate) mod process_scope;
 pub mod profiles;

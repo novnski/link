@@ -796,6 +796,16 @@ def companions():
     for name, file, checks in [
         ("package-upgrade", "upgrade", ["passed"]),
         (
+            "private-packages",
+            "packages",
+            [
+                "git pinned despite branch movement",
+                "atomic activation and pin",
+                "two personal identities",
+                "lost dependency denies dependent execution",
+            ],
+        ),
+        (
             "work-limits",
             "limits",
             [

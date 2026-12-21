@@ -74,6 +74,8 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
+    /// Export, review, install or pin a private team package
+    Packages(crate::packages::Command),
     /// Inspect or manage shared budgets and opt-in redacted traces
     Limits(crate::limits::Command),
     /// Initialize or verify a persistent gateway on the private host
@@ -364,6 +366,8 @@ pub enum Commands {
 
 #[derive(Subcommand, Debug)]
 pub enum SkillAction {
+    /// Propose an exact Git skill tree for independent publication review
+    ImportGit(crate::packages::GitImport),
     /// Preview, install or check a managed skill directory from a paired gateway
     Sync(sync::Options),
     /// Watch a previously approved managed skill directory
@@ -424,7 +428,8 @@ impl SkillAction {
     fn request(self) -> Result<crate::skill_registry::Request, String> {
         use crate::skill_registry::{self, Request as R};
         Ok(match self {
-            Self::Watch(_)
+            Self::ImportGit(_)
+            | Self::Watch(_)
             | Self::Sync(_)
             | Self::Push { .. }
             | Self::Pull { .. }
@@ -788,6 +793,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                     | Commands::BrowserLogin
                     | Commands::Audit(_)
                     | Commands::Limits(_)
+                    | Commands::Packages(_)
                     | Commands::Workspace(_)
             ) {
                 return Err("Paired device cannot use this operator command. Choose --remote local explicitly.".into());
@@ -808,6 +814,18 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                 return Ok(());
             }
         }
+    }
+    if let Commands::Packages(p) = command {
+        print_json(&crate::packages::run(&config, p).await?);
+        return Ok(());
+    }
+    if let Commands::Skills {
+        action: Some(SkillAction::ImportGit(p)),
+        ..
+    } = command
+    {
+        print_json(&crate::packages::import_git(&config, p).await?);
+        return Ok(());
     }
     if let Commands::Skills {
         action: Some(SkillAction::Watch(options)),

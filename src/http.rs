@@ -36,6 +36,12 @@ pub fn build_router(engine: LinkEngine) -> Router {
         .route("/v1/audit", get(crate::audit::handler))
         .route("/v1/limits", post(crate::limits::api))
         .route(
+            "/v1/packages",
+            post(crate::packages::api).layer(axum::extract::DefaultBodyLimit::max(
+                crate::skill_registry::HTTP_LIMIT,
+            )),
+        )
+        .route(
             "/v1/bindings",
             post(
                 |State(e): State<LinkEngine>, Json(input): Json<Value>| async move {

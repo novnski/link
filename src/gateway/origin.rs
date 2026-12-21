@@ -123,6 +123,7 @@ pub fn public_route(req: &Request) -> bool {
                 | "/v1/workspace"
                 | "/v1/audit"
                 | "/v1/limits"
+                | "/v1/packages"
         )
         || (req.method() == Method::GET
             && (matches!(

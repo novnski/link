@@ -142,6 +142,9 @@ jobs:
       - name: Verify isolation under saturation and ambiguous outcomes
         if: runner.os != 'Windows'
         run: python tests/limits_e2e.py target/debug/mlink target/limits-e2e.json
+      - name: Verify reviewed packages, dependency withdrawal and Git pins
+        if: runner.os != 'Windows'
+        run: python tests/packages_e2e.py target/debug/mlink target/packages-e2e.json
       - name: Save sanitized end-to-end receipts
         if: always()
         uses: actions/upload-artifact@v4

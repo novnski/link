@@ -564,6 +564,7 @@ impl LinkEngine {
             .get_app(id_or_slug)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("App '{id_or_slug}' not found"))?;
+        crate::packages::enforce_immutable(&app)?;
         if app.kind != "script" {
             return Err(format!(
                 "App '{}' is of kind '{}' and does not support source commits",
@@ -626,6 +627,7 @@ impl LinkEngine {
             .get_app(id_or_slug)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("App '{id_or_slug}' not found"))?;
+        crate::packages::enforce_immutable(&app)?;
         if app.kind != "script" {
             return Err(format!(
                 "App '{}' is of kind '{}' and does not require script deploy",
@@ -724,6 +726,7 @@ impl LinkEngine {
             .get_app(id_or_slug)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("App '{id_or_slug}' not found"))?;
+        crate::packages::enforce_immutable(&app)?;
         let dep = self
             .db
             .get_deployment(dep_id)
@@ -774,6 +777,7 @@ impl LinkEngine {
             .get_app(id_or_slug)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("App '{id_or_slug}' not found"))?;
+        crate::packages::enforce_immutable(&app)?;
         let files = self
             .db
             .get_head_source_files(&app)
@@ -790,6 +794,7 @@ impl LinkEngine {
             .get_app(id_or_slug)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("App '{id_or_slug}' not found"))?;
+        crate::packages::enforce_immutable(&app)?;
         if app.kind == "builtin" {
             return Err("Cannot delete the built-in Link app".to_string());
         }
@@ -2840,6 +2845,7 @@ impl LinkEngine {
             .get_active_source_files(app)
             .map_err(|e| e.to_string())?;
         let app_ctx = Arc::new(AppToolContext {
+            destinations: crate::packages::destinations(app),
             metering: crate::limits::Network::new(self, app, tool_name),
             app_id: self.state_id(&app.id)?,
             access: self.actor.as_ref().map(|_| self.clone()),
@@ -2946,6 +2952,7 @@ impl LinkEngine {
             .get_active_source_files(&app)
             .map_err(|e| e.to_string())?;
         let app_ctx = Arc::new(AppToolContext {
+            destinations: crate::packages::destinations(&app),
             metering: crate::limits::Network::new(
                 self,
                 &app,

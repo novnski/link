@@ -201,6 +201,15 @@ impl LinkEngine {
             })
     }
     pub(crate) fn profile_includes(&self, app: &AppRecord, tool: Option<&str>) -> bool {
+        if crate::packages::managed(app)
+            && self.scope.is_some()
+            && self
+                .actor
+                .as_ref()
+                .is_none_or(|a| !a.policy.packages.contains(&app.id))
+        {
+            return false;
+        }
         self.scope.as_ref().is_none_or(|s| {
             app.kind != "builtin"
                 && s.allow.iter().any(|m| {
