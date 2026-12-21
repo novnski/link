@@ -11,11 +11,13 @@ pub enum AuthAction {
         #[arg(long)]
         json: bool,
     },
-    /// Renew credentials or launch the provider on the gateway machine.
+    /// Renew silently or request a browser handoff.
     Refresh {
         connection: String,
         #[arg(long, conflicts_with = "silent")]
         browser: bool,
+        #[arg(long, conflicts_with_all=["browser","silent"])]
+        link: bool,
         #[arg(long)]
         silent: bool,
         #[arg(long)]
@@ -54,13 +56,16 @@ pub async fn auth(config: &Config, base: &str, action: AuthAction) -> Result<(),
         AuthAction::Refresh {
             connection,
             browser,
+            link,
             silent,
             wait,
             json,
         } => (
             "refresh",
             Some(connection),
-            if silent {
+            if link {
+                "link"
+            } else if silent {
                 "silent"
             } else if browser {
                 "browser"
@@ -108,6 +113,9 @@ pub async fn auth(config: &Config, base: &str, action: AuthAction) -> Result<(),
                 .into());
         }
         rows = vec![result["data"].clone()];
+        if wait && let Some(url) = rows[0]["authUrl"].as_str() {
+            eprintln!("Open {url}")
+        }
         while wait && rows[0]["pendingUntil"].is_string() {
             let after = data["revision"].as_str().unwrap_or_default();
             let mut status =
@@ -148,7 +156,9 @@ pub async fn auth(config: &Config, base: &str, action: AuthAction) -> Result<(),
             if let Some(exp) = row["expiresAt"].as_str() {
                 println!("  Token expires    {exp}");
             }
-            if row["pendingUntil"].is_string() {
+            if let Some(url) = row["authUrl"].as_str() {
+                println!("  Open {url}")
+            } else if row["pendingUntil"].is_string() {
                 println!(
                     "  Complete sign-in on the machine running Link. Check mlink auth status for the result."
                 );

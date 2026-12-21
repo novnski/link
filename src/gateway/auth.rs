@@ -1,5 +1,6 @@
 //! Only the running gateway handles browser callbacks and credential rotation.
 use super::*;
+pub(crate) mod remote;
 use chrono::{DateTime, SecondsFormat, Utc};
 use oauth2::{
     AuthType, AuthUrl, ClientId, CsrfToken, EndpointNotSet, EndpointSet, PkceCodeChallenge,
@@ -83,6 +84,9 @@ fn iso(time: Option<i64>) -> Value {
     )
 }
 pub fn validate(g: &Grant) -> Result<()> {
+    validate_for(g, None)
+}
+pub(crate) fn validate_for(g: &Grant, config: Option<&crate::config::Config>) -> Result<()> {
     let issuer = Url::parse(&g.issuer).map_err(|_| "invalid_issuer")?;
     let exceptions = std::env::var("LINK_OAUTH_ENDPOINTS")
         .ok()
@@ -102,6 +106,9 @@ pub fn validate(g: &Grant) -> Result<()> {
             return Err("invalid_provider".into());
         }
     }
+    if config.is_some_and(|c| remote::matches(g, c)) {
+        return Ok(());
+    }
     let redirect = Url::parse(&g.redirect).map_err(|_| "invalid_redirect")?;
     if redirect.scheme() != "http"
         || !matches!(
@@ -119,8 +126,8 @@ pub fn validate(g: &Grant) -> Result<()> {
     }
     Ok(())
 }
-fn client(g: &Grant) -> Result<OAuth> {
-    validate(g)?;
+fn client(g: &Grant, c: &crate::config::Config) -> Result<OAuth> {
+    validate_for(g, Some(c))?;
     Ok(BasicClient::new(ClientId::new(g.client.clone()))
         .set_auth_uri(AuthUrl::new(g.authorize.clone()).map_err(err)?)
         .set_token_uri(TokenUrl::new(g.token.clone()).map_err(err)?)
@@ -181,9 +188,12 @@ impl LinkEngine {
         self.selected(&json!({"address":address}))
     }
     pub fn refresh_status(&self, c: &Connection) -> Value {
+        let remote = self.remote_pending(c);
         let flows = self.gateway.auth.flows.lock().unwrap();
         let flow = flows.get(&c.address);
-        let status = if let Some(f) = flow {
+        let status = if remote.is_some() {
+            "waiting_for_browser"
+        } else if let Some(f) = flow {
             f.phase
         } else if c.method.is_none() {
             "unavailable"
@@ -205,9 +215,9 @@ impl LinkEngine {
         };
         json!({"address":c.address,"method":c.method,"canRefresh":c.method.is_some(),
       "canRefreshSilently":c.renewable&&!c.reauth,"state":status,"expiresAt":iso(c.expires_at),
-      "pendingUntil":iso(flow.map(|f|f.until)),"lastRefreshedAt":c.receipt["lastRefreshedAt"],
+      "pendingUntil":iso(remote.or_else(||flow.map(|f|f.until))),"lastRefreshedAt":c.receipt["lastRefreshedAt"],
       "lastVerifiedAt":c.receipt["lastVerifiedAt"],"lastMethod":c.receipt["lastMethod"],
-      "lastAttemptAt":c.receipt["lastAttemptAt"],"lastFailure":if flow.is_some(){Value::Null}else{c.receipt["lastFailure"].clone()}})
+      "lastAttemptAt":c.receipt["lastAttemptAt"],"lastFailure":if remote.is_some() || flow.is_some(){Value::Null}else{c.receipt["lastFailure"].clone()}})
     }
     fn finish(
         &self,
@@ -297,7 +307,7 @@ impl LinkEngine {
         {
             let grant: Grant =
                 serde_json::from_value(metadata.clone()).map_err(|_| "invalid_public_client")?;
-            validate(&grant)?;
+            validate_for(&grant, Some(&self.config))?;
             if grant.resource.as_deref() != private.config["endpoint"].as_str() {
                 return Err("invalid_resource_binding".into());
             }
@@ -329,7 +339,7 @@ impl LinkEngine {
             if Url::parse(&g.redirect).ok().and_then(|u| u.port()) != Some(self.config.port) {
                 return self.finish(c, &id, Err("callback_port_mismatch".into()));
             }
-            let oauth = match client(g) {
+            let oauth = match client(g, &self.config) {
                 Ok(v) => v,
                 Err(_) => return self.finish(c, &id, Err("invalid_provider".into())),
             };
@@ -376,6 +386,9 @@ impl LinkEngine {
             });
             return Ok(());
         }
+        if self.config.public_origin.is_some() {
+            return self.finish(c, &id, Err("local_helper_unavailable".into()));
+        }
         let h = p.helper.ok_or("helper_missing")?;
         self.gateway.sessions.invalidate(&c.address);
 
@@ -414,10 +427,16 @@ impl LinkEngine {
             return Err("unexpected_field".into());
         }
         let selected = self.selected(input)?;
+        if !self.can_refresh(&selected) {
+            return Err("account_owner_required".into());
+        }
         let key = self.gateway.auth.lock(&selected.address);
         let guard = key.lock().await;
         let mut c = self.latest(&selected.address)?;
         if action == "cancel" {
+            if self.cancel_handoff(&c)? {
+                return Ok(self.refresh_status(&c));
+            }
             let id = {
                 let mut flows = self.gateway.auth.flows.lock().unwrap();
                 let f = flows.get_mut(&c.address).ok_or("nothing_pending")?;
@@ -435,6 +454,22 @@ impl LinkEngine {
                 .get("mode")
                 .map(|m| m.as_str().unwrap_or(""))
                 .unwrap_or("auto");
+            if self.config.public_origin.is_some() && c.method.as_deref() == Some("oauth") {
+                if matches!(mode, "browser" | "link")
+                    || mode == "auto" && (c.reauth || !c.renewable)
+                {
+                    return self.sign_in_link(&c);
+                }
+                if mode == "auto" && c.generation == selected.generation {
+                    return match self.start_refresh(&mut c, "silent").await {
+                        Ok(()) => Ok(self.refresh_status(&c)),
+                        Err(reason) if reason == "sign_in_required" => {
+                            self.sign_in_link(&self.latest(&selected.address)?)
+                        }
+                        Err(reason) => Err(reason),
+                    };
+                }
+            }
             if !matches!(mode, "silent" | "browser" | "auto") {
                 return Err("invalid_mode".into());
             }
@@ -466,7 +501,13 @@ impl LinkEngine {
             if latest.generation == c.generation {
                 self.start_refresh(&mut latest, "silent")
                     .await
-                    .map_err(|_| "oauth_reauth_required")?;
+                    .map_err(|e| {
+                        if e == "sign_in_required" {
+                            "oauth_reauth_required".into()
+                        } else {
+                            e
+                        }
+                    })?;
             }
             return Ok(latest);
         }

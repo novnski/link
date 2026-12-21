@@ -76,6 +76,8 @@ impl LinkEngine {
             if m["issuer"] != issuer {
                 return Err("issuer_mismatch".into());
             }
+            options["requireIssuer"] =
+                json!(m["authorization_response_iss_parameter_supported"] == true);
             options["authorize"] = json!(text(&m, "authorization_endpoint")?);
             options["token"] = json!(text(&m, "token_endpoint")?);
             if !options["client"].is_string() {
@@ -97,7 +99,7 @@ impl LinkEngine {
         }
         let g: Grant =
             serde_json::from_value(options.clone()).map_err(|_| "invalid_oauth_client")?;
-        auth::validate(&g)?;
+        auth::validate_for(&g, Some(&self.config))?;
         if let Some(endpoint) = g.setting("revocationEndpoint") {
             same_origin(&g.issuer, endpoint)?
         }
@@ -121,7 +123,7 @@ impl LinkEngine {
         g: &Grant,
         code: Option<(&str, &str)>,
     ) -> Result<BasicTokenResponse> {
-        auth::validate(g)?;
+        auth::validate_for(g, Some(&self.config))?;
         let mut form = BTreeMap::new();
         if let Some((code, proof)) = code {
             form.insert("grant_type".into(), "authorization_code".into());

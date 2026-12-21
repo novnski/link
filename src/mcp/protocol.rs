@@ -31,7 +31,11 @@ async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
     if super::modern::selected(&req) {
         return super::modern::handle(engine, req).await;
     }
-    dispatch_checked(engine, req).await
+    let mut packet = dispatch_checked(engine, req).await?;
+    if let Some(hint) = engine.consent_hint(&packet["result"]["structuredContent"]) {
+        packet["result"]["_meta"]["link/consent"] = hint;
+    }
+    Some(packet)
 }
 
 pub(super) async fn dispatch_checked(engine: &LinkEngine, req: Value) -> Option<Value> {

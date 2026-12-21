@@ -21,6 +21,7 @@ pub fn routes() -> Router<LinkEngine> {
  .route("/api/gateway/auth/refresh",post(refresh))
  .route("/api/gateway/auth/cancel",post(cancel))
  .route("/api/oauth/callback",get(callback))
+ .route("/api/oauth/callback/{issuer}",get(callback))
  .route("/api/oauth/connected",get(||async{"Connected. You can close this tab and return to Link."}))
  .route("/api/oauth/failed",get(||async{"Sign-in did not complete. Return to Link to try again."}))
 }
@@ -68,6 +69,7 @@ async fn discover(State(e): State<LinkEngine>, Json(args): Json<Value>) -> Json<
 }
 async fn status(
     State(e): State<LinkEngine>,
+    who: Option<axum::Extension<crate::workspace::Actor>>,
     Query(params): Query<BTreeMap<String, String>>,
 ) -> Json<Value> {
     let mut rx = e.gateway.auth.revision.subscribe();
@@ -77,15 +79,35 @@ async fn status(
     {
         let _ = tokio::time::timeout(Duration::from_secs(20), rx.changed()).await;
     }
+    let e = match who {
+        None => e,
+        Some(axum::Extension(a)) => match e.acting(a) {
+            Ok(v) if v.revalidate().is_ok() => v,
+            _ => return Json(failure("inactive_identity")),
+        },
+    };
     let rows = e
         .connections()
         .unwrap_or_default()
         .iter()
+        .filter(|c| e.can_refresh(c))
         .map(|c| e.refresh_status(c))
         .collect::<Vec<_>>();
     Json(json!({"revision":rx.borrow().clone(),"connections":rows}))
 }
-async fn action(e: LinkEngine, op: &'static str, payload: Value) -> Json<Value> {
+async fn action(
+    e: LinkEngine,
+    who: Option<axum::Extension<crate::workspace::Actor>>,
+    op: &'static str,
+    payload: Value,
+) -> Json<Value> {
+    let e = match who {
+        None => e,
+        Some(axum::Extension(a)) => match e.acting(a) {
+            Ok(v) => v,
+            Err(_) => return Json(failure("inactive_identity")),
+        },
+    };
     let res = tokio::spawn(async move { e.auth_action(op, &payload).await }).await;
     Json(match res {
         Ok(Ok(data)) => json!({"ok":true,"data":data}),
@@ -93,11 +115,19 @@ async fn action(e: LinkEngine, op: &'static str, payload: Value) -> Json<Value> 
         Err(_) => failure("refresh_unavailable"),
     })
 }
-async fn refresh(State(e): State<LinkEngine>, Json(args): Json<Value>) -> Json<Value> {
-    action(e, "refresh", args).await
+async fn refresh(
+    State(e): State<LinkEngine>,
+    who: Option<axum::Extension<crate::workspace::Actor>>,
+    Json(args): Json<Value>,
+) -> Json<Value> {
+    action(e, who, "refresh", args).await
 }
-async fn cancel(State(e): State<LinkEngine>, Json(args): Json<Value>) -> Json<Value> {
-    action(e, "cancel", args).await
+async fn cancel(
+    State(e): State<LinkEngine>,
+    who: Option<axum::Extension<crate::workspace::Actor>>,
+    Json(args): Json<Value>,
+) -> Json<Value> {
+    action(e, who, "cancel", args).await
 }
 async fn callback(
     State(e): State<LinkEngine>,
@@ -113,9 +143,17 @@ async fn callback(
         url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
             .into_owned()
             .collect();
-    let ok = tokio::spawn(async move { e.oauth_callback(&host, &args).await.is_ok() })
-        .await
-        .unwrap_or(false);
+    let ok = tokio::spawn(async move {
+        if e.config.public_origin.is_some() && headers.get("x-forwarded-proto").is_some() {
+            e.remote_callback(&format!("https://{host}{}", uri.path()), &headers, &args)
+                .await
+                .is_ok()
+        } else {
+            e.oauth_callback(&host, &args).await.is_ok()
+        }
+    })
+    .await
+    .unwrap_or(false);
     Redirect::to(if ok {
         "/api/oauth/connected"
     } else {

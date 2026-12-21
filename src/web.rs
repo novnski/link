@@ -10,7 +10,7 @@ use std::collections::HashMap;
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -123,6 +123,12 @@ pub async fn serve(e: LinkEngine, req: Request, external: bool) -> Response {
             .is_some_and(|v| v != format!("http://{expected}").as_str())
     {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if path.starts_with("/oauth/start/") {
+        if !external {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        return e.start_page(req).await;
     }
     if path == "/session" {
         if !external || !e.shared() {
@@ -285,6 +291,18 @@ pub async fn serve(e: LinkEngine, req: Request, external: bool) -> Response {
         }
     } else {
         if let Some(address) = d["oauth"].as_str() {
+            if external {
+                let Ok(v) = e
+                    .auth_action("refresh", &json!({"address":address,"mode":"link"}))
+                    .await
+                else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                let Some(url) = v["authUrl"].as_str() else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                return axum::response::Redirect::to(url).into_response();
+            }
             return if e
                 .auth_action("refresh", &json!({"address":address,"mode":"browser"}))
                 .await

@@ -117,6 +117,16 @@ A human device with an explicit `admin audit` allow can read `GET /v1/audit` ove
 
 At most 50,000 events are kept. Entries over 90 days old are excluded from export and purged on the next write. There is no external retry queue. Enrollment, role and policy changes, connection changes and skill publication write audit entries in the same database transaction. If storage fails, those changes roll back. A tool must record an attempt before execution. A missing final record or an unknown result requires checking the upstream before retrying a write. Export before restoring an earlier backup. Workspace audit is operational history and does not provide tamper-proof external storage.
 
+## Reconnect a provider remotely
+
+For an HTTPS gateway use `mlink auth refresh NAME --link` or call `coreTools.connections.refreshToken` with mode `link` on an authorized management connection. The default auto mode first tries silent renewal when possible. A revoked grant requires fresh consent. An unavailable provider can be retried later. Use `mlink auth status NAME --json`, `--wait` on refresh, and `mlink auth cancel NAME` for status and cancellation. Treat the displayed URL as private.
+
+Register the gateway's exact redirect at the issuer. When issuer metadata declares the authorization response issuer parameter, use `/api/oauth/callback` and require the matching issuer on return. Without that support, use the issuer-specific callback suffix shown during discovery. Do not substitute a different host, port or path. Configure each personal saved OAuth connection with its own `accountOwner` member and give that member access to the relevant profile and saved grant. An unset owner means the local operator.
+
+The proxy must forward the sign-in page, callback and completion routes. In a workspace first sign into Link in the browser that will complete the provider dialog. Only the explicit confirmation starts PKCE. The callback requires the same browser and valid account binding. A ten-minute handoff survives a normal restart. Cancellation, replacing a connection or removing privileges invalidates it. After additional scope approval, check status and decide whether it is safe to retry. No business operation is automatically replayed.
+
+A capable modern client receives an input-required URL. With legacy native elicitation Link uses the client's declared URL support. Other clients get a link and status. Opening or accepting a link does not establish a grant. Keep the exchange, PKCE verifier, cookies and returned codes out of chat, diagnostics and proxy logs.
+
 ## Standalone skills
 
 Start with a folder named after the skill. It must contain a UTF-8 SKILL.md with [Agent Skills frontmatter](https://agentskills.io/specification) and instructions. Publish from the local owner account. The registry is private. Named profiles cannot use its administration route. Existing `mlink skills --app example --name guide` and `mlink skills --name execute` keep their meanings.

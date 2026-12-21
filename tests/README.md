@@ -85,6 +85,10 @@ Run `python3 tests/review_e2e.py target/debug/mlink target/review-e2e.json`. The
 
 Run `python3 tests/mcp_versions_e2e.py target/debug/mlink target/mcp-versions-e2e.json`. The journey interleaves HTTP and stdio clients, issues two rounds of input, checks replay and header errors, and records actual writes. For an independent client, run `npm install --prefix target/shared/sdk --ignore-scripts --no-save --no-package-lock @modelcontextprotocol/client@2.6.0` then repeat the Python command with `--sdk` under Node 22 or newer. The SDK is a disposable test dependency and is not required to run Link.
 
+## Verify remote provider consent
+
+Run `python3 tests/remote_auth_e2e.py target/debug/mlink target/remote-auth-e2e.json`. The synthetic provider checks PKCE, issuer and resource binding, single-use callback recovery, rotation, denial, a requested scope change and no replay. Two enrolled clients use one account while another member remains excluded.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

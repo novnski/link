@@ -105,7 +105,10 @@ impl PublicOrigin {
 }
 
 pub fn browser_path(path: &str) -> bool {
-    path == "/session" || path.starts_with("/approve/") || path.starts_with("/connect/")
+    path == "/session"
+        || path.starts_with("/oauth/start/")
+        || path.starts_with("/approve/")
+        || path.starts_with("/connect/")
 }
 
 pub fn public_route(req: &Request) -> bool {
@@ -113,7 +116,15 @@ pub fn public_route(req: &Request) -> bool {
     matches!(
         path,
         "/v1/pair" | "/v1/me" | "/v1/browser-login" | "/v1/workspace" | "/v1/audit"
-    ) || (req.method() == Method::GET && path == "/health")
+    ) || (req.method() == Method::GET
+        && (matches!(
+            path,
+            "/health" | "/api/oauth/callback" | "/api/oauth/failed" | "/api/oauth/connected"
+        ) || path.starts_with("/api/oauth/callback/")))
+        || matches!(
+            path,
+            "/api/gateway/auth/status" | "/api/gateway/auth/refresh" | "/api/gateway/auth/cancel"
+        )
         || browser_path(path)
         || path == "/mcp"
         || path

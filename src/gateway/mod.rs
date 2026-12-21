@@ -143,7 +143,7 @@ pub fn builtins() -> Vec<DiscoveredTool> {
     ] {
         let mut properties = json!({"address":{"type":"string","description":"Exact tools.integration.owner.connection address or unique integration slug"},"integration":{"type":"string"},"owner":{"type":"string"},"name":{"type":"string"}});
         if name.ends_with("refreshToken") {
-            properties["mode"] = json!({"enum":["auto","browser","silent"]});
+            properties["mode"] = json!({"enum":["auto","browser","silent","link"]});
         }
         if name.ends_with("list") {
             properties["verbose"] = json!({"type":"boolean"});
@@ -282,17 +282,22 @@ impl LinkEngine {
     ) -> Result<ToolExecOutcome> {
         let path = format!("tools.{slug}.{tool}");
         let (connection, upstream, policy) = self.binding(&path)?;
-        if self.actor.is_some()
-            && !self
-                .provider_catalog(&connection)
-                .await?
-                .iter()
-                .any(|t| t["name"] == upstream)
-        {
-            return Err("Operation unavailable to this account".into());
-        }
         if policy == "block" {
             return Ok(ToolExecOutcome::Completed(failure("policy_denied")));
+        }
+        if self.actor.is_some() {
+            let visible = match self.provider_catalog(&connection).await {
+                Ok(visible) => visible,
+                Err(message) if message == "oauth_reauth_required" => {
+                    let mut result = failure(&message);
+                    self.add_consent(&connection, &mut result)?;
+                    return Ok(ToolExecOutcome::Completed(result));
+                }
+                Err(error) => return Err(error),
+            };
+            if !visible.iter().any(|t| t["name"] == upstream) {
+                return Err("Operation unavailable to this account".into());
+            }
         }
         let changed=self.db.lock().query_row("SELECT EXISTS(SELECT 1 FROM tool_review WHERE path=? AND approved_schema_hash!=current_hash)",[&path],|r|r.get::<_,bool>(0)).map_err(err)?;
         if changed && !explicit {
@@ -326,7 +331,14 @@ impl LinkEngine {
             }
             Ok(data) => json!({"ok":true,"data":data}),
             Err(message) if message.starts_with("insufficient_scope:") => {
-                self.missing_scope(&connection, &message[19..])?
+                let mut v = self.missing_scope(&connection, &message[19..])?;
+                self.add_consent(&connection, &mut v)?;
+                v
+            }
+            Err(message) if message == "oauth_reauth_required" => {
+                let mut v = failure(&message);
+                self.add_consent(&connection, &mut v)?;
+                v
             }
             Err(message) => failure(&message),
         }))

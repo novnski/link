@@ -160,6 +160,12 @@ fn resume(engine: &LinkEngine, req: &Value) -> Result<Value, Value> {
     if !engine.claim_page(&path) {
         return Err(invalid());
     }
+    if let Some(address) = saved["authorization"].as_str() {
+        let status = engine.consent_status(address).map_err(|_| invalid())?;
+        return Ok(
+            json!({"jsonrpc":"2.0","id":id,"result":{"resultType":"complete","content":[{"type":"text","text":status.to_string()}],"structuredContent":status}}),
+        );
+    }
     Ok(
         json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"resume","arguments":{"requestId":saved["request"],"response":answer}}}),
     )
@@ -178,7 +184,11 @@ pub async fn handle(engine: &LinkEngine, req: Value) -> Option<Value> {
     } else {
         req.clone()
     };
-    let mut result = super::protocol::dispatch_checked(engine, packet).await?;
+    let mut result = if packet.get("method").is_none() && packet.get("result").is_some() {
+        packet
+    } else {
+        super::protocol::dispatch_checked(engine, packet).await?
+    };
     if result.get("result").is_none() {
         return Some(result);
     }
@@ -187,6 +197,16 @@ pub async fn handle(engine: &LinkEngine, req: Value) -> Option<Value> {
     let form = caps.is_object()
         && (caps.get("form").is_some() || caps.as_object().is_some_and(|v| v.is_empty()));
     if req["method"] == "tools/call"
+        && caps["url"].is_object()
+        && let Some(hint) = engine.consent_hint(data)
+    {
+        let key = crate::ids::new_call_id();
+        let state = json!({"authorization":hint["address"],"bind":signature(engine,&req),"key":key,"original":req["id"]});
+        let Ok(opaque) = engine.handle("input", state, 600000) else {
+            return Some(problem(&req["id"], -32603, "Cannot retain sign-in state"));
+        };
+        result["result"] = json!({"resultType":"input_required","requestState":opaque,"inputRequests":{(key):{"method":"elicitation/create","params":{"mode":"url","message":hint["message"],"url":hint["url"]}}}});
+    } else if req["method"] == "tools/call"
         && form
         && data["elicitation"]["mode"] == "form"
         && (engine.actor.is_none() || data["status"] == "input-required")

@@ -205,6 +205,10 @@ pub async fn guard(State(engine): State<LinkEngine>, mut req: Request, next: Nex
                 | "/api/oauth/connected"
                 | "/api/oauth/failed"
         );
+    let public = public
+        || external
+            && req.method() == "GET"
+            && req.uri().path().starts_with("/api/oauth/callback/");
     let pairing = req.method() == axum::http::Method::POST && req.uri().path() == "/v1/pair";
     if !public
         && !pairing
@@ -221,7 +225,14 @@ pub async fn guard(State(engine): State<LinkEngine>, mut req: Request, next: Nex
             let p = req.uri().path();
             if !matches!(
                 p,
-                "/mcp" | "/v1/me" | "/v1/browser-login" | "/v1/workspace" | "/v1/audit"
+                "/mcp"
+                    | "/api/gateway/auth/status"
+                    | "/api/gateway/auth/refresh"
+                    | "/api/gateway/auth/cancel"
+                    | "/v1/me"
+                    | "/v1/browser-login"
+                    | "/v1/workspace"
+                    | "/v1/audit"
             ) && p.strip_prefix("/mcp/") != Some(&actor.profile)
             {
                 return StatusCode::UNAUTHORIZED.into_response();

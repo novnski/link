@@ -98,12 +98,13 @@ impl LinkEngine {
                     config["oauth"] = self.oauth_setup(input["oauth"].clone()).await?;
                     let g: Grant = serde_json::from_value(config["oauth"].clone())
                         .map_err(|_| "invalid_public_client")?;
-                    auth::validate(&g)?;
+                    auth::validate_for(&g, Some(&self.config))?;
                     if g.client.trim().is_empty()
                         || g.refresh.is_some()
                         || g.resource.as_deref() != Some(endpoint)
-                        || url::Url::parse(&g.redirect).ok().and_then(|u| u.port())
-                            != Some(self.config.port)
+                        || (!auth::remote::matches(&g, &self.config)
+                            && url::Url::parse(&g.redirect).ok().and_then(|u| u.port())
+                                != Some(self.config.port))
                         || !values.is_empty()
                     {
                         return Err("invalid_oauth_binding".into());

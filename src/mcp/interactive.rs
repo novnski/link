@@ -17,15 +17,37 @@ use tokio::sync::{mpsc, oneshot};
 pub struct Bridge {
     pub enabled: bool,
     capable: bool,
+    url: bool,
+    form: bool,
+    handoffs: HashMap<String, Value>,
     waiting: HashMap<String, (Value, String)>,
 }
 impl Bridge {
+    pub fn acknowledge(&mut self, v: &Value) -> Option<Value> {
+        if v.get("method").is_some() {
+            return None;
+        }
+        let id = self.handoffs.remove(v["id"].as_str()?)?;
+        let state = if v["result"]["action"] == "accept" {
+            "waiting_for_browser"
+        } else {
+            "cancelled"
+        };
+        Some(
+            json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":state}],"structuredContent":{"state":state}}}),
+        )
+    }
     pub fn input(&mut self, mut v: Value) -> Value {
         if !self.enabled {
             return v;
         }
         if v["method"] == "initialize" {
-            self.capable = v["params"]["capabilities"]["elicitation"].is_object();
+            let c = &v["params"]["capabilities"]["elicitation"];
+            self.capable = c.is_object();
+            self.url = c["url"].is_object();
+            self.form = c["form"].is_object() || c.as_object().is_some_and(|o| o.is_empty());
+            self.handoffs.clear();
+            self.waiting.clear();
         } else if v.get("method").is_none() {
             if let Some((original, request)) =
                 v["id"].as_str().and_then(|id| self.waiting.remove(id))
@@ -49,6 +71,15 @@ impl Bridge {
         if let Some(list) = v["result"]["tools"].as_array_mut() {
             list.retain(|t| t["name"] != "resume")
         }
+        let hint = &v["result"]["_meta"]["link/consent"];
+        if self.url && hint["url"].is_string() && self.handoffs.len() < 128 {
+            let id = crate::ids::new_call_id();
+            self.handoffs.insert(id.clone(), v["id"].clone());
+            return json!({"jsonrpc":"2.0","id":id,"method":"elicitation/create","params":{"mode":"url","url":hint["url"],"message":hint["message"],"elicitationId":crate::ids::new_call_id()}});
+        }
+        if !self.form {
+            return v;
+        }
         let pending = &v["result"]["structuredContent"];
         if let Some(request) = pending["requestId"]
             .as_str()
@@ -64,9 +95,14 @@ impl Bridge {
 }
 
 type Pending = HashMap<(String, String), oneshot::Sender<Value>>;
+struct Session {
+    created: Instant,
+    url: bool,
+    form: bool,
+}
 #[derive(Default)]
 pub struct Interactive {
-    sessions: Mutex<HashMap<(String, String), Instant>>,
+    sessions: Mutex<HashMap<(String, String), Session>>,
     answers: Mutex<Pending>,
 }
 pub async fn native_http(
@@ -90,24 +126,31 @@ pub async fn native_http(
                 .into_response();
         }
         let id = crate::ids::new_call_id();
+        let caps = &payload["params"]["capabilities"]["elicitation"];
+        let details = Session {
+            created: Instant::now(),
+            url: caps["url"].is_object(),
+            form: caps["form"].is_object() || caps.as_object().is_some_and(|v| v.is_empty()),
+        };
         let result = super::protocol::handle_mcp_payload(&engine, payload).await;
         let mut sessions = interactive.sessions.lock().unwrap();
-        sessions.retain(|_, when| when.elapsed() < Duration::from_secs(3600));
+        sessions.retain(|_, when| when.created.elapsed() < Duration::from_secs(3600));
         if sessions.len() >= 256 {
             return StatusCode::TOO_MANY_REQUESTS.into_response();
         }
-        sessions.insert((profile, id.clone()), Instant::now());
+        sessions.insert((profile, id.clone()), details);
         return ([("mcp-session-id", id)], axum::Json(result)).into_response();
     }
-    if !interactive
+    let Some((url, form)) = interactive
         .sessions
         .lock()
         .unwrap()
         .get(&(profile, session.clone()))
-        .is_some_and(|v| v.elapsed() < Duration::from_secs(3600))
-    {
+        .filter(|v| v.created.elapsed() < Duration::from_secs(3600))
+        .map(|s| (s.url, s.form))
+    else {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
+    };
     if payload.get("method").is_none() {
         let k = (session, payload["id"].as_str().unwrap_or("").to_owned());
         if let Some(tx) = interactive.answers.lock().unwrap().remove(&k) {
@@ -141,6 +184,8 @@ pub async fn native_http(
         let mut bridge = Bridge {
             enabled: true,
             capable: true,
+            url,
+            form,
             ..Default::default()
         };
         let mut packet = payload;
@@ -186,6 +231,10 @@ pub async fn native_http(
                 .unwrap()
                 .remove(&k);
             let Some(answer) = answer else { break };
+            if let Some(ack) = bridge.acknowledge(&answer) {
+                let _ = tx.send(format!("event: message\ndata: {ack}\n\n")).await;
+                break;
+            }
             packet = bridge.input(answer);
         }
     });

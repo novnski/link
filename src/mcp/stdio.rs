@@ -35,6 +35,14 @@ pub async fn run_stdio_server(engine: LinkEngine) -> Result<(), String> {
             }
         };
 
+        if let Some(ack) = prompts.acknowledge(&parsed) {
+            stdout
+                .write_all(format!("{ack}\n").as_bytes())
+                .await
+                .map_err(|e| e.to_string())?;
+            stdout.flush().await.map_err(|e| e.to_string())?;
+            continue;
+        }
         let modern = super::modern::selected(&parsed);
         let packet = if modern {
             parsed
@@ -97,6 +105,14 @@ pub async fn run_stdio_proxy(
             }
         };
 
+        if let Some(ack) = prompts.acknowledge(&parsed) {
+            stdout
+                .write_all(format!("{ack}\n").as_bytes())
+                .await
+                .map_err(|e| e.to_string())?;
+            stdout.flush().await.map_err(|e| e.to_string())?;
+            continue;
+        }
         let modern = super::modern::selected(&parsed);
         let parsed = if modern {
             parsed
