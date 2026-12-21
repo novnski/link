@@ -171,6 +171,7 @@ pub enum FocusMode {
 pub struct TuiState {
     browser: connections::Browser,
     remote: bool,
+    paired: Option<String>,
     revision: String,
     loaded_tools: Option<(String, Vec<DiscoveredTool>)>,
     pub tab: Tab,
@@ -206,6 +207,7 @@ impl TuiState {
         Self {
             browser: connections::Browser::new(),
             remote: false,
+            paired: None,
             revision: String::new(),
             loaded_tools: None,
             tab: Tab::Apps,
@@ -308,10 +310,17 @@ impl TuiState {
 }
 
 pub async fn run_tui(engine: LinkEngine) -> Result<(), String> {
-    run(Backend::Local(Box::new(engine))).await
+    run(Backend::Local(Box::new(engine)), None).await
 }
 pub async fn run_client(config: &crate::config::Config, url: String) -> Result<(), String> {
-    run(Backend::remote(config, url).await?).await
+    run(
+        Backend::remote(config, url).await?,
+        config
+            .remote
+            .as_ref()
+            .map(|r| format!("{} / {}", r.name, r.profile)),
+    )
+    .await
 }
 struct TerminalGuard;
 impl Drop for TerminalGuard {
@@ -320,13 +329,14 @@ impl Drop for TerminalGuard {
         let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
     }
 }
-async fn run(engine: Backend) -> Result<(), String> {
+async fn run(engine: Backend, paired: Option<String>) -> Result<(), String> {
     enable_raw_mode().map_err(|e| e.to_string())?;
     let _guard = TerminalGuard;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen).map_err(|e| e.to_string())?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout)).map_err(|e| e.to_string())?;
     let mut state = TuiState {
+        paired,
         tab: Tab::Connections,
         ..TuiState::new()
     };
@@ -577,7 +587,7 @@ async fn handle_key(key: KeyEvent, engine: &Backend, state: &mut TuiState) -> bo
                         state.selected_tool += 1;
                     }
                 }
-                KeyCode::Char('d') => {
+                KeyCode::Char('d') if state.paired.is_none() => {
                     if let Some(app) = state.apps.get(state.selected_app) {
                         if app.kind == "builtin" {
                             state.status_msg = "Built-in 'link' app cannot be deleted".to_string();
@@ -785,15 +795,23 @@ fn render_header(frame: &mut Frame, area: Rect, state: &TuiState) {
         })
         .collect();
 
-    let header_title = format!(
-        " LINK v{}  ·  {} {:.2} MiB  ·  {} apps · {} saved tools · {} accounts ",
-        env!("CARGO_PKG_VERSION"),
-        if state.remote { "Gateway" } else { "Local" },
-        rss_mb,
-        state.apps.len(),
-        state.total_tools,
-        state.accounts.len()
-    );
+    let header_title = if let Some(label) = &state.paired {
+        format!(
+            " LINK v{}  ·  Gateway {label}  ·  {} visible apps ",
+            env!("CARGO_PKG_VERSION"),
+            state.apps.len()
+        )
+    } else {
+        format!(
+            " LINK v{}  ·  {} {:.2} MiB  ·  {} apps · {} saved tools · {} accounts ",
+            env!("CARGO_PKG_VERSION"),
+            if state.remote { "Gateway" } else { "Local" },
+            rss_mb,
+            state.apps.len(),
+            state.total_tools,
+            state.accounts.len()
+        )
+    };
 
     let tabs = Tabs::new(titles)
         .block(
@@ -858,7 +876,11 @@ fn render_apps_tab(frame: &mut Frame, area: Rect, state: &TuiState) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Apps (j/k select, d delete) "),
+                .title(if state.paired.is_none() {
+                    " Apps (j/k select, d delete) "
+                } else {
+                    " Apps (j/k select) "
+                }),
         )
         .highlight_style(
             Style::default()

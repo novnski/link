@@ -3,6 +3,7 @@ pub mod daemon;
 pub(crate) mod gateway;
 #[cfg(target_os = "macos")]
 mod launchd;
+pub(crate) mod remotes;
 mod skills;
 
 use crate::config::{ApprovalMode, Config};
@@ -53,6 +54,9 @@ pub struct Cli {
     /// Connect to a running Link server URL instead of operating locally
     #[arg(long, global = true, env = "LINK_SERVER")]
     pub server: Option<String>,
+    /// Select a paired HTTPS gateway by name or local for this machine
+    #[arg(long,global=true,conflicts_with_all=["server","standalone"])]
+    pub remote: Option<String>,
 
     /// Data directory (SQLite DB, keys.json, app DBs)
     #[arg(long, global = true, env = "LINK_DATA_DIR")]
@@ -68,6 +72,11 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
+    /// Pair and manage local references to shared gateways
+    Remote {
+        #[command(subcommand)]
+        action: remotes::Action,
+    },
     /// Enroll, inspect and revoke members and devices
     Workspace(crate::workspace::Command),
     /// Set an account binding or service schedule from a protected JSON file or stdin
@@ -680,6 +689,66 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         }
     };
 
+    if let Commands::Remote { action } = command {
+        if cli.remote.is_some() || cli.server.is_some() || cli.standalone {
+            return Err("Configure remotes without target overrides".into());
+        }
+        print_json(&remotes::manage(&config, action).await?);
+        return Ok(());
+    }
+    let local_only = matches!(
+        command,
+        Commands::Serve { .. }
+            | Commands::Service { .. }
+            | Commands::Keys { .. }
+            | Commands::Clients
+            | Commands::Connect { .. }
+            | Commands::Disconnect { .. }
+            | Commands::Desktop
+            | Commands::ImportExecutor { .. }
+    );
+    if cli.remote.is_some() && local_only {
+        return Err("This command is local only".into());
+    }
+    if !local_only && !cli.standalone && cli.server.is_none() {
+        config.remote = remotes::resolve(&config, cli.remote.as_deref())?;
+        if let Some(r) = &config.remote {
+            if !matches!(
+                command,
+                Commands::Search { .. }
+                    | Commands::Describe { .. }
+                    | Commands::Call { .. }
+                    | Commands::Execute { .. }
+                    | Commands::Resume { .. }
+                    | Commands::Mcp { .. }
+                    | Commands::Skills { .. }
+                    | Commands::Auth { .. }
+                    | Commands::Status
+                    | Commands::Tui
+                    | Commands::Whoami
+                    | Commands::BrowserLogin
+                    | Commands::Audit(_)
+                    | Commands::Workspace(_)
+            ) {
+                return Err("Paired device cannot use this operator command. Choose --remote local explicitly.".into());
+            }
+            if let Commands::Mcp {
+                profile: Some(p), ..
+            } = &command
+                && p != &r.profile
+            {
+                return Err("Profile does not match the paired device".into());
+            }
+            cli.server = Some(r.url.clone());
+            if !matches!(command, Commands::Mcp { .. }) {
+                eprintln!("Link target {} ({}, profile {})", r.name, r.url, r.profile)
+            }
+            if matches!(command, Commands::Whoami | Commands::Status) {
+                print_json(&skills::response(r.client.get(format!("{}/v1/me", r.url))).await?);
+                return Ok(());
+            }
+        }
+    }
     match &command {
         Commands::Keys { action, keep_file } => {
             print_json(&crate::keys::manage(&config, action, *keep_file)?);
@@ -991,7 +1060,11 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             {
                 return Err("Invalid profile".into());
             }
-            config.mcp_profile = profile.clone().filter(|p| p != "default");
+            config.mcp_profile = config
+                .remote
+                .as_ref()
+                .map(|r| r.profile.clone())
+                .or_else(|| profile.clone().filter(|p| p != "default"));
             if tool_mode.is_some() {
                 config.tool_mode = tool_mode;
             }
@@ -1435,6 +1508,11 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
     let base = base_url.trim_end_matches('/');
     let http = crate::gateway::access::client(config, base).await?;
 
+    let api = if config.remote.is_some() {
+        format!("{base}/client")
+    } else {
+        base.to_string()
+    };
     let resp = match cmd {
         Commands::BrowserLogin=>http.post(format!("{base}/v1/browser-login")).json(&json!({})).send().await,
         Commands::Audit(cmd)=>http.get(format!("{base}/v1/audit")).query(&cmd).send().await,
@@ -1463,7 +1541,8 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
             if let Some(f) = file {
                 body["file"] = Value::String(f);
             }
-            http.post(format!("{base}/v1/skills")).json(&body).send().await
+            let endpoint=if config.remote.is_some(){format!("{api}/v1/tools/skills")}else{format!("{base}/v1/skills")};
+            http.post(endpoint).json(&body).send().await
         }
         Commands::Search {
             query,
@@ -1484,13 +1563,13 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
             if let Some(o) = offset {
                 body["offset"] = Value::from(o);
             }
-            http.post(format!("{base}/v1/tools/search"))
+            http.post(format!("{api}/v1/tools/search"))
                 .json(&body)
                 .send()
                 .await
         }
         Commands::Describe { paths } => {
-            http.post(format!("{base}/v1/tools/describe"))
+            http.post(format!("{api}/v1/tools/describe"))
                 .json(&json!({ "paths": paths }))
                 .send()
                 .await
@@ -1506,14 +1585,14 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
             } else {
                 payload
             };
-            http.post(format!("{base}/v1/tools/call"))
+            http.post(format!("{api}/v1/tools/call"))
                 .json(&json!({ "calls": calls }))
                 .send()
                 .await
         }
         Commands::Execute { code, file } => {
             let program = read_text_source(code.as_deref(), file.as_deref())?;
-            http.post(format!("{base}/v1/tools/execute"))
+            http.post(format!("{api}/v1/tools/execute"))
                 .json(&json!({ "code": program }))
                 .send()
                 .await
@@ -1532,7 +1611,7 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
             } else {
                 None
             };
-            http.post(format!("{base}/v1/tools/resume"))
+            http.post(format!("{api}/v1/tools/resume"))
                 .json(&json!({
                     "requestId": request_id,
                     "response": { "action": action, "content": content_val }

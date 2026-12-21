@@ -22,12 +22,21 @@ use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default)]
 pub struct Gateway {
+    pub(crate) stopping: tokio::sync::watch::Sender<bool>,
     pub(crate) tasks: crate::mcp::extensions::Tasks,
     pub(crate) interactive: crate::mcp::interactive::Interactive,
     pub access: Option<String>,
     pub sessions: sessions::Pool,
     pub auth: auth::Auth,
     pub(crate) search: std::sync::Mutex<Option<store::Index>>,
+}
+
+impl Gateway {
+    /// Release long polls and pending prompts before waiting for HTTP connections.
+    pub(crate) async fn shutdown(&self) {
+        let mut rx = self.stopping.subscribe();
+        let _ = rx.wait_for(|stopping| *stopping).await;
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]

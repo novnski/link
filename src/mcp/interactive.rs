@@ -213,6 +213,7 @@ pub async fn native_http(
                     value=receive=>value.ok(),
                     _=tokio::time::sleep(Duration::from_secs(900))=>None,
                     _=tx.closed()=>None,
+                    _=engine.gateway.shutdown()=>None,
                     _=async{
                         loop{
                             tokio::time::sleep(Duration::from_millis(250)).await;

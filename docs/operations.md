@@ -68,6 +68,26 @@ Deliver an invitation privately. A client exchanges it once with `POST /v1/pair`
 - `mlink workspace rotate DEVICE_ID` issues a replacement without extending expiry. `revoke DEVICE_ID` revokes one client. `revoke-all NAME` retires every pending invitation and active client. `disable NAME` also disables the subject. `leave NAME --group GROUP` removes membership.
 - `mlink workspace recover` is a private operator action that restores the reserved local owner. If the control credential is lost, first restore access via the protected service configuration. Neither a device credential nor a delegated admin can recover the owner.
 
+## Pair a second machine
+
+On the gateway create a scoped invitation for each device. On a client, pipe the invitation from a protected source into `mlink remote add work https://link.example.com --device laptop`. For an internal certificate authority pass `--ca-file` with a public PEM certificate. The client verifies the TLS origin, workspace, assigned profile and a real tool listing before committing the pairing. Only a device token is accepted. The control secret and provider credentials stay at the gateway.
+
+```sh
+mlink remote list
+mlink remote test work
+mlink --remote work whoami
+mlink mcp --remote work
+mlink --remote work tui
+mlink remote use work
+mlink remote rotate work
+mlink remote use local
+mlink remote remove work --revoke
+```
+
+A named connection keeps its own encrypted credential in the client subdirectory under the selected data directory. The default uses the OS credential store for the wrapping key. On headless machines opt into `--key-storage file` for both setup and use, and protect the entire client directory. Do not put it into gateway backups. Removing a remote deletes its local sealed credential. Add `--revoke` while connected to invalidate that device on the server first. If the device is lost or offline, revoke its ID at the gateway. A lost rotation response requires fresh pairing.
+
+The explicit `--remote work` wins over the saved default. Use `--remote local` to select the local service. Do not combine a named target with `--server`, LINK_SERVER or `--standalone`. Explicit server or standalone mode bypasses the saved default. Local service management is independent of remote selection. A pinned MCP client never follows the saved default, redirects, a different profile or a local service after failure. Administrative controls that require a server operator are unavailable through a paired client. The terminal shows the active remote and the allowed apps only.
+
 ## Workspace policy
 
 The local owner grants access. The device's named profile caps the set of apps or saved connections and can restrict them to read-only operations. Grants are additive across member and group, with an explicit deny taking precedence over any allow. Device rules can only narrow access. Service identities cannot accept interactions. Administrative builtins stay outside ordinary scoped catalogs.

@@ -119,6 +119,12 @@ pub fn protect(config: &Config) -> Result<()> {
 
 /// Never forward a local credential to a remote --server, even across redirects.
 pub async fn client(config: &Config, url: &str) -> Result<reqwest::Client> {
+    if let Some(target) = &config.remote {
+        if url != target.url {
+            return Err("Refusing to forward device credentials to another gateway".into());
+        }
+        return Ok(target.client.clone());
+    }
     let mut headers = HeaderMap::new();
     let local = Url::parse(url).ok().is_some_and(|u| {
         u.scheme() == "http"
@@ -233,6 +239,8 @@ pub async fn guard(State(engine): State<LinkEngine>, mut req: Request, next: Nex
             };
             let p = req.uri().path();
             if !skill_request
+                && !p.starts_with("/client/")
+                && p != "/v1/device"
                 && !matches!(
                     p,
                     "/mcp"

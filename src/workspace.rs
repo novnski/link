@@ -400,3 +400,33 @@ pub(crate) async fn pair(State(e): State<LinkEngine>, Json(p): Json<Pair>) -> Re
 pub(crate) async fn me(Extension(a): Extension<Actor>) -> Json<Actor> {
     Json(a)
 }
+
+/// Device self-service never accepts a different actor or device ID.
+pub(crate) async fn device_action(
+    State(e): State<LinkEngine>,
+    Extension(a): Extension<Actor>,
+    Json(v): Json<Value>,
+) -> Response {
+    let change = || -> Result<Value> {
+        let action = v["action"]
+            .as_str()
+            .filter(|op| matches!(*op, "rotate" | "revoke"))
+            .ok_or("Unsupported device operation")?;
+        let mut c = e.db.lock();
+        let tx = c.transaction().map_err(error)?;
+        let token = opaque("device");
+        if tx.execute("UPDATE workspace_devices SET credential=?,digest=?,revoked=? WHERE credential=? AND id=? AND revoked=0 AND expires>?",
+            params![identifier("credential"),sha256_hex(token.as_bytes()),action=="revoke",a.credential_id,a.device_id,now()]).map_err(error)?!=1{return Err("Inactive credential".into())}
+        crate::audit::change(&tx, Some(&a), "device", action)?;
+        tx.commit().map_err(error)?;
+        if action == "rotate" {
+            Ok(json!({"token":token}))
+        } else {
+            Ok(json!({"revoked":true}))
+        }
+    };
+    match change() {
+        Ok(value) => Json(value).into_response(),
+        Err(_) => StatusCode::FORBIDDEN.into_response(),
+    }
+}

@@ -384,7 +384,10 @@ pub(crate) async fn manifest(
         };
         if q.after.as_ref() == Some(&catalog.digest) && tokio::time::Instant::now() < until {
             let wait = until.min(tokio::time::Instant::now() + std::time::Duration::from_secs(1));
-            let _ = tokio::time::timeout_at(wait, rx.changed()).await;
+            tokio::select! {
+                _ = tokio::time::timeout_at(wait, rx.changed()) => {},
+                _ = e.gateway.shutdown() => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
             continue;
         }
         let tag = format!("\"{}\"", catalog.digest);

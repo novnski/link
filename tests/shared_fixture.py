@@ -38,7 +38,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         headers["X-Forwarded-Proto"] = "https"
         headers["X-Forwarded-Host"] = self.headers["Host"]
         payload = self.rfile.read(int(self.headers.get("content-length", 0)))
-        client = http.client.HTTPConnection("127.0.0.1", hub.port, timeout=10)
+        client = http.client.HTTPConnection("127.0.0.1", hub.port, timeout=26)
         try:
             client.request(self.command, self.path, payload, headers)
             response = client.getresponse()
@@ -48,6 +48,11 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                     self.send_header(k, v)
             self.end_headers()
             self.wfile.write(response.read())
+        except ConnectionRefusedError:
+            self.send_error(502, "Gateway offline")
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
+            # A terminal may close its TLS socket while a long poll drains.
+            self.close_connection = True
         finally:
             client.close()
 
@@ -110,8 +115,58 @@ class Hub:
             capture_output=True,
             timeout=20,
         )
+        server_key = self.root / "leaf.key"
+        csr = self.root / "leaf.csr"
+        leaf = self.root / "leaf.pem"
+        ext = self.root / "leaf.cfg"
+        ext.write_text(
+            "basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.1\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n"
+        )
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-new",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-subj",
+                "/CN=link.test",
+                "-out",
+                csr,
+                "-keyout",
+                server_key,
+            ],
+            check=True,
+            capture_output=True,
+            timeout=20,
+        )
+        subprocess.run(
+            [
+                "openssl",
+                "x509",
+                "-req",
+                "-in",
+                csr,
+                "-CA",
+                cert,
+                "-CAkey",
+                key,
+                "-set_serial",
+                "43",
+                "-out",
+                leaf,
+                "-days",
+                "1",
+                "-extfile",
+                ext,
+            ],
+            check=True,
+            capture_output=True,
+            timeout=20,
+        )
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(cert, key)
+        ctx.load_cert_chain(leaf, server_key)
         self.tls = ssl.create_default_context(cafile=str(cert))
         self.server.socket = ctx.wrap_socket(self.server.socket, server_side=True)
 

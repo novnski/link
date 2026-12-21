@@ -19,6 +19,10 @@ use tokio::net::TcpListener;
 
 pub fn build_router(engine: LinkEngine) -> Router {
     Router::new()
+        .route("/v1/device", post(crate::workspace::device_action))
+        .route("/client/v1/tui", get(client_tui))
+        .route("/client/v1/apps/{id}", get(client_tools))
+        .route("/client/v1/tools/{op}", post(client_call))
         .route(
             "/v1/proposals",
             post(
@@ -149,12 +153,16 @@ pub async fn serve(engine: LinkEngine) -> Result<(), String> {
         }
     });
 
+    let gateway = engine.gateway.clone();
     let app = build_router(engine);
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        gateway.stopping.send_replace(true);
+    })
     .await
     .map_err(|e| format!("HTTP server error: {e}"))
 }
@@ -856,4 +864,90 @@ fn to_api_response(res: Result<Value, String>) -> axum::response::Response {
 
 fn err_resp(status: StatusCode, msg: &str) -> axum::response::Response {
     (status, Json(json!({ "error": { "message": msg } }))).into_response()
+}
+
+async fn client_call(
+    State(e): State<LinkEngine>,
+    axum::Extension(actor): axum::Extension<crate::workspace::Actor>,
+    Path(op): Path<String>,
+    Json(args): Json<Value>,
+) -> Response {
+    let Ok(e) = e.acting(actor) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let result = match op.as_str() {
+        "search" => e.mcp_search(args).await,
+        "describe" => match serde_json::from_value::<DescribeReq>(args) {
+            Ok(req) => e.mcp_describe(req.paths).await,
+            Err(_) => Err("Missing paths".into()),
+        },
+        "call" => e.mcp_call(args).await,
+        "execute" => match serde_json::from_value::<ExecuteReq>(args) {
+            Ok(req) => e.mcp_execute(req.code).await,
+            Err(_) => Err("Missing program".into()),
+        },
+        "resume" => match serde_json::from_value::<ResumeReq>(args) {
+            Ok(req) => e.mcp_resume(&req.request_id, req.response).await,
+            Err(_) => Err("Missing decision".into()),
+        },
+        "skills" => e.mcp_skills(args).await,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    if e.revalidate().is_err() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    to_api_response(result)
+}
+async fn client_tui(
+    State(e): State<LinkEngine>,
+    axum::Extension(actor): axum::Extension<crate::workspace::Actor>,
+) -> Response {
+    let Ok(e) = e.acting(actor) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Ok(mut apps) = e.db.list_apps() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    apps.retain(|app| e.includes(app, None));
+    for app in &mut apps {
+        app.requirements_json = "[]".into();
+        app.head_commit = None;
+    }
+    let state = crate::tui::backend::Snapshot {
+        apps,
+        accounts: vec![],
+        activity: vec![],
+        servers: vec![],
+        pending: e.list_pending_approvals(),
+        memory: 0,
+        revision: e.gateway.auth.revision.borrow().clone(),
+    };
+    Json(state).into_response()
+}
+async fn client_tools(
+    State(e): State<LinkEngine>,
+    axum::Extension(actor): axum::Extension<crate::workspace::Actor>,
+    Path(id): Path<String>,
+) -> Response {
+    let Ok(e) = e.acting(actor) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Ok(Some(app)) = e.db.get_app(&id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !e.includes(&app, None) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Ok(m) = e.load_app_manifest(&app).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    if e.revalidate().is_err() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let tools = m
+        .tools
+        .into_iter()
+        .filter(|t| e.permitted_tool(&app, t) && !crate::mcp::extensions::app_only(&t.annotations))
+        .collect::<Vec<_>>();
+    Json(json!({"tools":tools})).into_response()
 }

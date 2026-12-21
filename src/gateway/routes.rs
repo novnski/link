@@ -20,6 +20,7 @@ pub fn routes() -> Router<LinkEngine> {
  .route("/api/gateway/access",post(access_rule))
  .route("/api/gateway/refresh",post(discover))
  .route("/api/gateway/auth/status",get(status))
+ .route("/client/api/gateway/auth/status",get(status))
  .route("/api/gateway/auth/refresh",post(refresh))
  .route("/api/gateway/auth/cancel",post(cancel))
  .route("/api/oauth/callback",get(callback))
@@ -79,7 +80,10 @@ async fn status(
         .get("after")
         .is_some_and(|r| r == &*rx.borrow_and_update())
     {
-        let _ = tokio::time::timeout(Duration::from_secs(20), rx.changed()).await;
+        tokio::select! {
+            _ = tokio::time::timeout(Duration::from_secs(20), rx.changed()) => {},
+            _ = e.gateway.shutdown() => {},
+        }
     }
     let e = match who {
         None => e,

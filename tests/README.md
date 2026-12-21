@@ -109,6 +109,10 @@ Run `python3 tests/author_e2e.py target/debug/mlink target/author-e2e.json`. Two
 
 Run `python3 tests/skill_stream_e2e.py target/debug/mlink target/skill-stream-e2e.json`. The test measures response bytes and proves a read-only client directory stays untouched. Add `--sdk` using the pinned client installed for the protocol test. The official SkillsClient verifies frontmatter and binary content. The final journey also reads a skill alongside existing UI resources.
 
+## Verify named remotes and safe disconnect
+
+Run `python3 tests/remotes_e2e.py target/debug/mlink target/remotes-e2e.json`. Two private CAs, distinct empty client homes, two remote targets and a local listener exercise pairing and pinned selection, rotation, removal and failure without fallback. Add `--tui` with tmux available to verify the actual terminal header and visible operations.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

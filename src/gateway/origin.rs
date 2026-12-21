@@ -129,6 +129,8 @@ pub fn public_route(req: &Request) -> bool {
             "/api/gateway/auth/status" | "/api/gateway/auth/refresh" | "/api/gateway/auth/cancel"
         )
         || crate::skill_catalog::path(path)
+        || path.starts_with("/client/")
+        || path == "/v1/device"
         || browser_path(path)
         || path == "/mcp"
         || path

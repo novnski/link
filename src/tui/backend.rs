@@ -49,7 +49,11 @@ impl Backend {
     pub async fn remote(config: &Config, url: String) -> Result<Self, String> {
         let client = crate::gateway::access::client(config, &url).await?;
         Ok(Self::Remote {
-            base: url.trim_end_matches('/').to_string(),
+            base: if config.remote.is_some() {
+                format!("{url}/client")
+            } else {
+                url.trim_end_matches('/').to_string()
+            },
             client,
         })
     }
