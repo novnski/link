@@ -283,6 +283,15 @@ impl LinkEngine {
     ) -> Result<ToolExecOutcome> {
         let path = format!("tools.{slug}.{tool}");
         let (connection, upstream, policy) = self.binding(&path)?;
+        if self.actor.is_some()
+            && !self
+                .provider_catalog(&connection)
+                .await?
+                .iter()
+                .any(|t| t["name"] == upstream)
+        {
+            return Err("Operation unavailable to this account".into());
+        }
         if policy == "block" {
             return Ok(ToolExecOutcome::Completed(failure("policy_denied")));
         }
@@ -329,8 +338,14 @@ impl LinkEngine {
         method: &str,
         params: Value,
     ) -> Result<Value> {
-        let live = self.ensure_token(c).await?;
-        let private = self.secret_for(&live)?;
+        self.revalidate()?;
+        let (live, private) = if let Some(bound) = self.member_connection(c)? {
+            (c.clone(), bound)
+        } else {
+            let live = self.ensure_token(c).await?;
+            let private = self.secret_for(&live)?;
+            (live, private)
+        };
         self.gateway
             .sessions
             .request(self, &live, Arc::new(private), method, params)
@@ -343,7 +358,47 @@ impl LinkEngine {
         let _=self.db.lock().execute("INSERT INTO discoveries(address,success,elapsed,state) VALUES(?,?,?,?) ON CONFLICT(address) DO UPDATE SET success=coalesce(excluded.success,success),elapsed=excluded.elapsed,state=excluded.state",rusqlite::params![c.address,now,start.elapsed().as_millis() as i64,if result.is_ok(){"ready"}else{"failed"}]);
         result
     }
+    pub(crate) async fn member_tools(
+        &self,
+        app: &crate::db::AppRecord,
+    ) -> Result<Vec<DiscoveredTool>> {
+        let mut catalogs = std::collections::HashMap::new();
+        let mut allowed = Vec::new();
+        for mut tool in self.saved_tools(&app.id, true)? {
+            if !self.permitted_tool(app, &tool) {
+                continue;
+            }
+            let (connection, upstream, policy) =
+                self.binding(&format!("tools.{}.{}", app.slug, tool.name))?;
+            if policy == "block" {
+                continue;
+            }
+            if !catalogs.contains_key(&connection.address) {
+                let tools = self.provider_catalog(&connection).await?;
+                catalogs.insert(connection.address.clone(), tools);
+            }
+            if let Some(def) = catalogs[&connection.address]
+                .iter()
+                .find(|v| v["name"] == upstream)
+            {
+                if def["inputSchema"] != tool.input_schema {
+                    continue;
+                }
+                tool.description = def["description"].as_str().unwrap_or_default().to_string();
+                allowed.push(tool);
+            }
+        }
+        Ok(allowed)
+    }
     async fn discover_catalog(&self, c: &Connection) -> Result<Value> {
+        let tools = self.provider_catalog(c).await?;
+        self.replace_tools(c, &tools)?;
+        self.gateway.auth.changed();
+        Ok(
+            json!({"address":c.address, "toolCount":self.connection_count(&c.address)?,"tools":self.connection_tools(&c.address)?,"lastHealth":{"status":"healthy"}}),
+        )
+    }
+    async fn provider_catalog(&self, c: &Connection) -> Result<Vec<Value>> {
         let mut tools = Vec::new();
         let mut params = json!({});
         let mut cursors = std::collections::HashSet::new();
@@ -363,11 +418,7 @@ impl LinkEngine {
                 }
                 params = json!({"cursor":cursor});
             } else {
-                self.replace_tools(c, &tools)?;
-                self.gateway.auth.changed();
-                return Ok(
-                    json!({"address":c.address, "toolCount":self.connection_count(&c.address)?,"tools":self.connection_tools(&c.address)?,"lastHealth":{"status":"healthy"}}),
-                );
+                return Ok(tools);
             }
         }
         Err("too_many_pages".into())

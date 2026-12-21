@@ -367,6 +367,21 @@ impl LinkEngine {
             .vault
             .decrypt(&format!("connector:{}", app.id), &bytes)
             .map_err(|_| fail)?;
+        if self.actor.is_some() {
+            let mut config: Value = serde_json::from_slice(&plain).map_err(|_| fail)?;
+            if config["transport"] == "stdio" {
+                return Err("A personal process cannot be used as a shared connector".into());
+            }
+            for field in ["headers", "defaultHeaders"] {
+                if config[field].as_object().is_some_and(|h| !h.is_empty()) {
+                    if self.resolved_links(&app.id)?.is_empty() {
+                        return Err("AccountRequired: replace the private connector headers".into());
+                    }
+                    config[field] = json!({});
+                }
+            }
+            return serde_json::from_value(config).map_err(|_| fail.to_string());
+        }
         serde_json::from_slice(&plain).map_err(|_| fail.to_string())
     }
 
@@ -1135,6 +1150,18 @@ impl LinkEngine {
                 slot.provider_id, acc.id, acc.provider_id
             ));
         }
+        if self
+            .db
+            .lock()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM account_custody WHERE account=? AND kind<>'shared')",
+                [account_id],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|_| "Account unavailable")?
+        {
+            return Err("Use a dedicated owner account".into());
+        }
         let many = req_slot.map(|p| p.many).unwrap_or(false);
 
         self.db
@@ -1230,7 +1257,11 @@ impl LinkEngine {
     ) -> Result<AppManifest, String> {
         if app.kind == "saved-mcp" {
             return Ok(AppManifest {
-                tools: self.saved_tools(&app.id, true)?,
+                tools: if self.actor.is_some() {
+                    self.member_tools(app).await?
+                } else {
+                    self.saved_tools(&app.id, true)?
+                },
                 ..Default::default()
             });
         }
@@ -1581,7 +1612,7 @@ impl LinkEngine {
                 continue;
             }
 
-            let loaded = if app.kind == "saved-mcp" {
+            let loaded = if app.kind == "saved-mcp" && self.actor.is_none() {
                 self.search_saved(&app.id)
             } else {
                 self.load_app_manifest(app).await.map(|m| Arc::new(m.tools))
@@ -1984,6 +2015,10 @@ impl LinkEngine {
             reply["invocation"] = json!({"app":app_id,"tool":tool_name,"input":preview(input.clone()),"owner":"local","accounts":{"app":{},"user":{}}});
         } else {
             reply["tool"] = json!({"app":app_id,"tool":tool_name});
+        }
+        if is_approval && let Some(a) = &self.actor {
+            reply["invocation"]["owner"] = json!(a.subject);
+            reply["invocation"]["accounts"] = json!(self.aliases(&app_id));
         }
         self.remember(
             req_id,
@@ -2698,7 +2733,8 @@ impl LinkEngine {
             .get_active_source_files(app)
             .map_err(|e| e.to_string())?;
         let app_ctx = Arc::new(AppToolContext {
-            app_id: app.id.clone(),
+            app_id: self.state_id(&app.id)?,
+            access: self.actor.as_ref().map(|_| self.clone()),
             db: self.db.clone(),
             app_db_dir: self.config.app_db_dir(),
             private_hosts: self.config.private_hosts.clone(),
@@ -2739,6 +2775,14 @@ impl LinkEngine {
     }
 
     pub async fn run_schedule(&self, schedule: &ScheduleRecord) -> Result<Value, String> {
+        let runner = self.service_for(schedule)?;
+        runner.execute_schedule(schedule).await
+    }
+    pub(crate) async fn execute_schedule(
+        &self,
+        schedule: &ScheduleRecord,
+    ) -> Result<Value, String> {
+        self.revalidate()?;
         let app = self
             .db
             .get_app(&schedule.app_id)
@@ -2753,7 +2797,8 @@ impl LinkEngine {
             .get_active_source_files(&app)
             .map_err(|e| e.to_string())?;
         let app_ctx = Arc::new(AppToolContext {
-            app_id: app.id.clone(),
+            app_id: self.state_id(&app.id)?,
+            access: self.actor.as_ref().map(|_| self.clone()),
             db: self.db.clone(),
             app_db_dir: self.config.app_db_dir(),
             private_hosts: self.config.private_hosts.clone(),
@@ -2785,10 +2830,7 @@ impl LinkEngine {
         app: &AppRecord,
         providers: &[DiscoveredProvider],
     ) -> Result<(SecretHandleRegistry, Value, Value), String> {
-        let links = self
-            .db
-            .list_account_links(&app.id)
-            .map_err(|e| e.to_string())?;
+        let links = self.resolved_links(&app.id)?;
         let mut secrets = SecretHandleRegistry::new();
         let mut app_map = Map::new();
         let mut user_map = Map::new();
@@ -2806,6 +2848,13 @@ impl LinkEngine {
                     .and_then(|methods| methods.iter().find(|(_, v)| v["_kind"] == "oauth2"))
                 && let Some(c) = self.script_provider(&app.slug, &prov.requirement)?
             {
+                if self
+                    .actor
+                    .as_ref()
+                    .is_some_and(|a| !a.policy.allows("account", &format!("saved/{}", c.address)))
+                {
+                    return Err("AccountRequired: connect an authorized account".into());
+                }
                 let live = self.ensure_token(&c).await?;
                 let private = self.secret_for(&live)?;
                 let grant = private
@@ -2834,7 +2883,7 @@ impl LinkEngine {
                 );
                 let mut fields = json!({"access_token":handle});
                 secrets.bind(&mut fields, &options["placements"])?;
-                let account = json!({"id":c.address,"label":c.label,"method":method,"provider":prov.provider_id,"fields":fields});
+                let account = json!({"id":c.address,"label":if self.actor.is_some(){"Linked account"}else{&c.label},"method":method,"provider":prov.provider_id,"fields":fields});
                 let map = if prov.scope == "app" {
                     &mut app_map
                 } else {
@@ -2908,7 +2957,7 @@ impl LinkEngine {
                     "id": acc.id,
                     "provider": acc.provider_id,
                     "method": acc.method,
-                    "label": acc.label,
+                    "label": if self.actor.is_some(){"Linked account"}else{&acc.label},
                     "fields": exposed_fields,
                 }));
             }
@@ -2936,11 +2985,17 @@ impl LinkEngine {
         registry: &mut SecretHandleRegistry,
     ) -> Result<HashMap<String, String>, String> {
         let mut out = HashMap::new();
-        let links = self
-            .db
-            .list_account_links(app_id)
-            .map_err(|e| e.to_string())?;
+        let links = self.resolved_links(app_id)?;
         if links.is_empty() {
+            if self.actor.is_some()
+                && !self
+                    .db
+                    .list_account_links(app_id)
+                    .map_err(|e| e.to_string())?
+                    .is_empty()
+            {
+                return Err("AccountRequired: choose a personal connector account".into());
+            }
             return Ok(out);
         }
         let url = url::Url::parse(endpoint).map_err(|_| "Invalid connector URL")?;

@@ -81,6 +81,9 @@ jobs:
       - name: Verify permissions across HTTP, stdio and code mode
         if: runner.os != 'Windows'
         run: python tests/policy_e2e.py target/debug/mlink target/policy-e2e.json
+      - name: Verify account isolation at the upstream provider
+        if: runner.os != 'Windows'
+        run: python tests/binding_e2e.py target/debug/mlink target/binding-e2e.json
       - name: Save sanitized end-to-end receipts
         if: runner.os != 'Windows' && always()
         uses: actions/upload-artifact@v4

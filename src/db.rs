@@ -723,7 +723,7 @@ impl Database {
         let now = Utc::now().timestamp();
         let row: Option<(String, Option<i64>)> = conn
             .query_row(
-                "SELECT value_json, expires_at FROM app_cache WHERE app_id = ?1 AND key = ?2",
+                if app_id.contains('.'){"SELECT value_json, expires_at FROM workspace_cache WHERE app_id = ?1 AND key = ?2"}else{"SELECT value_json, expires_at FROM app_cache WHERE app_id = ?1 AND key = ?2"},
                 params![app_id, key],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -731,7 +731,11 @@ impl Database {
         match row {
             Some((_val, Some(exp))) if exp <= now => {
                 let _ = conn.execute(
-                    "DELETE FROM app_cache WHERE app_id = ?1 AND key = ?2",
+                    if app_id.contains('.') {
+                        "DELETE FROM workspace_cache WHERE app_id = ?1 AND key = ?2"
+                    } else {
+                        "DELETE FROM app_cache WHERE app_id = ?1 AND key = ?2"
+                    },
                     params![app_id, key],
                 );
                 Ok(None)
@@ -752,7 +756,7 @@ impl Database {
         let expires_at = ttl_secs.map(|t| Utc::now().timestamp() + t);
         let json = serde_json::to_string(value)?;
         conn.execute(
-            "INSERT OR REPLACE INTO app_cache (app_id, key, value_json, expires_at) VALUES (?1, ?2, ?3, ?4)",
+            if app_id.contains('.'){"INSERT OR REPLACE INTO workspace_cache (app_id, key, value_json, expires_at) VALUES (?1, ?2, ?3, ?4)"}else{"INSERT OR REPLACE INTO app_cache (app_id, key, value_json, expires_at) VALUES (?1, ?2, ?3, ?4)"},
             params![app_id, key, json, expires_at],
         )?;
         Ok(())
@@ -761,7 +765,11 @@ impl Database {
     pub fn cache_delete(&self, app_id: &str, key: &str) -> DbResult<()> {
         let conn = self.lock();
         conn.execute(
-            "DELETE FROM app_cache WHERE app_id = ?1 AND key = ?2",
+            if app_id.contains('.') {
+                "DELETE FROM workspace_cache WHERE app_id = ?1 AND key = ?2"
+            } else {
+                "DELETE FROM app_cache WHERE app_id = ?1 AND key = ?2"
+            },
             params![app_id, key],
         )?;
         Ok(())
@@ -1073,6 +1081,15 @@ pub fn execute_app_sql(
             .map_err(|e| e.to_string())?;
     }
 
+    if app_id.contains('.') {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+            AuthAction::Attach { .. } | AuthAction::Detach { .. } | AuthAction::Pragma { .. } => {
+                Authorization::Deny
+            }
+            _ => Authorization::Allow,
+        }));
+    }
     let sql_params: Vec<rusqlite::types::Value> = params_val
         .iter()
         .map(|v| match v {

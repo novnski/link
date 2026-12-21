@@ -69,6 +69,11 @@ pub struct Cli {
 pub enum Commands {
     /// Enroll, inspect and revoke members and devices
     Workspace(crate::workspace::Command),
+    /// Set an account binding or service schedule from a protected JSON file or stdin
+    Binding {
+        #[arg(long)]
+        file: String,
+    },
     /// Manage independent tool and skill grants, or preview a device decision
     Policy(crate::policy::Command),
     Keys {
@@ -1059,6 +1064,11 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
                 )
                 .await
         }
+        Commands::Binding { file } => {
+            engine
+                .binding_control(read_json_input(None, Some(&file))?)
+                .await
+        }
         Commands::Workspace(cmd) => engine.workspace_control(None, cmd),
         Commands::Policy(cmd) => engine.policy_control(cmd).await,
         Commands::Skills {
@@ -1369,6 +1379,7 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
 
     let resp = match cmd {
         Commands::Policy(cmd)=>http.post(format!("{base}/v1/policy")).json(&cmd).send().await,
+        Commands::Binding{file}=>http.post(format!("{base}/v1/bindings")).json(&read_json_input(None,Some(&file))?).send().await,
         Commands::Workspace(cmd)=>http.post(format!("{base}/v1/workspace")).json(&cmd).send().await,
         Commands::Status => http.get(format!("{base}/v1/status")).send().await,
         Commands::Activity { limit } => {

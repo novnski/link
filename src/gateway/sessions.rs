@@ -360,7 +360,11 @@ impl Wire {
 }
 impl Pool {
     pub fn invalidate(&self, address: &str) {
-        self.slots.lock().unwrap().remove(address);
+        let prefix = format!("{address}|");
+        self.slots
+            .lock()
+            .unwrap()
+            .retain(|k, _| k != address && !k.starts_with(&prefix));
     }
     pub async fn request(
         &self,
@@ -370,11 +374,16 @@ impl Pool {
         method: &str,
         params: Value,
     ) -> Result<Value> {
+        let key = if engine.actor.is_some() {
+            format!("{}|{}", c.address, engine.scope_id())
+        } else {
+            c.address.clone()
+        };
         let entry = self
             .slots
             .lock()
             .unwrap()
-            .entry(c.address.clone())
+            .entry(key.clone())
             .or_default()
             .clone();
         let mut slot = entry.lock().await;
@@ -384,7 +393,7 @@ impl Pool {
             slot.reaping = true;
             let slots = Arc::downgrade(&self.slots);
             let weak = Arc::downgrade(&entry);
-            let key = c.address.clone();
+
             let ttl = Duration::from_secs(if c.transport == "stdio" { 10 } else { 20 });
             tokio::spawn(async move {
                 let mut wait = ttl;
@@ -427,6 +436,7 @@ impl Pool {
                 .await
                 .map_err(|_| "initialize_timeout")??,
         };
+        engine.revalidate()?;
         let result = tokio::time::timeout(
             Duration::from_millis(engine.config.timeout_ms),
             wire.rpc(engine, method, params),

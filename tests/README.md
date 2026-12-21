@@ -69,6 +69,10 @@ Run `python3 tests/workspace_e2e.py target/debug/mlink target/workspace-e2e.json
 
 Run `python3 tests/policy_e2e.py target/debug/mlink target/policy-e2e.json`. A local provider counts actual reads and writes across each exposure mode. This check also removes membership with a live input stream, pending approval and task.
 
+## Verify account isolation at the upstream provider
+
+Run `python3 tests/binding_e2e.py target/debug/mlink target/binding-e2e.json`. This journey verifies two different users and a service using real HTTP, OpenAPI, script and saved MCP requests. It also checks cached authorization after rotation and private versus shared app state.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

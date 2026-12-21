@@ -20,6 +20,14 @@ use tokio::net::TcpListener;
 pub fn build_router(engine: LinkEngine) -> Router {
     Router::new()
         .route(
+            "/v1/bindings",
+            post(
+                |State(e): State<LinkEngine>, Json(input): Json<Value>| async move {
+                    to_api_response(e.binding_control(input).await)
+                },
+            ),
+        )
+        .route(
             "/v1/policy",
             post(
                 |State(e): State<LinkEngine>, Json(cmd): Json<crate::policy::Command>| async move {

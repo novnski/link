@@ -26,7 +26,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 rquickjs = { version = "0.9", features = ["futures"] }
 
 # Embedded SQLite (bundled, WAL, tuned tiny page cache)
-rusqlite = { version = "0.34", features = ["bundled"] }
+rusqlite = { version = "0.34", features = ["bundled","hooks"] }
 
 # Serialization & formats
 serde = { version = "1", features = ["derive"] }

@@ -265,6 +265,7 @@ globalThis.__introspect_error = null;
 
 /// Runtime context supplied to an app tool execution.
 pub struct AppToolContext {
+    pub access: Option<crate::engine::LinkEngine>,
     pub app_id: String,
     pub db: Database,
     pub app_db_dir: PathBuf,
@@ -323,6 +324,7 @@ pub fn execute_app_tool(
             let ac = app_ctx.clone();
             let active=running.clone();
             let fetch_fn = Function::new(ctx.clone(), move |req_json: String| -> String {
+                if ac.access.as_ref().is_some_and(|e|e.revalidate().is_err()){return json!({"error":"Access changed"}).to_string()}
                 let parsed: Value = match serde_json::from_str(&req_json) {
                     Ok(v) => v,
                     Err(e) => return json!({ "error": format!("Invalid fetch args: {e}") }).to_string(),
@@ -464,6 +466,7 @@ pub fn execute_app_tool(
             let ac = app_ctx.clone();
             let active=running.clone();
             let sql_fn = Function::new(ctx.clone(), move |req_json: String| -> String {
+                if ac.access.as_ref().is_some_and(|e|e.revalidate().is_err()){return json!({"error":"Access changed"}).to_string()}
                 let parsed: Value = match serde_json::from_str(&req_json) {
                     Ok(v) => v,
                     Err(e) => return json!({ "error": e.to_string() }).to_string(),
@@ -485,6 +488,7 @@ pub fn execute_app_tool(
             let ac = app_ctx.clone();
             let active=running.clone();
             let cache_fn = Function::new(ctx.clone(), move |req_json: String| -> String {
+                if ac.access.as_ref().is_some_and(|e|e.revalidate().is_err()){return json!({"error":"Access changed"}).to_string()}
                 let parsed: Value = match serde_json::from_str(&req_json) {
                     Ok(v) => v,
                     Err(e) => return json!({ "error": e.to_string() }).to_string(),

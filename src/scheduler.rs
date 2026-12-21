@@ -55,12 +55,24 @@ pub fn spawn_scheduler(engine: LinkEngine) {
                         );
                     }
                     Err(err) => {
+                        let pending = engine
+                            .db
+                            .lock()
+                            .query_row(
+                                "SELECT EXISTS(SELECT 1 FROM service_schedules WHERE schedule=?)",
+                                [&sch.id],
+                                |r| r.get::<_, bool>(0),
+                            )
+                            .unwrap_or(true);
+                        if pending {
+                            let _ = engine.db.set_schedule_enabled(&sch.id, false);
+                        }
                         let _ = engine.db.update_schedule_run(
                             &sch.id,
                             &run_ts,
                             next.as_deref(),
-                            "error",
-                            Some(&err),
+                            if pending {"paused"} else {"error"},
+                            Some(if pending{"Review service identity, account and app deployment before re-enabling"}else{&err}),
                         );
                     }
                 }

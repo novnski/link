@@ -95,6 +95,20 @@ Use a stable member or group slug, or `device:ID` for a device denial. The previ
 
 Changing a rule, profile or membership invalidates affected devices' pending work and remembered grants. Reconnect and submit a new request after a change. Link cannot recall data or undo calls already delivered to another service. Legacy profile credentials retain their original access. Pair individual devices before relying on per-person controls.
 
+## Workspace accounts and storage
+
+The selected account must satisfy both a binding and a current account permission. An app or tool grant alone never authorizes use of another member's personal account. Local operator links stay in the local profile. Add a separate account with the existing protected field-file workflow before binding it. Use `mlink policy set member:alex account "$account_id" --effect allow` and pass a protected JSON file to `mlink binding --file` or `--file -` on stdin.
+
+```json
+{"action":"set","subject":"alex","kind":"personal","app":"tickets","scope":"user","requirement":"desk","account":"ACCOUNT_ID"}
+```
+
+- Choose one account per subject, app and requirement. Use `kind` of personal, shared or service. Personal and service credentials are dedicated to their owners. To enable a shared account, select it explicitly and grant its ID for every intended user. Replace a selection with another set operation. Unset with the same subject, app, scope and requirement and the action `unset`. Missing grants and unlinked slots require reconnection.
+- Native HTTP connectors and saved HTTP MCP use the `remote` slot. Per-member authorization replaces static owner headers. Saved credentials can be deliberately shared as a separate `account` grant for `saved/tools.APP.user.default`. Never place a private credential in a shared endpoint URL. Use a separate definition for each user-bound OAuth grant. Shared access to a provider requires explicit trust in its schemas and operations.
+- Rotate a selected account via the protected bindings API using action `rotate`, account ID and replacement fields. Rotation invalidates affected pending actions and provider sessions on their next use. Previous credentials and labels are never returned by this API.
+- SQL and cache state are partitioned by application, subject and selected account IDs. To share data, set action `collection` with app, subject and the same collection slug for each participant. Use `private` to return to private state. Changing a collection does not copy or erase prior data. Every participant must trust the app and its contributors.
+- Pin a background report with action `schedule`, app, schedule name and the device ID of a noninteractive service identity. Grant the app and required account independently. `run` with app and schedule executes the same authorized job immediately and returns safe attribution. After a failed protected run, check access, account state and pinned deployment before scheduling again. An unbound legacy schedule continues to run under the local owner.
+
 ## Standalone skills
 
 Start with a folder named after the skill. It must contain a UTF-8 SKILL.md with [Agent Skills frontmatter](https://agentskills.io/specification) and instructions. Publish from the local owner account. The registry is private. Named profiles cannot use its administration route. Existing `mlink skills --app example --name guide` and `mlink skills --name execute` keep their meanings.
