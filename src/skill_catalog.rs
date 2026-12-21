@@ -24,7 +24,11 @@ pub(crate) fn init(c: &Connection) -> rusqlite::Result<()> {
 pub(crate) fn path(p: &str) -> bool {
     matches!(
         p,
-        "/v1/skills/manifest" | "/v1/skills/content" | "/v1/skills/diff"
+        "/v1/skills/manifest"
+            | "/v1/skills/content"
+            | "/v1/skills/diff"
+            | "/v1/skills/history"
+            | "/v1/skills/publish"
     )
 }
 
@@ -182,7 +186,7 @@ fn app_entry(
 }
 
 impl LinkEngine {
-    fn visible_standalone(&self, name: &str) -> bool {
+    pub(crate) fn visible_standalone(&self, name: &str) -> bool {
         let key = format!("standalone/{name}");
         let profile = self.scope.as_ref().is_none_or(|s| {
             s.allow_skills

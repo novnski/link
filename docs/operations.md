@@ -159,6 +159,14 @@ A device uses its normal bearer for the following routes. A legacy profile clien
 - POST `/v1/skills/diff` with scope, digest and a complete `known` key-to-revision object. If `fullRefresh` is true, restart listing from the beginning. No history is inferred from a digest alone.
 - GET `/v1/skills/content` with the encoded key and revision to obtain a pinned bundle, or include `file` for one raw file. A 409 means re-list and verify again. The existing `/v1/skills` app reader remains available to the local operator.
 
+## Remote skill authoring
+
+Use `mlink skills push ./guide --create` to create a new standalone skill. Use `mlink skills pull guide --out ./copy/guide --revision "$digest"` to verify and extract into a new destination. An existing directory is never overwritten. Inspect drift with `mlink skills status ./guide` or `mlink skills diff ./guide`, then send a replacement with `mlink skills push ./guide --if-match "$etag"`. The revision pins the bytes, while the ETag protects a specific publication, including a rollback or tombstone.
+
+The private owner API and authenticated publishers use POST /v1/skills/publish. A create requires If-None-Match with a single star. A replacement, rollback or delete requires a quoted If-Match value. A stale condition returns 412 and missing preconditions return 428. Resolve conflicts by fetching history and resubmitting an explicitly reviewed change. GET /v1/skills/history with a name returns scoped version metadata.
+
+In a shared workspace a delegated publisher with the admin publish grant can propose a change. The code-mode `link_skill_proposal` tool always stages a browser review. Inspect changed bytes, scripts, tool suggestions and potential audiences. The current version, content and audience must still match on approval. Built-ins and app-owned skills remain separate. Protected files and key material are rejected on import. Check for other secrets in custom content before publishing.
+
 ## Standalone skills
 
 Start with a folder named after the skill. It must contain a UTF-8 SKILL.md with [Agent Skills frontmatter](https://agentskills.io/specification) and instructions. Publish from the local owner account. The registry is private. Named profiles cannot use its administration route. Existing `mlink skills --app example --name guide` and `mlink skills --name execute` keep their meanings.

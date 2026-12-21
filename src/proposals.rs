@@ -325,7 +325,11 @@ impl LinkEngine {
         if record("approved").is_err() {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
-        let result = self.apply_connection(&d).await;
+        let result = match grant {
+            "connections" => self.apply_connection(&d).await,
+            "publish" => self.apply_skill(&d),
+            _ => Err("Unsupported proposal".into()),
+        };
         match result {
             Ok(v) => {
                 let _ = record("completed");

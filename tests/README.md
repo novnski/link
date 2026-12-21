@@ -101,6 +101,10 @@ Run `python3 tests/proposal_e2e.py target/debug/mlink target/proposal-e2e.json`.
 
 Run `python3 tests/manifest_e2e.py target/debug/mlink target/manifest-e2e.json`. Two profiles and two devices receive separate inventories. The receipt records HTTP status and transferred bytes for private and visible updates, removed rights, stale pages and version-pinned reads.
 
+## Verify concurrent skill authoring and independent publication
+
+Run `python3 tests/author_e2e.py target/debug/mlink target/author-e2e.json`. Two local directories and two authenticated clients verify conditional requests, losing edits, approval races, retirement and recovery. The receipt lists immutable revisions, including the restored content digest.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

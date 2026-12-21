@@ -86,7 +86,7 @@ pub enum Request {
     },
 }
 
-fn name_ok(name: &str) -> bool {
+pub(crate) fn name_ok(name: &str) -> bool {
     (1..=64).contains(&name.chars().count())
         && !name.starts_with('-')
         && !name.ends_with('-')
@@ -110,7 +110,21 @@ pub(crate) fn checked_path(path: &str) -> Result<()> {
             || folded
                 .chars()
                 .any(|c| c.is_control() || "\\/:*?\"<>|".contains(c))
-            || matches!(folded.as_str(), ".git" | ".env" | ".svn" | ".hg")
+            || matches!(
+                folded.as_str(),
+                ".git"
+                    | ".env"
+                    | ".svn"
+                    | ".hg"
+                    | "gateway.token"
+                    | "keys.json"
+                    | ".npmrc"
+                    | "id_rsa"
+                    | "id_ed25519"
+                    | "credentials.json"
+            )
+            || folded.ends_with(".key")
+            || folded.ends_with(".pem")
             || folded.starts_with(".env.")
             || matches!(base, "aux" | "con" | "prn" | "nul" | "conin$" | "conout$")
             || ["com", "lpt"].iter().any(|p| {
@@ -285,6 +299,11 @@ pub(crate) fn validate(name: &str, entries: Vec<Upload>) -> Result<Tree> {
         let bytes = STANDARD
             .decode(e.data)
             .map_err(|_| "Invalid base64 skill data")?;
+        if bytes.windows(11).any(|w| w == b"-----BEGIN ")
+            && bytes.windows(16).any(|w| w == b"PRIVATE KEY-----")
+        {
+            return Err("Private keys are not skill content".into());
+        }
         total += bytes.len();
         if bytes.len() > FILE_LIMIT || total > BUNDLE_LIMIT {
             return Err("Skill size limit exceeded".into());
@@ -307,7 +326,7 @@ pub(crate) fn validate(name: &str, entries: Vec<Upload>) -> Result<Tree> {
     })
 }
 
-fn record(c: &Connection, name: &str, version: Option<u64>) -> Result<Option<Value>> {
+pub(crate) fn record(c: &Connection, name: &str, version: Option<u64>) -> Result<Option<Value>> {
     c.query_row("SELECT s.id,s.owner,v.version,v.revision,v.deleted,v.metadata,v.created,v.source FROM shared_skills s
      JOIN shared_skill_versions v ON s.id=v.skill_id AND v.version=coalesce(?2,s.current_version)
      WHERE s.namespace='standalone' AND s.name=?1",params![name,version],|r|{
@@ -377,7 +396,7 @@ fn publish(
         if tree.is_none() && v["deleted"] == true {
             return Err("Skill already deleted".into());
         }
-    } else if tree.is_none() || expected.is_some() {
+    } else if tree.is_none() || expected.is_some_and(|v| v != "*") {
         return Err("Skill not found".into());
     }
     let id = current

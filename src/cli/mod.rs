@@ -3,6 +3,7 @@ pub mod daemon;
 pub(crate) mod gateway;
 #[cfg(target_os = "macos")]
 mod launchd;
+mod skills;
 
 use crate::config::{ApprovalMode, Config};
 use crate::connectors::McpConnectorConfig;
@@ -326,6 +327,28 @@ pub enum Commands {
 
 #[derive(Subcommand, Debug)]
 pub enum SkillAction {
+    /// Conditionally publish a directory to the active server
+    Push {
+        path: PathBuf,
+        #[arg(long, conflicts_with = "if_match")]
+        create: bool,
+        #[arg(long)]
+        if_match: Option<String>,
+    },
+    /// Download a verified skill to a new directory
+    Pull {
+        name: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        revision: Option<String>,
+    },
+    Status {
+        path: PathBuf,
+    },
+    Diff {
+        path: PathBuf,
+    },
     /// Publish a standalone SKILL.md directory
     Import {
         path: PathBuf,
@@ -360,6 +383,9 @@ impl SkillAction {
     fn request(self) -> Result<crate::skill_registry::Request, String> {
         use crate::skill_registry::{self, Request as R};
         Ok(match self {
+            Self::Push { .. } | Self::Pull { .. } | Self::Status { .. } | Self::Diff { .. } => {
+                return Err("Use a running gateway to synchronize files".into());
+            }
             Self::Import { path, if_match } => return skill_registry::directory(&path, if_match),
             Self::Show { name, version } => R::Show { name, version },
             Self::Search { query } => R::Search { query },
@@ -1425,7 +1451,7 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
         Commands::Schedules { app } => {
             http.get(format!("{base}/v1/schedules")).query(&[("app", app)]).send().await
         }
-        Commands::Skills { action:Some(action),.. } => http.post(format!("{base}/v1/skills/registry")).json(&action.request()?).send().await,
+        Commands::Skills { action:Some(action),.. } =>return skills::remote(&http,base,action).await,
         Commands::Skills { action:None, app, name, file } => {
             let mut body = json!({});
             if let Some(a) = app {

@@ -80,6 +80,13 @@ pub fn build_router(engine: LinkEngine) -> Router {
                 crate::skill_registry::HTTP_LIMIT,
             )),
         )
+        .route(
+            "/v1/skills/publish",
+            post(crate::skill_author::publish).layer(axum::extract::DefaultBodyLimit::max(
+                crate::skill_registry::HTTP_LIMIT,
+            )),
+        )
+        .route("/v1/skills/history", get(crate::skill_author::history))
         .route("/v1/skills/manifest", get(crate::skill_catalog::manifest))
         .route("/v1/skills/content", get(crate::skill_catalog::content))
         .route("/v1/skills/diff", post(crate::skill_catalog::diff))

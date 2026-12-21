@@ -105,6 +105,9 @@ jobs:
       - name: Verify filtered manifests, pagination and deltas
         if: runner.os != 'Windows'
         run: python tests/manifest_e2e.py target/debug/mlink target/manifest-e2e.json
+      - name: Verify concurrent skill authoring and independent publication
+        if: runner.os != 'Windows'
+        run: python tests/author_e2e.py target/debug/mlink target/author-e2e.json
       - name: Save sanitized end-to-end receipts
         if: runner.os != 'Windows' && always()
         uses: actions/upload-artifact@v4

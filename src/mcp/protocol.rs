@@ -121,6 +121,9 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
             if engine.operator_for("connections") {
                 tools.push(crate::proposals::tool())
             }
+            if engine.operator_for("publish") {
+                tools.push(crate::skill_author::tool())
+            }
             Some(rpc_ok(id, json!({"tools":tools})))
         }
         "tools/call" => {
@@ -250,6 +253,7 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
 
 pub(super) async fn dispatch_mcp_tool(engine: &LinkEngine, name: &str, args: Value) -> Value {
     let res = match name {
+        "link_skill_proposal" => engine.skill_proposal(args),
         "link_connections" => engine.propose(args).await,
         "skills" => engine.mcp_skills(args).await,
         "search" => engine.mcp_search(args).await,
