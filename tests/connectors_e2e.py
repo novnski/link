@@ -251,6 +251,12 @@ class Upstream(http.server.BaseHTTPRequestHandler):
                 self.send_response(202)
                 self.end_headers()
                 return
+            # This provider only speaks the session-based protocol. Reject
+            # modern discovery before counting actual dispatched tool calls.
+            if data["method"] == "server/discover":
+                self.send_response(404)
+                self.end_headers()
+                return
             if data["method"] == "initialize":
                 result = {
                     "protocolVersion": "2025-11-25",
