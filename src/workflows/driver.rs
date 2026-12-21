@@ -3,6 +3,9 @@
 use super::*;
 
 fn bound(e: &LinkEngine, r: &Run) -> Result<(Binding, LinkEngine)> {
+    if !crate::events::active_source(e, &r.id)? {
+        return Err("Event route withdrawn".into());
+    }
     let b = store::definition(e, &r.name, &r.revision)?;
     let service = b.authority(e)?;
     if !b

@@ -2,7 +2,7 @@
 //! A workflow invokes existing app tools under an active service identity.
 //! Unlike a live JavaScript continuation, it has no stack to serialize.
 mod driver;
-mod store;
+pub(crate) mod store;
 use crate::{
     engine::LinkEngine,
     ids::{self, validate_slug},
@@ -37,14 +37,14 @@ fn text<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
 fn key() -> String {
     hex::encode(rand::random::<[u8; 24]>())
 }
-fn field_ok(s: &str) -> bool {
+pub(crate) fn field_ok(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && s.starts_with(|c: char| c.is_ascii_alphabetic())
         && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
         && !matches!(s, "constructor" | "prototype")
 }
-fn scalar(value: &Value) -> bool {
+pub(crate) fn scalar(value: &Value) -> bool {
     value.is_number() || value.is_boolean() || value.as_str().is_some_and(|s| s.len() <= 4096)
 }
 fn project(fields: &[String], v: &Value, strict: bool) -> Result<Value> {
@@ -438,4 +438,42 @@ pub(crate) fn current_review(e: &LinkEngine, id: &str, review: &Value) -> bool {
             && r.next_at > now()
             && store::definition(e, &r.name, &r.revision).is_ok()
     })
+}
+
+impl Binding {
+    pub(crate) fn event_source(
+        &self,
+        app: &str,
+        delay: i64,
+        fields: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        if app != self.spec.app
+            || !(0..self.spec.lifetime_ms).contains(&delay)
+            || fields.is_empty()
+            || fields.len() > 32
+        {
+            return Err(BAD.into());
+        }
+        for (label, selector) in fields {
+            let (name, k) = selector.split_once('.').ok_or(BAD)?;
+            let source = if name == "input" {
+                &self.spec.fields
+            } else {
+                &self
+                    .spec
+                    .steps
+                    .iter()
+                    .find(|s| s.name == name)
+                    .ok_or(BAD)?
+                    .keep
+            };
+            if !field_ok(label) || !source.iter().any(|s| s == k) {
+                return Err(BAD.into());
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn event_input(&self, raw: &Value) -> Result<Value> {
+        project(&self.spec.fields, raw, false)
+    }
 }

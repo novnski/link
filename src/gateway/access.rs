@@ -190,6 +190,9 @@ pub async fn guard(State(engine): State<LinkEngine>, mut req: Request, next: Nex
     {
         return response;
     }
+    if external && req.uri().path().starts_with("/hooks/") {
+        return crate::events::inbound(&engine, req).await;
+    }
     if external && !super::origin::public_route(&req) {
         return StatusCode::NOT_FOUND.into_response();
     }

@@ -1,0 +1,43 @@
+{
+  "all rejected cases have zero workflow dispatches": true,
+  "deduplicated": 9,
+  "deliveries": {
+    "dead": 2,
+    "finance": 5,
+    "later": 1,
+    "loop": 1,
+    "support": 6
+  },
+  "key rotation and per-field withdrawal": true,
+  "manual redelivery reuses original delivery ID without rerunning workflow": true,
+  "no canaries in output": true,
+  "projectedFields": {
+    "finance": [
+      "order",
+      "total",
+      "state"
+    ],
+    "support": [
+      "order",
+      "state"
+    ]
+  },
+  "providerCalls": {
+    "after": 1,
+    "bad": 1,
+    "first": 1,
+    "restart": 1,
+    "second": 1,
+    "transient": 2
+  },
+  "receiptCount": 8,
+  "recovery after receiver accepted delivery": true,
+  "redeliveries": 1,
+  "rejectedInputs": 10,
+  "restart between intake and dispatch and retry same delivery ID": true,
+  "restore freezes routes and cancels unsent deliveries": true,
+  "retired route stops pending work": true,
+  "transient workflow retried and delivery revocation enforced": true,
+  "workflowRetries": 1,
+  "workflowStarts": 6
+}

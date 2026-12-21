@@ -66,6 +66,14 @@ pub fn build_router(engine: LinkEngine) -> Router {
             ),
         )
         .route(
+            "/v1/events",
+            post(
+                |State(e): State<LinkEngine>, Json(v): Json<Value>| async move {
+                    to_api_response(e.events_control(v))
+                },
+            ),
+        )
+        .route(
             "/v1/workflows",
             post(
                 |State(e): State<LinkEngine>, Json(input): Json<Value>| async move {
@@ -180,6 +188,7 @@ pub async fn serve(mut engine: LinkEngine) -> Result<(), String> {
     // A daemon holds the shared snapshot lock only while processing work.
     engine.activity.take();
     crate::workflows::start(engine.clone())?;
+    crate::events::start(engine.clone())?;
     spawn_scheduler(engine.clone());
     let cleanup = engine.clone();
     tokio::spawn(async move {

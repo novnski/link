@@ -48,7 +48,7 @@ pub struct Command {
     action: String,
     /// member:NAME, group:NAME, device:ID, or a device ID for preview
     principal: Option<String>,
-    #[arg(value_parser=["app","connection","tool","skill","source","account","admin"])]
+    #[arg(value_parser=["app","connection","tool","skill","source","account","admin","event","event-field"])]
     kind: Option<String>,
     target: Option<String>,
     #[arg(long,value_parser=["allow","deny"])]
@@ -219,7 +219,15 @@ impl LinkEngine {
             .ok_or("Invalid target")?;
         if !matches!(
             kind,
-            "app" | "connection" | "tool" | "skill" | "source" | "account" | "admin"
+            "app"
+                | "connection"
+                | "tool"
+                | "skill"
+                | "source"
+                | "account"
+                | "admin"
+                | "event"
+                | "event-field"
         ) {
             return Err("Invalid rule kind".into());
         }
@@ -235,7 +243,8 @@ impl LinkEngine {
             "device" => "SELECT 1 FROM workspace_devices WHERE id=?",
             _ => return Err("Unknown principal type".into()),
         };
-        if kind == "app" && !crate::ids::validate_slug(target)
+        if matches!(kind, "event" | "event-field") && !crate::events::valid_target(kind, target)
+            || kind == "app" && !crate::ids::validate_slug(target)
             || kind == "connection" && target.split('.').count() != 3
             || kind == "source"
                 && target != "standalone"

@@ -11,6 +11,7 @@ pub mod crypto;
 pub mod db;
 mod directory;
 pub mod engine;
+mod events;
 pub mod gateway;
 pub mod http;
 pub mod ids;

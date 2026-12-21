@@ -65,7 +65,7 @@ impl Run {
         self.receipt = key();
         self.reviewed_by.clear();
     }
-    pub fn defer(&mut self, step: &Step) {
+    pub(super) fn defer(&mut self, step: &Step) {
         self.reviewed_by.clear();
         if self.attempt >= step.max_attempts {
             self.set("failed", "Retry limit reached", 0)
@@ -177,7 +177,7 @@ pub(super) fn seal(e: &LinkEngine, run: &Run, context: &Value) -> Result<Vec<u8>
         .map_err(|_| MISSING.into())
 }
 
-pub(super) fn context(e: &LinkEngine, run: &Run) -> Result<Value> {
+pub(crate) fn context(e: &LinkEngine, run: &Run) -> Result<Value> {
     let saved: Vec<u8> =
         e.db.lock()
             .query_row(
@@ -259,7 +259,14 @@ pub(super) fn save(e: &LinkEngine, run: &mut Run, context: Option<&Value>) -> Re
     let mut db = e.db.lock();
     let tx = db.transaction().map_err(db_error)?;
     persist(&tx, run, sealed)?;
-    tx.commit().map_err(db_error)
+    if run.terminal() {
+        crate::events::committed(&tx, run)?
+    }
+    tx.commit().map_err(db_error)?;
+    if run.terminal() {
+        e.gateway.event_wakeup.notify_one()
+    }
+    Ok(())
 }
 
 fn persist(tx: &Connection, r: &mut Run, bytes: Option<Vec<u8>>) -> Result<()> {

@@ -162,6 +162,7 @@ pub(super) fn invalidate(dir: &Path) -> Result<()> {
     )
     .map_err(err)?;
     crate::workflows::invalidate(&db)?;
+    crate::events::invalidate(&db)?;
     db.execute_batch("COMMIT; PRAGMA wal_checkpoint(TRUNCATE);")
         .map_err(err)?;
     Ok(())

@@ -176,6 +176,9 @@ jobs:
       - name: Verify workflow restart, approval, timers and uncertain delivery
         if: runner.os != 'Windows'
         run: python tests/workflow_e2e.py target/debug/mlink target/workflow-e2e.json
+      - name: Verify signed intake and scoped subscriber delivery
+        if: runner.os != 'Windows'
+        run: python tests/events_e2e.py target/debug/mlink target/events-e2e.json
       - name: Save sanitized end-to-end receipts
         if: always()
         uses: actions/upload-artifact@v4
