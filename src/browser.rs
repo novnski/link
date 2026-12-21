@@ -57,7 +57,11 @@ impl LinkEngine {
         let value = random();
         let digest = sha256_hex(format!("/{kind}/{value}").as_bytes());
         let expires = now() + ttl;
-        data["origin"] = json!(self.external_base()?);
+        data["origin"] = json!(if kind == "input" {
+            self.config.base_url()
+        } else {
+            self.external_base()?
+        });
         data["nonce"] = json!(random());
         let payload = self
             .vault
@@ -96,7 +100,12 @@ impl LinkEngine {
             .decrypt(&format!("web:{digest}:{until}"), &bytes)
             .ok()?;
         let value: Value = serde_json::from_slice(&raw).ok()?;
-        (value["origin"] == self.external_base().ok()?).then_some((until, value))
+        let origin = if path.starts_with("/input/") {
+            self.config.base_url()
+        } else {
+            self.external_base().ok()?
+        };
+        (value["origin"] == origin).then_some((until, value))
     }
 
     pub(crate) fn claim_page(&self, path: &str) -> bool {

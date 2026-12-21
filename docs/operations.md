@@ -313,6 +313,14 @@ Use `mlink approvals decide ID accept --scope session` for a timed grant or choo
 
 For interactive clients, use `mlink mcp --elicitation-mode native` or `/mcp?elicitation_mode=native`. Advertise elicitation at initialization. HTTP clients must send the returned session ID, accept event streams and POST responses to server form requests on that session. The original call completes on the open stream.
 
+## Protocol negotiation
+
+An `initialize` handshake selects the legacy lifecycle. Even if an older Link client asks for 2026-07-28 during initialization, it receives 2025-11-25. Use the [2026 Streamable HTTP protocol](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) for stateless requests. Send the protocol version and client capabilities in each request's metadata, with matching HTTP routing headers. Client information is validated when supplied. Use `server/discover` for supported versions. The historical unversioned discovery call remains available to existing Link clients.
+
+Modern listings and reads use private cache scope and immediate revalidation. A supported interaction returns [an input-required result](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr). Reply to the original operation with a new JSON-RPC ID, matching inputs and unchanged request state. Each state is short-lived, single-use and bound to the request and active scope. Link-specific clients can continue to use the explicit resume tool. A workspace action that requires an independent human decision cannot be self-approved by answering a form.
+
+Saved HTTP providers are probed with modern discovery. For compatibility with processes requiring a handshake, saved stdio and native imports try legacy initialization first and handle a protocol rejection during negotiation. A terminated child is a startup failure. Link does not negotiate by replaying a business call.
+
 ## Extended MCP requests
 
 Use `server/discover` to inspect supported versions. HTTP routing headers must agree with the JSON-RPC method and tool name. A `task` object in tools/call params starts a pollable call or execute job. Use `tasks/get`, `tasks/result` and `tasks/cancel` with the returned taskId. Jobs belong to the originating profile and expire after ten minutes. Cancellation cannot undo a write already delivered to a provider.

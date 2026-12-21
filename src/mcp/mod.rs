@@ -1,5 +1,6 @@
 mod exposure;
 pub(crate) mod extensions;
 pub(crate) mod interactive;
+pub(crate) mod modern;
 pub mod protocol;
 pub mod stdio;

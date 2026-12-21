@@ -27,7 +27,7 @@ fn temp_engine(mode: ApprovalMode) -> (tempfile::TempDir, LinkEngine) {
 async fn test_mcp_protocol_full_lifecycle() {
     let (_dir, engine) = temp_engine(ApprovalMode::Model);
 
-    // 1. Initialize across protocol versions
+    // 1. Initialize always chooses the legacy lifecycle. Modern clients use server/discover.
     for ver in ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"] {
         let resp = handle_mcp_payload(
             &engine,
@@ -40,7 +40,12 @@ async fn test_mcp_protocol_full_lifecycle() {
         )
         .await
         .unwrap();
-        assert_eq!(resp["result"]["protocolVersion"], ver);
+        let negotiated = if ver == "2026-07-28" {
+            "2025-11-25"
+        } else {
+            ver
+        };
+        assert_eq!(resp["result"]["protocolVersion"], negotiated);
         assert_eq!(resp["result"]["serverInfo"]["name"], "Link");
         assert!(
             resp["result"]["instructions"]

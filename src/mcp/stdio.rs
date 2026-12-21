@@ -35,8 +35,14 @@ pub async fn run_stdio_server(engine: LinkEngine) -> Result<(), String> {
             }
         };
 
-        if let Some(resp) = handle_mcp_payload(&engine, prompts.input(parsed)).await {
-            let resp = prompts.output(resp);
+        let modern = super::modern::selected(&parsed);
+        let packet = if modern {
+            parsed
+        } else {
+            prompts.input(parsed)
+        };
+        if let Some(resp) = handle_mcp_payload(&engine, packet).await {
+            let resp = if modern { resp } else { prompts.output(resp) };
             let out = format!("{resp}\n");
             stdout
                 .write_all(out.as_bytes())
@@ -91,14 +97,23 @@ pub async fn run_stdio_proxy(
             }
         };
 
-        let parsed = prompts.input(parsed);
+        let modern = super::modern::selected(&parsed);
+        let parsed = if modern {
+            parsed
+        } else {
+            prompts.input(parsed)
+        };
         let init = parsed["method"] == "initialize";
         if init {
             headers.clear();
         }
         let response = http
             .post(&mcp_url)
-            .headers(headers.clone())
+            .headers(if modern {
+                super::modern::headers(&parsed)?
+            } else {
+                headers.clone()
+            })
             .header("Accept", "application/json, text/event-stream")
             .json(&parsed)
             .send()
@@ -106,6 +121,15 @@ pub async fn run_stdio_proxy(
         let Some(id) = parsed.get("id") else { continue };
         let result: Result<Value, String> = async {
             let resp = response.map_err(|_| "Link server unreachable")?;
+            if modern && !resp.status().is_success() {
+                if let Ok(packet) = resp.json::<Value>().await
+                    && packet.get("id") == Some(id)
+                    && packet["error"].is_object()
+                {
+                    return Ok(packet);
+                }
+                return Err("Invalid modern error response".into());
+            }
             if !resp.status().is_success() {
                 if resp.status().as_u16() == 404 {
                     headers.clear();
@@ -123,7 +147,7 @@ pub async fn run_stdio_proxy(
             {
                 return Err("Invalid JSON-RPC response".into());
             }
-            if packet.get("error").is_none() {
+            if !modern && packet.get("error").is_none() {
                 if let Some(session) = session {
                     headers.insert("mcp-session-id", session);
                 }
@@ -149,7 +173,11 @@ pub async fn run_stdio_proxy(
                 "jsonrpc": "2.0", "id":id, "error":{"code":-32000,"message": message}
             })
         });
-        let packet = prompts.output(packet);
+        let packet = if modern {
+            packet
+        } else {
+            prompts.output(packet)
+        };
         stdout
             .write_all(format!("{packet}\n").as_bytes())
             .await

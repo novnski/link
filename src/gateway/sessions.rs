@@ -40,6 +40,7 @@ enum Channel {
     },
 }
 struct Wire {
+    modern: bool,
     channel: Channel,
     id: u64,
 }
@@ -267,9 +268,52 @@ pub(crate) async fn response(mut resp: reqwest::Response, id: &Value) -> Result<
 impl Wire {
     async fn open(engine: &LinkEngine, c: &Connection, secret: &PrivateConnection) -> Result<Self> {
         let mut wire = Self {
+            modern: true,
             channel: channel(c, secret, &engine.config.data_dir)?,
             id: 0,
         };
+        if matches!(wire.channel, Channel::Stdio { .. }) {
+            // Long-lived legacy children may exit on an unknown first method.
+            // Retry only negotiation, never the actual business operation.
+            wire.modern = false;
+            let init=tokio::time::timeout(Duration::from_secs(3),wire.rpc(engine,"initialize",json!({"protocolVersion":PROTOCOL,"capabilities":{},"clientInfo":{"name":"link","version":env!("CARGO_PKG_VERSION")}}))).await;
+            match init {
+                Ok(Ok(info)) if info["protocolVersion"].is_string() => {
+                    wire.rpc(engine, "notifications/initialized", json!({}))
+                        .await?;
+                    return Ok(wire);
+                }
+                Ok(Err(msg)) if msg == "upstream_rpc_error" => wire.modern = true,
+                Ok(Err(msg)) => return Err(msg),
+                _ => return Err("invalid_stdio_handshake".into()),
+            }
+        }
+        let probe = tokio::time::timeout(
+            Duration::from_secs(3),
+            wire.rpc(engine, "server/discover", json!({})),
+        )
+        .await;
+        match probe {
+            Ok(Ok(v))
+                if v["supportedVersions"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|v| v == crate::mcp::modern::VERSION)) =>
+            {
+                return Ok(wire);
+            }
+            Ok(Err(ref msg))
+                if msg == "oauth_reauth_required"
+                    || msg == "upstream_http_401"
+                    || msg.starts_with("insufficient_scope:") =>
+            {
+                return Err(msg.clone());
+            }
+            _ if matches!(wire.channel, Channel::Stdio { .. }) => {
+                return Err("unsupported_stdio_protocol".into());
+            }
+            _ => {}
+        }
+        wire.modern = false;
         let init=wire.rpc(engine,"initialize",json!({"protocolVersion":PROTOCOL,"capabilities":{},"clientInfo":{"name":"link","version":env!("CARGO_PKG_VERSION")}})).await?;
         if let Channel::Http { headers, .. } = &mut wire.channel {
             safe_header(
@@ -289,20 +333,29 @@ impl Wire {
             self.id += 1;
             packet["id"] = json!(self.id);
         }
+        if self.modern {
+            packet["params"]["_meta"] = crate::mcp::modern::meta()
+        }
         let id = self.id;
         let reply = match &mut self.channel {
             Channel::Http { url, headers } => {
+                let mut send_headers = headers.clone();
+                if self.modern {
+                    send_headers.extend(crate::mcp::modern::headers(&packet)?);
+                }
                 let resp = engine
                     .checked_http(url)
                     .await?
                     .post(url.as_str())
-                    .headers(headers.clone())
+                    .headers(send_headers)
                     .header("Accept", "application/json, text/event-stream")
                     .json(&packet)
                     .send()
                     .await
                     .map_err(|_| "upstream_unreachable")?;
-                if let Some(s) = resp.headers().get("mcp-session-id") {
+                if !self.modern
+                    && let Some(s) = resp.headers().get("mcp-session-id")
+                {
                     headers.insert("mcp-session-id", s.clone());
                 }
                 if notify {

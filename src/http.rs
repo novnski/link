@@ -230,6 +230,19 @@ async fn mcp_post_handler(
                 .into_response();
         }
     };
+    if crate::mcp::modern::selected(&payload)
+        || headers
+            .get("mcp-protocol-version")
+            .is_some_and(|v| v == crate::mcp::modern::VERSION)
+    {
+        if let Err(error) = crate::mcp::modern::validate_http(&headers, &payload) {
+            return (StatusCode::BAD_REQUEST, Json(error)).into_response();
+        }
+        return match crate::mcp::modern::handle(&engine, payload).await {
+            Some(reply) => crate::mcp::modern::http_response(reply),
+            None => StatusCode::ACCEPTED.into_response(),
+        };
+    }
     if headers.get("mcp-protocol-version").is_some_and(|v| {
         !crate::mcp::protocol::SUPPORTED_PROTOCOL_VERSIONS.contains(&v.to_str().unwrap_or(""))
     }) || headers

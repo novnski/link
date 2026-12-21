@@ -28,6 +28,13 @@ pub async fn handle_mcp_payload(engine: &LinkEngine, payload: Value) -> Option<V
 }
 
 async fn handle_single(engine: &LinkEngine, req: Value) -> Option<Value> {
+    if super::modern::selected(&req) {
+        return super::modern::handle(engine, req).await;
+    }
+    dispatch_checked(engine, req).await
+}
+
+pub(super) async fn dispatch_checked(engine: &LinkEngine, req: Value) -> Option<Value> {
     if engine.actor.is_none() {
         return dispatch_one(engine, req).await;
     }
@@ -79,7 +86,7 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
                 .get("protocolVersion")
                 .and_then(|v| v.as_str())
                 .unwrap_or("2025-11-25");
-            let negotiated = if SUPPORTED_PROTOCOL_VERSIONS.contains(&requested) {
+            let negotiated = if SUPPORTED_PROTOCOL_VERSIONS[1..].contains(&requested) {
                 requested
             } else {
                 "2025-11-25"
