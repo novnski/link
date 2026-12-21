@@ -12,10 +12,45 @@ use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 type Result<T> = std::result::Result<T, String>;
 
+/// A separate representation of the same single-use form. Its original
+/// handler still checks the authenticated session, nonce and live grants.
+pub(crate) fn inline(e: &LinkEngine, req: &Request, session: &str, data: &Value) -> bool {
+    enabled(e)
+        && data["consolePath"] == req.uri().path()
+        && req.headers().get("x-link-console").is_some_and(|v| {
+            bool::from(
+                v.as_bytes()
+                    .ct_eq(sha256_hex(format!("link-console:{session}").as_bytes()).as_bytes()),
+            )
+        })
+}
+pub(crate) fn review_json(data: Value) -> Response {
+    let mut res = Json(data).into_response();
+    for (k, v) in [
+        ("cache-control", "no-store"),
+        ("referrer-policy", "no-referrer"),
+        ("x-content-type-options", "nosniff"),
+    ] {
+        res.headers_mut().insert(k, v.parse().unwrap());
+    }
+    res
+}
+
 pub(crate) fn enabled(e: &LinkEngine) -> bool {
     std::env::var("LINK_WEB_CONSOLE").as_deref() == Ok("1")
         && e.config.public_origin.is_some()
         && e.shared()
+}
+
+fn console_services() -> Value {
+    json!(
+        crate::gateway::discovery::PROVIDERS
+            .iter()
+            .map(|(name, description, url)| json!({
+                "name":name,"slug":name.to_lowercase(),"description":description,"url":url
+            }))
+            .collect::<Vec<_>>()
+    )
 }
 
 impl LinkEngine {
@@ -217,7 +252,21 @@ impl LinkEngine {
             } else {
                 continue;
             };
-            out.push(json!({"title":title,"subject":d["subject"],"expires":until,"path":path}))
+            let category = if d["workflow"] == true {
+                "workflow"
+            } else if path.starts_with("/approve/") {
+                "request"
+            } else {
+                "proposal"
+            };
+            let service = d["app"]
+                .as_str()
+                .and_then(|id| self.db.get_app(id).ok().flatten())
+                .map(|a| a.name);
+            out.push(
+                json!({"title":title,"subject":d["subject"],"expires":until,"path":path,
+                "category":category,"service":service}),
+            )
         }
         Ok(out)
     }
@@ -243,8 +292,15 @@ impl LinkEngine {
             .ok()
             .and_then(|v| String::from_utf8(v).ok())
             .ok_or("Invalid instructions")?;
+        let files = row["files"].as_array().ok_or("Files unavailable")?;
+        let attachments = files
+            .iter()
+            .filter(|f| f["path"] != "SKILL.md")
+            .map(|f| json!({"path":f["path"],"digest":f["digest"]}))
+            .collect::<Vec<_>>();
         Ok(
-            json!({"name":name,"text":text,"etag":row["etag"],"version":row["version"],"files":row["files"].as_array().map(Vec::len)}),
+            json!({"name":name,"text":text,"etag":row["etag"],"version":row["version"],
+            "files":files.len(),"attachments":attachments}),
         )
     }
 
@@ -282,7 +338,35 @@ impl LinkEngine {
         Ok(json!({"pending":true}))
     }
 
-    async fn console_action(&self, v: Value) -> Result<Value> {
+    fn console_devices(&self) -> Result<Value> {
+        if let Some(a) = &self.actor
+            && a.role != "admin"
+        {
+            return Ok(
+                json!([{"name":a.device,"profile":a.profile,"subject":a.subject,"current":true,"expiresAt":a.expires_at}]),
+            );
+        }
+        let cmd = serde_json::from_value(json!({"action":"list"}))
+            .map_err(|_| "Invalid roster request")?;
+        let roster = self.workspace_control(self.actor.as_ref(), cmd)?;
+        let now = chrono::Utc::now().timestamp();
+        let devices = roster["devices"]
+            .as_array()
+            .ok_or("Device list unavailable")?
+            .iter()
+            .filter(|v| v["revoked"] == false && v["expiresAt"].as_i64().is_some_and(|t| t > now))
+            .map(|v| {
+                let current = self.actor.as_ref().is_some_and(|a| v["id"] == a.device_id);
+                json!({
+                    "name": v["name"], "profile": v["profile"], "subject": v["subject"],
+                    "expiresAt": v["expiresAt"], "current": current
+                })
+            })
+            .collect();
+        Ok(Value::Array(devices))
+    }
+
+    async fn console_action(&self, v: Value, session: &str) -> Result<Value> {
         self.revalidate()?;
         let action = v["action"].as_str().ok_or("Missing action")?;
         match action {
@@ -292,13 +376,30 @@ impl LinkEngine {
                     .lock()
                     .query_row("SELECT id FROM workspace", [], |r| r.get(0))
                     .map_err(|_| "No workspace")?;
-                let skills=registry::search(&self.db.lock(),"")?.into_iter()
-                  .filter(|s|s["name"].as_str().is_some_and(|n|self.visible_standalone(n)))
-                  .map(|s|json!({"name":s["name"],"version":s["version"],"description":s["description"]})).collect::<Vec<_>>();
-                let result = json!({"server":self.external_base()?,"workspace":workspace,"subject":self.console_subject(),
-                 "profile":self.actor.as_ref().map_or("Owner",|a|&a.profile),"connections":self.operator_for("connections"),
-                 "publish":self.operator_for("publish"),"review":self.operator_for("review"),"servers":self.client_catalog()?,
-                 "skills":skills,"requests":self.console_requests()?});
+                let candidates = registry::search(&self.db.lock(), "")?;
+                let skills = candidates.into_iter()
+                    .filter(|s| s["name"].as_str().is_some_and(|n| self.visible_standalone(n)))
+                    .map(|s| json!({"name":s["name"], "version":s["version"], "description":s["description"]}))
+                    .collect::<Vec<_>>();
+                let until: i64 = self
+                    .db
+                    .lock()
+                    .query_row(
+                        "SELECT expires FROM web_sessions WHERE digest=?",
+                        [session],
+                        |row| row.get(0),
+                    )
+                    .map_err(|_| "Forbidden")?;
+                let result = json!({
+                    "server":self.external_base()?, "workspace":workspace, "subject":self.console_subject(),
+                    "role":self.actor.as_ref().map_or("owner", |a| a.role.as_str()),
+                    "profile":self.actor.as_ref().map_or("Owner", |a| a.profile.as_str()),
+                    "agents":self.console_devices()?, "sessionExpires":until,
+                    "audit":self.operator_for("audit"), "templates":console_services(),
+                    "connections":self.operator_for("connections"), "publish":self.operator_for("publish"),
+                    "review":self.operator_for("review"), "servers":self.client_catalog()?,
+                    "skills":skills, "requests":self.console_requests()?
+                });
                 self.revalidate()?;
                 Ok(result)
             }
@@ -307,15 +408,43 @@ impl LinkEngine {
                 action == "compare",
             ),
             "edit" | "retire" => self.console_edit(&v, action == "retire"),
+            "activity" => self.console_activity(),
+            "discover" => {
+                if !self.operator_for("connections") {
+                    return Err("Forbidden".into());
+                }
+                let mut details = self
+                    .discover_url(
+                        &json!({"action":"add","slug":v["slug"],"url":v["url"],"preview":true}),
+                    )
+                    .await?;
+                self.revalidate()?;
+                details
+                    .as_object_mut()
+                    .ok_or("Invalid metadata")?
+                    .retain(|key, _| {
+                        matches!(
+                            key.as_str(),
+                            "needsSignIn"
+                                | "issuer"
+                                | "registration"
+                                | "toolCount"
+                                | "tools"
+                                | "scope"
+                                | "reviewDigest"
+                        )
+                    });
+                Ok(details)
+            }
             "add" => {
                 if !self.operator_for("connections") {
                     return Err("Forbidden".into());
                 }
-                self.propose(json!({"action":"add","slug":v["slug"],"url":v["url"]}))
+                self.propose_reviewed(json!({"action":"add","slug":v["slug"],"url":v["url"],"register":v["register"]==true}),v["reviewed"].as_str())
                     .await?;
                 Ok(json!({"pending":true}))
             }
-            "refresh" | "signin" | "renew" => {
+            "refresh" | "signin" | "renew" | "cancel" => {
                 let target = v["address"].as_str().ok_or("Missing connection")?;
                 let c = self.selected(&json!({"address":target}))?;
                 if c.address != target || v["generation"] != c.generation {
@@ -333,7 +462,11 @@ impl LinkEngine {
                 }
                 let data = self
                     .auth_action(
-                        "refresh",
+                        if action == "cancel" {
+                            "cancel"
+                        } else {
+                            "refresh"
+                        },
                         &json!({"address":target,"mode":if action=="signin"{"link"}else{"silent"}}),
                     )
                     .await?;
@@ -347,7 +480,7 @@ impl LinkEngine {
                         .ok_or("Could not start sign-in")?;
                     return Ok(json!({"location":url}));
                 }
-                if data["lastFailure"].is_string() {
+                if action != "cancel" && data["lastFailure"].is_string() {
                     return Err("Sign in again".into());
                 }
                 Ok(json!({"updated":true}))
@@ -373,7 +506,18 @@ pub(crate) async fn serve(e: &LinkEngine, req: Request) -> Response {
             .replace("__LINK_CSRF__", &csrf)
             .replace("__NONCE__", &nonce)
             .replace("__CSS__", include_str!("console/styles.css"))
-            .replace("__JS__", include_str!("console/client.js"));
+            .replace(
+                "__JS__",
+                concat!(
+                    include_str!("console/client.js"),
+                    "\n",
+                    include_str!("console/connections.js"),
+                    "\n",
+                    include_str!("console/review.js"),
+                    "\n",
+                    include_str!("console/skills.js")
+                ),
+            );
         let mut r = Html(html).into_response();
         r.headers_mut().insert("content-security-policy",format!("default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'").parse().unwrap());
         r
@@ -412,7 +556,7 @@ pub(crate) async fn serve(e: &LinkEngine, req: Request) -> Response {
             );
             r
         } else {
-            match viewer.console_action(v).await {
+            match viewer.console_action(v,&session).await {
                 Ok(data)=>Json(data).into_response(),
                 Err(msg) if msg=="Forbidden"=>StatusCode::FORBIDDEN.into_response(),
                 Err(msg) if msg.starts_with("Conflict")||msg=="Skill not found"=>StatusCode::CONFLICT.into_response(),

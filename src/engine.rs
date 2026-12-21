@@ -29,6 +29,7 @@ use crate::schema::{
     first_line_summary, render_search_input, render_tool_signature, validate_and_apply_defaults,
 };
 use chrono::Utc;
+pub(crate) use review::review_input;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};

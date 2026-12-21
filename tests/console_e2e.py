@@ -31,11 +31,12 @@ folder.mkdir(parents=True, exist_ok=True)
 views = {}
 approved = []
 login = {}
+public_description = "Read the inbox"
 APP = """
-import {defineApp,router,query,mutation,object} from "apps";
+import {defineApp,router,query,mutation,object,string} from "apps";
 export default defineApp({}, {tools:router({
  read:query({input:object({})},async()=>"active"),
- send:mutation({input:object({}),approval:"Send the weekly digest?"},async c=>(await c.fetch("BASE/sent",{method:"POST"})).status)
+ send:mutation({input:object({title:string(),body:string()}),approval:"Send the weekly digest?"},async c=>(await c.fetch("BASE/sent",{method:"POST"})).status)
 })})
 """
 card = "---\nname: playbook\ndescription: Review support handoffs\n---\n"
@@ -122,7 +123,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 "tools": [
                     {
                         "name": "read",
-                        "description": "Read the inbox",
+                        "description": public_description
+                        if self.path == "/public"
+                        else "Read the inbox",
                         "inputSchema": {"type": "object"},
                         "annotations": {"readOnlyHint": True},
                     }
@@ -160,7 +163,15 @@ def request():
         "tools/call",
         {
             "name": "call",
-            "arguments": {"calls": {"path": "tools.notes.send", "input": {}}},
+            "arguments": {
+                "calls": {
+                    "path": "tools.notes.send",
+                    "input": {
+                        "title": "Weekly update",
+                        "body": "Share the release summary with the team.",
+                    },
+                }
+            },
         },
         endpoint="/mcp?elicitation_mode=browser",
     )["result"]["structuredContent"]
@@ -169,7 +180,11 @@ def request():
 
 
 def session(who):
-    auth = h.request("/v1/browser-login", {}, token=tokens[who], remote=True)["code"]
+    auth = (
+        h.admin("/v1/browser-login", {})
+        if who == "owner"
+        else h.request("/v1/browser-login", {}, token=tokens[who], remote=True)
+    )["code"]
     h.canaries.append(auth)
     web(who, "login", auth)
 
@@ -450,59 +465,263 @@ with (
         p = "publisher"
         session(r)
         web(r, "keyboard")
+        assert web(r, "forge", {"csrf": True, "action": "activity"}) == 403
+        assert (
+            web(
+                r,
+                "forge",
+                {
+                    "csrf": True,
+                    "action": "refresh",
+                    "address": "tools.mail.user.default",
+                    "generation": -1,
+                },
+            )
+            == 409
+        )
+        session("owner")
+        web("owner", "resize", 1240)
+        web("owner", "navigate", "Agents")
+        web("owner", "has", "publisher")
+        web("owner", "snapshot", "agents-1240")
+        web("owner", "navigate", "Activity")
+        web("owner", "has", "workspace.")
+        web("owner", "absent", "credentialId")
+        web("owner", "snapshot", "activity-1240")
+        web("owner", "navigate", "Approvals")
+        web("owner", "click", "Review request 1")
+        web("owner", "click", "Allow once")
+        web("owner", "private")
+        assert not approved
+        h.check(
+            "workspace roster and audit screens respect live role and generation", True
+        )
+        web(r, "absent", "Private billing")
+        web(r, "resize", 390)
+        web(r, "snapshot", "light-390")
+        web(r, "tap", "Switch appearance")
+        for width in [360, 390, 768, 1024, 1240]:
+            web(r, "resize", width)
+            web(r, "snapshot", f"home-{width}")
+        web(r, "click", "Switch appearance")
+        web(r, "snapshot", "light-1240")
+        web(r, "click", "Switch appearance")
+        for hotkey in ["Control+k", "Meta+k", "/"]:
+            web(r, "key", hotkey)
+            web(r, "dialog")
+            web(r, "fill", ["Search", "team notes"])
+            web(r, "has", "Team notes")
+            web(r, "absent", "Private billing")
+            if hotkey == "/":
+                web(r, "snapshot", "search-1240")
+            web(r, "key", "Escape")
+        web(r, "resize", 390)
+        web(r, "tap", "Find anything")
+        web(r, "dialog")
+        web(r, "fill", ["Search", "Inbox"])
+        web(r, "snapshot", "search-390")
+        web(r, "key", "Enter")
+        web(r, "has", "Sign in again")
+        web(r, "tap", "Back")
+        web(r, "navigate", "Home")
+        web(r, "tap", "More")
+        web(r, "snapshot", "more-390")
+        web(r, "tap", "Agents")
+        web(r, "has", "browser")
+        web(r, "tap", "Back")
+        web(r, "tap", "Activity")
+        web(r, "tap", "Back")
+        web(r, "tap", "Settings")
+        web(r, "tap", "Show technical details")
+        web(r, "tap", "Back")
+        web(r, "tap", "Gateway & session")
+        web(r, "has", "reviewer")
+        web(r, "snapshot", "session-390")
+        web(r, "tap", "Switch workspace")
+        web(r, "fill", ["Workspace address", base])
+        web(r, "tap", "Check address")
+        web(r, "has", "HTTPS address")
+        with (
+            tempfile.TemporaryDirectory(prefix="second-console-") as tmp2,
+            Hub(tmp2, binary) as other,
+        ):
+            other.origin = f"https://localhost:{other.public_port}"
+            other.env["LINK_PUBLIC_URL"] = other.origin
+            with other.running(LINK_WEB_CONSOLE="1"):
+                other.cli("workspace", "init")
+                code = other.admin("/v1/browser-login", {})["code"]
+                h.canaries.append(code)
+                other.canaries.append(code)
+                web(r, "fill", ["Workspace address", other.origin])
+                web(r, "tap", "Check address")
+                web(r, "snapshot", "switch-390")
+                web(r, "workspace", {"host": other.origin, "code": code})
+        web(r, "tap", "Back")
+        web(r, "click", "Check access")
+        web(r, "has", "Access checked")
+        web(r, "has", "reviewer")
+        h.check(
+            "workspace handoff opens an independent session and preserves the original",
+            True,
+        )
+        web(r, "tap", "Back")
+        web(r, "navigate", "Connections")
         web(r, "has", "Inbox")
         web(r, "absent", "Private billing")
-        web(r, "snapshot", "mobile-connections")
+        web(r, "layout", "top")
+        web(r, "snapshot", "connections-390")
+        web(r, "fill", ["Filter connections and tools", "inbox"])
+        web(r, "tap", "Inspect Inbox")
+        web(r, "layout", "detail")
+        web(r, "snapshot", "connection-detail-390")
+        web(r, "browserBack")
+        assert web(r, "text", "Filter connections and tools") == "inbox"
+        web(r, "tap", "Inspect Inbox")
+        web(r, "tap", "Back")
+        web(r, "key", "Escape")
         assert web(r, "forge", {"action": "home"}) == 403
-        web(r, "link", "Requests")
+        web(r, "navigate", "Approvals")
         web(r, "has", "tools.notes.send")
         web(r, "snapshot", "mobile-requests")
-        web(r, "link", "Review request 1")
-        web(r, "click", "Approve once")
+        web(r, "tap", "Switch appearance")
+        for width in [390, 1240]:
+            web(r, "resize", width)
+            web(r, "snapshot", f"queue-{width}")
+        web(r, "resize", 390)
+        web(r, "tap", "Switch appearance")
+        web(r, "private")
+        web(r, "tap", "Review request 1")
+        web(r, "has", "Weekly update")
+        for width in (390, 768, 1240):
+            web(r, "resize", width)
+            web(r, "snapshot", f"approval-{width}")
+        web(r, "resize", 390)
+        web(r, "tap", "Tool details")
+        web(r, "has", "Allow for session")
+        web(r, "tap", "Allow for session")
+        web(r, "heading", "Allow for this session?")
+        web(r, "tap", "Go back")
+        web(r, "tap", "Tool details")
+        web(r, "tap", "Cancel request")
+        web(r, "heading", "Cancel this request?")
+        web(r, "tap", "Go back")
+        assert not approved
+        web(r, "tap", "Allow once")
+        web(r, "heading", "Allow this request once?")
+        web(r, "snapshot", "confirm-390")
+        web(r, "tap", "Go back")
+        assert not approved
+        web(r, "tap", "Allow once")
+        web(r, "tap", "Confirm once")
         web(r, "heading", "Decision recorded")
-        web(r, "reload")
-        web(r, "link", "Requests")
-        web(r, "link", "Review request 1")
-        web(r, "click", "Decline")
+        web("owner", "click", "Confirm once")
+        web("owner", "has", "no longer available")
+        assert len(approved) == 1
+        web(r, "click", "View approvals")
+        web(r, "tap", "Review request 1")
+        web(r, "tap", "Decline")
+        web(r, "tap", "Decline request")
         web(r, "heading", "Decision recorded")
         h.check(
             "one independent approval, one rejection",
             len(approved) == 1 and first != second,
         )
         web(r, "reload")
-        web(r, "click", "Inspect Inbox")
-        web(r, "click", "Sign in again")
+        web(r, "navigate", "Connections")
+        web(r, "tap", "Inspect Inbox")
+        web(r, "tap", "Sign in again")
+        web(r, "has", "Continue to provider")
+        web(r, "reload")
+        web(r, "navigate", "Connections")
+        web(r, "tap", "Inspect Inbox")
+        web(r, "tap", "Cancel sign-in")
+        web(r, "has", "Sign-in canceled")
+        assert "access_token" not in login
+        web(r, "tap", "Sign in again")
         web(r, "click", "Continue to provider")
         web(r, "has", "Connected")
         state = remote("--remote", "shared", "auth", "status", "mail", "--json")
         assert state["connections"][0]["state"] == "connected"
         web(r, "reload")
+        web(r, "navigate", "Connections")
         web(r, "click", "Inspect Inbox")
+        web(r, "click", "Manage sign-in")
+        first_token = login["access_token"]
         web(r, "click", "Refresh token")
         web(r, "has", "Account refreshed")
+        assert login["access_token"] != first_token
+        web(r, "click", "Back")
         web(r, "click", "Refresh tools")
         web(r, "has", "Tools refreshed")
-        web(r, "has", "Always run")
+        web(r, "has", "Always allow")
+        web(r, "tap", "Inspect read")
+        web(r, "has", "tools.mail.user.default.read")
+        web(r, "absent", "Change access")
+        web(r, "tap", "Back")
+        web(r, "resize", 1240)
+        web(r, "snapshot", "connections-1240")
+        web(r, "click", "Needs attention")
+        web(r, "has", "All clear")
+        web(r, "click", "Clear filters")
+        web(r, "navigate", "Home")
+        web(r, "has", "Everything is up to date.")
+        web(r, "snapshot", "resolved-1240")
+        web(r, "resize", 390)
+        web(r, "snapshot", "resolved-390")
         h.check("phone reauthorization seen by remote terminal", True)
         clients()
         session(p)
+        web(p, "click", "Switch appearance")
+        web(p, "resize", 1240)
+        web(p, "navigate", "Connections")
         web(p, "click", "Add connection")
+        web(p, "snapshot", "setup-1240")
+        web(p, "resize", 390)
+        web(p, "layout", "mobile-setup")
+        web(p, "snapshot", "setup-390")
+        web(p, "tap", "GitHub")
+        web(p, "has", "https://api.githubcopilot.com/mcp/")
+        web(p, "tap", "Back")
+        web(p, "resize", 1240)
+        web(p, "click", "Custom server")
         web(p, "fill", ["Short name", "reports"])
         web(p, "fill", ["MCP URL", base + "/public"])
+        web(p, "click", "Continue")
+        web(p, "click", "Use this profile")
+        web(p, "has", "Read-only test")
+        web(p, "click", "Test connection")
+        web(p, "has", "Tool catalog")
+        assert "reports" not in str(h.cli("connections"))
+        web(p, "snapshot", "setup-test")
+        public_description = "Changed before submission"
+        web(p, "click", "Submit for review")
+        web(p, "has", "This item changed")
+        assert "reports" not in str(h.cli("connections"))
+        web(p, "click", "Go back")
+        web(p, "click", "Use this profile")
+        web(p, "click", "Test connection")
         web(p, "click", "Submit for review")
         web(p, "has", "Awaiting independent review")
-        web(r, "reload")
-        web(r, "link", "Requests")
-        web(r, "link", "Review request 1")
-        web(r, "click", "Apply this change")
-        web(r, "heading", "Change applied")
+        assert "reports" not in str(h.cli("connections"))
+
+        def approve_change():
+            web(r, "reload")
+            web(r, "navigate", "Approvals")
+            web(r, "click", "Review request 1")
+            web(r, "click", "Apply this change")
+            web(r, "click", "Confirm change")
+            web(r, "heading", "Change applied")
+
+        approve_change()
         assert "reports" in str(h.cli("connections"))
         h.check("URL change went through normal review", True)
         session("reader")
         web("reader", "absent", "Inbox")
-        web("reader", "link", "Skills")
+        web("reader", "absent", "Add connection")
+        web("reader", "navigate", "Skills")
         web("reader", "click", "Open playbook")
-        web("reader", "absent", "Submit for review")
+        web("reader", "absent", "Edit instructions")
+        web("reader", "absent", "Request retirement")
         assert (
             web(
                 "reader",
@@ -518,62 +737,81 @@ with (
             == 403
         )
         web("reader", "snapshot", "reader-dark")
-        web(p, "link", "Skills")
+        web(p, "navigate", "Skills")
         web(p, "click", "Open playbook")
+        web(p, "click", "Edit instructions")
         draft = card + "Never discard my changes.\n" + danger
         web(p, "fill", ["Skill instructions", draft])
         web(p, "resize", 360)
         web(p, "snapshot", "narrow-edit")
+        web(p, "browserBack")
+        web(p, "click", "Edit instructions")
+        assert web(p, "text", "Skill instructions") == draft
         web(p, "resize", 1200)
+        web(p, "click", "Review changes")
         web(p, "offline", True)
         web(p, "click", "Submit for review")
         web(p, "has", "Check your connection")
         web(p, "offline", False)
+        web(p, "click", "Go back")
         assert web(p, "text", "Skill instructions") == draft
         (sk / "SKILL.md").write_text(card + "Concurrent edit")
         h.cli("skills", "push", sk, "--if-match", initial["etag"])
+        web(p, "click", "Review changes")
         web(p, "click", "Submit for review")
         web(p, "has", "Version changed")
         web(p, "has", "Concurrent edit")
         assert web(p, "text", "Skill instructions") == draft
+        web(p, "private")
         web(p, "snapshot", "desktop-conflict")
         web(p, "click", "Use latest version")
         web(p, "fill", ["Skill instructions", card + "Reviewed final\n" + danger])
+        web(p, "click", "Review changes")
         web(p, "click", "Submit for review")
         web(p, "has", "Awaiting independent review")
-        web(r, "reload")
-        web(r, "link", "Requests")
-        web(r, "link", "Review request 1")
-        web(r, "click", "Apply this change")
-        web(r, "heading", "Change applied")
+        approve_change()
         final = h.cli("skills", "show", "playbook")
         assert final["version"] == 3 and any(
             i["path"] == "notes.txt" for i in final["files"]
         )
         current = next(i for i in final["files"] if i["path"] == "SKILL.md")
+        attached = next(i for i in final["files"] if i["path"] == "notes.txt")
         assert "Reviewed final" in base64.b64decode(current["data"]).decode()
+        assert base64.b64decode(attached["data"]) == b"preserved attachment"
         h.check("concurrent edit, offline draft and preserved attachment", True)
         web(p, "reload")
-        web(p, "link", "Skills")
+        web(p, "navigate", "Skills")
         web(p, "click", "Open playbook")
-        web(p, "click", "Compare versions")
+        web(p, "has", "Compare versions")
         web(p, "has", "Concurrent edit")
+        web(p, "has", "Reference files unchanged")
+        for width in [1240, 1024, 768, 390, 360]:
+            web(p, "resize", width)
+            web(p, "snapshot", f"skills-{width}")
+        web(p, "resize", 1240)
         web(p, "snapshot", "desktop-comparison")
-        web(p, "click", "Retire skill")
         web(p, "click", "Request retirement")
+        web(p, "click", "Submit retirement")
         web(p, "has", "Awaiting independent review")
-        web(r, "reload")
-        web(r, "link", "Requests")
-        web(r, "link", "Review request 1")
-        web(r, "click", "Apply this change")
-        web(r, "heading", "Change applied")
+        approve_change()
         assert h.cli("skills", "history", "playbook")["versions"][0]["deleted"]
         web(p, "reload")
         h.cli("workspace", "revoke", devices["publisher"])
         assert web(p, "forge", {"csrf": True, "action": "home"}) == 401
-        web("reader", "click", "Sign out")
+        web(p, "key", "1")
+        web(p, "heading", "Session ended")
+        web("reader", "tap", "More")
+        web("reader", "tap", "Sign out")
+        web("reader", "click", "Confirm sign out")
         web("reader", "heading", "Signed out")
-        h.check("retirement, revocation, and sign-out", True)
+        web(r, "expired")
+        h.check("retirement, revocation, timed expiry and sign-out", True)
+        web("owner", "validate")
+        h.check("touch, keyboard, both themes and five viewport sizes", True)
+        h.check(
+            "competing reviewer, canceled sign-in, changed catalog and storage isolation",
+            len(approved) == 1,
+        )
     issuer.shutdown()
     h.evidence["accessibility"] = views
     h.clean(json.dumps(h.evidence))

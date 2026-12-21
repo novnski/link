@@ -44,23 +44,7 @@ pub(super) struct Wizard {
     pub agent_profile: Option<Value>,
     pub resume: bool,
 }
-pub(super) const PROVIDERS: [(&str, &str, &str); 3] = [
-    (
-        "GitHub",
-        "Find issues and read pull requests.",
-        "https://api.githubcopilot.com/mcp/",
-    ),
-    (
-        "Slack",
-        "Read conversations and share updates.",
-        "https://mcp.slack.com/mcp",
-    ),
-    (
-        "Linear",
-        "Look up tasks and share project updates.",
-        "https://mcp.linear.app/mcp",
-    ),
-];
+pub(super) use crate::gateway::discovery::PROVIDERS;
 
 pub(super) fn label(id: &str) -> &str {
     match id {

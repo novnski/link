@@ -3,39 +3,7 @@
 use super::*;
 use views::{human, rows, val};
 
-pub(super) fn redacted(input: &Value) -> Value {
-    let mut masked = input.clone();
-    fn hide(v: &mut Value) {
-        match v {
-            Value::Object(m) => {
-                for (k, v) in m {
-                    let field = k.to_ascii_lowercase().replace(['-', '_'], "");
-                    if [
-                        "password",
-                        "secret",
-                        "token",
-                        "apikey",
-                        "authorization",
-                        "cookie",
-                        "credential",
-                        "privatekey",
-                    ]
-                    .iter()
-                    .any(|k| field.contains(k))
-                    {
-                        *v = json!("[redacted]");
-                    } else {
-                        hide(v)
-                    }
-                }
-            }
-            Value::Array(a) => a.iter_mut().for_each(hide),
-            _ => {}
-        }
-    }
-    hide(&mut masked);
-    masked
-}
+pub(super) use crate::engine::review_input as redacted;
 fn preview(input: &Value) -> String {
     serde_json::to_string_pretty(&redacted(input)).unwrap_or_default()
 }

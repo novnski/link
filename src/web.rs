@@ -112,14 +112,14 @@ pub(crate) fn page(html: String) -> Response {
     } else {
         ""
     };
-    let mut response=Html(format!(r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Link · Gateway</title>
-<style>
-:root{{color-scheme:light dark}}*{{box-sizing:border-box}}
-body{{font:16px/1.5 system-ui;margin:7vh auto;max-width:38rem;padding:1.25rem;overflow-wrap:anywhere;color:light-dark(#20212a,#f3f3f7);background:light-dark(white,#191a1e)}}
-h1{{font-size:1.5rem;letter-spacing:-.03em}}strong,a{{color:light-dark(#5942c5,#c2b6ff)}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;background:light-dark(#f4f5f8,#222328);padding:1rem;border-radius:9px;font-size:.9rem}}
-button,input,textarea{{font:inherit;min-height:44px;padding:.65rem .9rem;border:1px solid #878996;border-radius:8px;margin:.3rem .25rem .3rem 0}}input,textarea{{display:block;width:100%}}
-button{{cursor:pointer;background:transparent;color:inherit;font-weight:560}}button:first-of-type{{background:#5942c5;color:white;border-color:#5942c5}}button[value=decline]{{color:light-dark(#ae2230,#ffa4ae)}}small{{color:light-dark(#5e6372,#b3b4c2)}}a{{display:inline-block;padding:10px 0}}
-</style><main><strong>Link · Gateway</strong>{html}<p><small>{help}</small></p>{back}</main></html>"#)).into_response();
+    let style = include_str!("console/session.css");
+    let mut response = Html(format!(r#"<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Link · Gateway</title><style>{style}</style><main>
+<header><svg width="30" height="30" viewBox="0 0 40 40" aria-hidden="true">
+<rect width="40" height="40" rx="10" fill="currentColor"/>
+<path d="M6 10h9l10 10M6 20h28M6 30h9l10-10" stroke="var(--bg)" stroke-width="4" fill="none" stroke-linejoin="round"/>
+</svg>Link · Gateway</header>{html}<p><small>{help}</small></p>{back}</main></html>"#)).into_response();
     for (key, val) in [
         ("cache-control", "no-store"),
         // Chrome needs a non-opaque Origin to submit the form. Never include
@@ -234,6 +234,16 @@ pub async fn serve(e: LinkEngine, req: Request, external: bool) -> Response {
             return StatusCode::GONE.into_response();
         }
     }
+    let inline = approval && crate::console::inline(&e, &req, &session_id, &d);
+    if inline && req.method() == "GET" {
+        let details = e.approval_context(d["requestId"].as_str().unwrap_or_default());
+        return crate::console::review_json(
+            json!({"subject":d["subject"],"device":details["device"],
+            "accounts":d["accounts"],"status":d["status"],"message":d["message"],"target":d["target"],
+            "input":crate::engine::review_input(&d["input"]),"schema":crate::engine::review_input(&d["schema"]),
+            "expires":until,"csrf":token}),
+        );
+    }
     if req.method() == "GET" {
         let title = escape(d["target"].as_str().unwrap_or_default());
         let mut html = format!(
@@ -341,6 +351,11 @@ pub async fn serve(e: LinkEngine, req: Request, external: bool) -> Response {
                     "Decision processed. Verify the provider outcome before retrying.",
                 )
                     .into_response();
+            }
+            if inline {
+                return crate::console::review_json(
+                    json!({"recorded":true,"failed":r["execution"]["ok"]==false && matches!(action,"accept"|"session")}),
+                );
             }
             return page("<h1>Decision recorded</h1>".into());
         }

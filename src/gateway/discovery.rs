@@ -10,6 +10,24 @@ use axum::{
 use rusqlite::{OptionalExtension, params};
 use std::time::Duration;
 use url::Url;
+pub(crate) const PROVIDERS: [(&str, &str, &str); 3] = [
+    (
+        "GitHub",
+        "Find issues and read pull requests.",
+        "https://api.githubcopilot.com/mcp/",
+    ),
+    (
+        "Slack",
+        "Read conversations and share updates.",
+        "https://mcp.slack.com/mcp",
+    ),
+    (
+        "Linear",
+        "Look up tasks and share project updates.",
+        "https://mcp.linear.app/mcp",
+    ),
+];
+
 const LIMIT: usize = 1024 * 1024;
 
 pub(crate) fn init(c: &rusqlite::Connection) -> rusqlite::Result<()> {

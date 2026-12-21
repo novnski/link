@@ -101,7 +101,14 @@ impl LinkEngine {
         Ok(row)
     }
 
-    pub(crate) async fn propose(&self, mut input: Value) -> Result<Value> {
+    pub(crate) async fn propose(&self, input: Value) -> Result<Value> {
+        self.propose_reviewed(input, None).await
+    }
+    pub(crate) async fn propose_reviewed(
+        &self,
+        mut input: Value,
+        reviewed: Option<&str>,
+    ) -> Result<Value> {
         if !self.operator_for("connections") {
             return Err("Independent connection management grant required".into());
         }
@@ -165,6 +172,11 @@ impl LinkEngine {
                 }
                 input["preview"] = json!(true);
                 let plan = self.discover_url(&input).await?;
+                if let Some(digest) = reviewed
+                    && plan["reviewDigest"] != digest
+                {
+                    return Err("Conflict: provider catalog changed since preview".into());
+                }
                 if plan["registration"] == "manual"
                     || plan["registration"] == "dynamic" && input["register"] != true
                 {
@@ -281,7 +293,13 @@ impl LinkEngine {
             return StatusCode::FORBIDDEN.into_response();
         }
         let csrf = sha256_hex(format!("{}:{session}", d["nonce"]).as_bytes());
+        let inline = crate::console::inline(self, &req, &session, &d);
         if req.method() == "GET" {
+            if inline {
+                return crate::console::review_json(
+                    json!({"subject":d["subject"],"preview":d["preview"],"kind":grant,"csrf":csrf}),
+                );
+            }
             let body = crate::web::escape(
                 &serde_json::to_string_pretty(&d["preview"]).unwrap_or_default(),
             );
@@ -323,7 +341,11 @@ impl LinkEngine {
         }
         if action == "decline" {
             return if record("declined").is_ok() {
-                crate::web::page("<h1>Declined</h1>".into())
+                if inline {
+                    crate::console::review_json(json!({"declined":true}))
+                } else {
+                    crate::web::page("<h1>Declined</h1>".into())
+                }
             } else {
                 StatusCode::SERVICE_UNAVAILABLE.into_response()
             };
@@ -346,6 +368,13 @@ impl LinkEngine {
         match result {
             Ok(v) => {
                 let _ = record("completed");
+                if inline {
+                    let next = v["authUrl"].as_str().filter(|link| {
+                        self.external_base()
+                            .is_ok_and(|origin| link.starts_with(&format!("{origin}/oauth/start/")))
+                    });
+                    return crate::console::review_json(json!({"applied":true,"next":next}));
+                }
                 let mut done = "<h1>Change applied</h1>".to_owned();
                 if let Some(link) = v["authUrl"].as_str() {
                     done += &format!(

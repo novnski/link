@@ -1,6 +1,40 @@
 use super::*;
 use rusqlite::{OptionalExtension, params};
 
+/// Mask credential-like fields recursively before presenting a request to a reviewer.
+pub(crate) fn review_input(input: &Value) -> Value {
+    let mut masked = input.clone();
+    fn hide(v: &mut Value) {
+        match v {
+            Value::Object(m) => {
+                for (k, v) in m {
+                    let field = k.to_ascii_lowercase().replace(['-', '_'], "");
+                    if [
+                        "password",
+                        "secret",
+                        "token",
+                        "apikey",
+                        "authorization",
+                        "cookie",
+                        "credential",
+                        "privatekey",
+                    ]
+                    .iter()
+                    .any(|k| field.contains(k))
+                    {
+                        *v = json!("[redacted]");
+                    } else {
+                        hide(v)
+                    }
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(hide),
+            _ => {}
+        }
+    }
+    hide(&mut masked);
+    masked
+}
 impl LinkEngine {
     pub fn grant_list(&self, clear: &str) -> Result<Value, String> {
         let db = self.db.lock();

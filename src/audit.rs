@@ -172,6 +172,37 @@ impl LinkEngine {
             .map_err(|_| "Action outcome unknown. Reconcile before retrying.".to_string())
     }
 
+    /// Latest workspace events for the console. Exclude identifiers, account bindings and payloads.
+    pub(crate) fn console_activity(&self) -> Result<Value> {
+        if !self.operator_for("audit") {
+            return Err("Forbidden".into());
+        }
+        let events = {
+            let db = self.db.lock();
+            let mut query = db.prepare(
+                "SELECT created,entry FROM workspace_audit WHERE created>=? ORDER BY id DESC LIMIT 50"
+            ).map_err(|_| UNAVAILABLE)?;
+            let from = chrono::Utc::now().timestamp_millis() - 90 * 86_400_000;
+            query
+                .query_map([from], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(|_| UNAVAILABLE)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|_| UNAVAILABLE)?
+        };
+        self.revalidate()?;
+        let mut rows = Vec::with_capacity(events.len());
+        for (time, raw) in events {
+            let entry: Value = serde_json::from_str(&raw).map_err(|_| UNAVAILABLE)?;
+            rows.push(json!({
+               "timeMs":time, "operation":entry["operation"], "subject":entry["subject"],
+               "reviewer":entry["reviewer"], "outcome":entry["outcome"], "durationMs":entry["durationMs"]
+            }));
+        }
+        Ok(json!({"events":rows}))
+    }
+
     pub fn audit_export(&self, export: Export) -> Result<Value> {
         let mut db = self.db.lock();
         if !enabled(&db)? {

@@ -3,13 +3,14 @@ Use two binaries built with the same Rust toolchain. Record 5 fresh processes
 per condition and include every reading, even if variation exceeds the delta.
 """
 
+import argparse
 import gzip
+import hashlib
 import importlib.util
 import json
 import os
 import platform
 import statistics
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -24,12 +25,20 @@ spec = importlib.util.spec_from_file_location(
 observer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(observer)
 sample = observer.sampler()
-before, after, output = (Path(v).resolve() for v in sys.argv[1:4])
+parser = argparse.ArgumentParser(description=__doc__)
+for field in ("before", "after", "output"):
+    parser.add_argument(field, type=Path)
+parser.add_argument("--baseline", help="Git revision used to build the before binary")
+options = parser.parse_args()
+before, after, output = (
+    v.resolve() for v in (options.before, options.after, options.output)
+)
 cases = {"before": (before, "0"), "disabled": (after, "0"), "enabled": (after, "1")}
 rows = {}
 for key, (exe, enabled) in cases.items():
     rows[key] = {
         "bytes": exe.stat().st_size,
+        "sha256": hashlib.sha256(exe.read_bytes()).hexdigest(),
         "gzipBytes": len(gzip.compress(exe.read_bytes(), mtime=0)),
         "idlePhysicalBytes": [],
     }
@@ -57,7 +66,7 @@ for row in rows.values():
 result = {
     "system": platform.system(),
     "architecture": platform.machine(),
-    "sourceBaseline": "a9bcee1",
+    "sourceBaseline": options.baseline,
     "runs": rows,
     "changeBytes": {
         k: rows["enabled"][k] - rows["before"][k]

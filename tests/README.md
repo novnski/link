@@ -195,7 +195,9 @@ Run `python3 tests/directory_e2e.py target/debug/mlink target/directory-e2e.json
 
 ## Verify the mobile console and scoped desktop catalog
 
-Run `python3 tests/console_e2e.py target/debug/mlink target/console-e2e.json`. First install the pinned browser fixture with `npm --prefix tests/browser ci --ignore-scripts`. Use Google Chrome and Node 24. Add `--terminal` with tmux for local and remote interactive sessions. On a logged-in Mac the [console guide](../docs/console.md) shows how to include a `--desktop` test window, compare release overhead and inspect the redacted accessibility snapshots.
+Use Google Chrome, Node 24 and OpenSSL. Install the pinned fixture with `npm --prefix tests/browser ci --ignore-scripts`, then run `npm --prefix tests/browser run check` and `python3 tests/console_e2e.py target/debug/mlink target/console-e2e.json`. The browser journey switches between two real HTTPS gateways, races independent reviewers and verifies provider effects. It checks both themes, five viewport sizes, touch, keyboard, browser Back, session expiration, provider authorization, changes during discovery, publication conflicts and access after revocation. A successful run saves the redacted accessibility snapshots and a sibling `console/` directory with images.
+
+Add `--terminal` with tmux to open local and paired interactive sessions. On a logged-in Mac the [console guide](../docs/console.md#verify-and-measure) shows how to include an isolated `--desktop` test window and measure release overhead.
 
 ## Two-device private deployment
 
