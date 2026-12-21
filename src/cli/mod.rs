@@ -5,6 +5,7 @@ pub(crate) mod gateway;
 mod launchd;
 pub(crate) mod remotes;
 mod skills;
+mod sync;
 
 use crate::config::{ApprovalMode, Config};
 use crate::connectors::McpConnectorConfig;
@@ -336,6 +337,8 @@ pub enum Commands {
 
 #[derive(Subcommand, Debug)]
 pub enum SkillAction {
+    /// Preview, install or check a managed skill directory from a paired gateway
+    Sync(sync::Options),
     /// Conditionally publish a directory to the active server
     Push {
         path: PathBuf,
@@ -392,7 +395,11 @@ impl SkillAction {
     fn request(self) -> Result<crate::skill_registry::Request, String> {
         use crate::skill_registry::{self, Request as R};
         Ok(match self {
-            Self::Push { .. } | Self::Pull { .. } | Self::Status { .. } | Self::Diff { .. } => {
+            Self::Sync(_)
+            | Self::Push { .. }
+            | Self::Pull { .. }
+            | Self::Status { .. }
+            | Self::Diff { .. } => {
                 return Err("Use a running gateway to synchronize files".into());
             }
             Self::Import { path, if_match } => return skill_registry::directory(&path, if_match),
@@ -748,6 +755,23 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                 return Ok(());
             }
         }
+    }
+    if let Commands::Skills {
+        action: Some(SkillAction::Sync(options)),
+        app,
+        name,
+        file,
+    } = command
+    {
+        if app.is_some() || name.is_some() || file.is_some() {
+            return Err("Choose --skill or --source after sync".into());
+        }
+        let remote = config
+            .remote
+            .as_ref()
+            .ok_or("Select a paired gateway with --remote NAME")?;
+        print_json(&sync::run(remote, options).await?);
+        return Ok(());
     }
     match &command {
         Commands::Keys { action, keep_file } => {

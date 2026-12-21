@@ -43,6 +43,8 @@ pub enum Action {
 #[derive(Debug, Clone)]
 pub(crate) struct Resolved {
     pub name: String,
+    pub workspace: String,
+    pub device_id: String,
     pub url: String,
     pub profile: String,
     pub client: Client,
@@ -224,6 +226,8 @@ pub(crate) fn resolve(c: &Config, selected: Option<&str>) -> Result<Option<Resol
     let remote = list.get(name)?;
     Ok(Some(Resolved {
         name: name.into(),
+        workspace: remote.workspace.clone(),
+        device_id: remote.device_id.clone(),
         url: remote.url.clone(),
         profile: remote.profile.clone(),
         client: remote.client(c, name)?,

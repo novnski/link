@@ -80,7 +80,7 @@ pub struct Baseline {
     pub known: BTreeMap<String, String>,
 }
 
-fn digest(scope: &str, map: &BTreeMap<String, String>) -> String {
+pub(crate) fn digest(scope: &str, map: &BTreeMap<String, String>) -> String {
     sha256_hex(json!([scope, map]).to_string().as_bytes())
 }
 impl Catalog {

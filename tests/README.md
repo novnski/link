@@ -113,6 +113,10 @@ Run `python3 tests/skill_stream_e2e.py target/debug/mlink target/skill-stream-e2
 
 Run `python3 tests/remotes_e2e.py target/debug/mlink target/remotes-e2e.json`. Two private CAs, distinct empty client homes, two remote targets and a local listener exercise pairing and pinned selection, rotation, removal and failure without fallback. Add `--tui` with tmux available to verify the actual terminal header and visible operations.
 
+## Verify managed sync and recovery on disposable homes
+
+Run `python3 tests/sync_e2e.py target/debug/mlink target/sync-e2e.json`. The test counts HTTPS responses, checks dirty files, colliding folders and links, kills a download, blocks a concurrent writer and interrupts activation by denying the final state write. It verifies recovery, offline status, pinned script approval and withdrawal. On Windows, use `target/debug/mlink.exe` and put OpenSSL on PATH.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.
@@ -134,7 +138,7 @@ The receipt separates process footprint before and immediately after discovery f
 
 ## Cross-platform CI and acceptance
 
-[Link CI](https://github.com/novnski/link/actions/workflows/ci.yml) builds the locked Rust gateway, CLI and TUI and runs all Rust test targets on macOS, Windows and Linux for pull requests and main pushes. It can also be started manually. The macOS job checks formatting and Clippy. The Unix jobs run two Python journeys and publish JSON receipts for seven days. CI uses file-backed, disposable profiles so it never needs a real user's credential store.
+[Link CI](https://github.com/novnski/link/actions/workflows/ci.yml) builds the locked Rust gateway, CLI and TUI and runs all Rust test targets on macOS, Windows and Linux for pull requests and main pushes. It can also be started manually. The macOS job checks formatting and Clippy. All three jobs run the disposable skill sync journey and publish JSON receipts for seven days. Unix jobs also run the gateway, identity, approval, remote, transport and catalog journeys. CI uses file-backed, disposable profiles so it never needs a real user's credential store.
 
 ```sh
 LINK_KEY_STORAGE=file cargo test --locked --all-targets

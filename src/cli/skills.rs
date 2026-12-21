@@ -68,7 +68,10 @@ pub(crate) fn extract(tree: &Tree, dest: &Path) -> Result<()> {
 }
 
 pub(crate) async fn response(resp: reqwest::RequestBuilder) -> Result<Value> {
-    let mut r = resp.send().await.map_err(|_| "Cannot reach gateway")?;
+    read_response(resp.send().await.map_err(|_| "Cannot reach gateway")?).await
+}
+
+pub(crate) async fn read_response(mut r: reqwest::Response) -> Result<Value> {
     let status = r.status();
     let mut bytes = vec![];
     while let Some(chunk) = r.chunk().await.map_err(|_| "Incomplete skill response")? {

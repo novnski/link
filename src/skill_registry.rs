@@ -14,9 +14,9 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 
-const FILE_LIMIT: usize = 2 * 1024 * 1024;
-const BUNDLE_LIMIT: usize = 10 * 1024 * 1024;
-const COUNT_LIMIT: usize = 512;
+pub(crate) const FILE_LIMIT: usize = 2 * 1024 * 1024;
+pub(crate) const BUNDLE_LIMIT: usize = 10 * 1024 * 1024;
+pub(crate) const COUNT_LIMIT: usize = 512;
 pub(crate) const HTTP_LIMIT: usize = 16 * 1024 * 1024;
 type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {

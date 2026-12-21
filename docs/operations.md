@@ -187,6 +187,24 @@ For clients using the [beta MCP Skills extension](https://skills.extensions.mode
 
 Use the exact URI from the manifest. Verify every file against its digest and size before use, refresh stale manifests and never execute a script because a skill describes it. Reads do not install a directory. Bulk transfer and updates are separate opt-in operations.
 
+## Sync selected skills to a coding agent
+
+Use a paired device. Choose a directory the client discovers and review the plan before installing anything. Running `mlink mcp` by itself never installs skills.
+
+```sh
+mlink --remote work skills sync --dir "$HOME/.agents/skills" --source standalone --dry-run
+mlink --remote work skills sync --dir "$HOME/.agents/skills" --source standalone
+mlink --remote work skills sync --dir "$HOME/.agents/skills" --offline
+```
+
+Repeat `--skill standalone/guide` or `--source app/reports` to select more entries. With no selector the explicit sync includes the entire visible catalog. Unselected installations are left in place while authorized. A name collision needs separate roots or an exact qualified selection. Use another root for each device, user, workspace and profile. The server does not receive your local edits.
+
+A plan lists changed files, scripts, dependencies and requested tools. Use `skills pull standalone/guide --revision REVISION --out NEW_DIRECTORY` to inspect a proposed tree. Add `--trust REVISION` to the sync command only after reviewing that exact digest. Trust does not carry to future script or permission changes. Sync never runs downloaded files. Agents can follow instructions in Markdown, so review the publisher and instructions too. Use `--allow-updates` to record a selection, then use the identical selection with `--unattended` to apply routine changes. This sets a local policy and does not start a background job.
+
+Link compares the local baseline even on a cached response. `--force` refreshes the listing and cannot overwrite local work. On a conflict, save your edits separately, compare them with the pinned remote tree and restore the previous baseline or choose a clean directory. A failed download leaves the installation intact. Rerun normal sync after an interrupted activation. Only one process may write per destination.
+
+The private sibling directory named `.link-sync-…` contains the ownership records and recovery journal. A confirmed loss of access, a deleted skill or an explicit device rejection moves managed copies, including edits, outside discovery. The returned `quarantine` path lets you recover local work. Keep this directory private. A network failure leaves the last copy in place. Offline status reports the last verification time and cannot detect remote revocation or erase copies elsewhere.
+
 ## Remote skill authoring
 
 Use `mlink skills push ./guide --create` to create a new standalone skill. Use `mlink skills pull guide --out ./copy/guide --revision "$digest"` to verify and extract into a new destination. An existing directory is never overwritten. Inspect drift with `mlink skills status ./guide` or `mlink skills diff ./guide`, then send a replacement with `mlink skills push ./guide --if-match "$etag"`. The revision pins the bytes, while the ETag protects a specific publication, including a rollback or tombstone.
