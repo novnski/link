@@ -46,7 +46,8 @@ pub(crate) fn init(c: &Connection) -> rusqlite::Result<()> {
     crate::bindings::init(c)?;
     crate::audit::init(c)?;
     crate::browser::init(c)?;
-    crate::gateway::auth::remote::init(c)
+    crate::gateway::auth::remote::init(c)?;
+    crate::gateway::discovery::init(c)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

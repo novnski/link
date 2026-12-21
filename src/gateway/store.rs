@@ -359,7 +359,16 @@ impl LinkEngine {
     pub(super) fn replace_tools(&self, c: &Connection, tools: &[Value]) -> Result<()> {
         let mut db = self.db.lock();
         let tx = db.transaction().map_err(err)?;
-        let policies = read_policies(&tx)?;
+        Self::replace_tools_in(&tx, c, tools)?;
+        tx.commit().map_err(err)
+    }
+
+    pub(super) fn replace_tools_in(
+        tx: &rusqlite::Transaction<'_>,
+        c: &Connection,
+        tools: &[Value],
+    ) -> Result<()> {
+        let policies = read_policies(tx)?;
         tx.execute("INSERT OR IGNORE INTO gateway_aliases SELECT address,upstream,path FROM gateway_tools WHERE address=?",[&c.address]).map_err(err)?;
         let old: BTreeMap<String, String> = {
             let mut q = tx
@@ -423,7 +432,7 @@ impl LinkEngine {
                 .to_string();
             let output = item.get("outputSchema").map(Value::to_string);
             insert_tool(
-                &tx,
+                tx,
                 c,
                 ToolRow {
                     name: &alias,
@@ -450,7 +459,7 @@ impl LinkEngine {
             }
         }
         tx.execute("DELETE FROM gateway_access WHERE address=?1 AND target<>?1 AND NOT EXISTS(SELECT 1 FROM gateway_tools WHERE path=target)",[&c.address]).map_err(err)?;
-        tx.commit().map_err(err)
+        Ok(())
     }
 }
 

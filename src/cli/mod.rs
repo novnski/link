@@ -120,11 +120,21 @@ pub enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Add or replace a saved connection from a private JSON file. Preview removal before confirming.
+    /// Discover an HTTP MCP URL or use a private connection file.
     Connection {
         #[arg(value_parser=["add","edit","remove"])]
         action: String,
         slug: String,
+        #[arg(long, conflicts_with = "file")]
+        url: Option<String>,
+        #[arg(long, requires = "url")]
+        dry_run: bool,
+        #[arg(long, requires = "url")]
+        register: bool,
+        #[arg(long, requires = "url")]
+        authorize: bool,
+        #[arg(long, requires = "url")]
+        registration_file: Option<PathBuf>,
         #[arg(long)]
         file: Option<PathBuf>,
         #[arg(long)]
@@ -783,13 +793,20 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             action,
             slug,
             file,
+            url: endpoint,
+            dry_run,
+            register,
+            authorize,
+            registration_file,
             confirm,
         } = command
         {
-            let cfg = if action == "remove" {
+            let cfg = if action == "remove" || endpoint.is_some() && registration_file.is_none() {
                 Value::Null
             } else {
-                let path = file.ok_or("Pass --file with a private JSON connection file")?;
+                let path = file
+                    .or(registration_file)
+                    .ok_or("Pass --url or --file with a private JSON connection file")?;
                 let meta =
                     std::fs::symlink_metadata(&path).map_err(|_| "Cannot open connection file")?;
                 if !meta.is_file() {
@@ -811,7 +828,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                 &http,
                 &url,
                 "manage",
-                json!({"action":action,"slug":slug,"config":cfg,"confirm":confirm}),
+                if let Some(endpoint)=endpoint{json!({"action":action,"slug":slug,"url":endpoint,"preview":dry_run,"register":register,"authorize":authorize,"registration":cfg})}else{json!({"action":action,"slug":slug,"config":cfg,"confirm":confirm})},
             )
             .await?
         } else if let Commands::Refresh { connection } = command {

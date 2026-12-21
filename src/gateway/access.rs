@@ -209,6 +209,8 @@ pub async fn guard(State(engine): State<LinkEngine>, mut req: Request, next: Nex
         || external
             && req.method() == "GET"
             && req.uri().path().starts_with("/api/oauth/callback/");
+    let public =
+        public || req.method() == "GET" && super::discovery::metadata_path(req.uri().path());
     let pairing = req.method() == axum::http::Method::POST && req.uri().path() == "/v1/pair";
     if !public
         && !pairing

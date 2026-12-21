@@ -117,6 +117,17 @@ A human device with an explicit `admin audit` allow can read `GET /v1/audit` ove
 
 At most 50,000 events are kept. Entries over 90 days old are excluded from export and purged on the next write. There is no external retry queue. Enrollment, role and policy changes, connection changes and skill publication write audit entries in the same database transaction. If storage fails, those changes roll back. A tool must record an attempt before execution. A missing final record or an unknown result requires checking the upstream before retrying a write. Export before restoring an earlier backup. Workspace audit is operational history and does not provide tamper-proof external storage.
 
+## Add an HTTP endpoint by URL
+
+Run `mlink connection add tracker --url https://mcp.example.com/api/mcp --dry-run` first. The preview sends discovery requests and reads metadata without saving a connection, registering a client, calling a business tool or opening a browser. Remove `--dry-run` to persist a validated public catalog. Edit with the same arguments and `connection edit`. Malformed catalogs and failed metadata checks leave the last working definition intact.
+
+For a protected resource, Link follows the advertised resource metadata or checks its path and origin. It verifies the resource and exact issuer and probes the standard OAuth and OpenID discovery locations. Keep endpoints HTTPS, free of embedded credentials and query strings. Private test hosts require a deliberate exception. The same destination checks apply to discovered metadata.
+
+1. Use `--registration-file /protected/client.json` for a pre-existing registration. Specify the exact issuer and public client ID in `issuer` and `client`. A confidential registration can also supply `tokenEndpointAuthMethod` and `clientSecret` in that protected file. Keep it out of repositories and chat.
+2. With a reachable public origin and a compatible provider, Link serves HTTPS Client ID Metadata Documents at the advertised URL. The returned redirect must exactly match the provider's registration.
+3. Dynamic registration is a compatibility fallback. Confirm a provider that advertises it with `--register`. An issuer and callback pair reuses a successful registration. An interrupted attempt with an unknown outcome needs reconciliation and an explicit existing registration before retrying.
+4. Without compatible registration, use the callback and issuer in the result to configure a provider application privately. If only a later operation needs login, review `connection edit NAME --url URL --authorize --dry-run` and rerun without the preview flag to request authorization. Link never retries a business operation during discovery.
+
 ## Reconnect a provider remotely
 
 For an HTTPS gateway use `mlink auth refresh NAME --link` or call `coreTools.connections.refreshToken` with mode `link` on an authorized management connection. The default auto mode first tries silent renewal when possible. A revoked grant requires fresh consent. An unavailable provider can be retried later. Use `mlink auth status NAME --json`, `--wait` on refresh, and `mlink auth cancel NAME` for status and cancellation. Treat the displayed URL as private.

@@ -9,6 +9,8 @@ use axum::{
 use std::time::Duration;
 pub fn routes() -> Router<LinkEngine> {
     Router::new()
+ .route("/.well-known/oauth-client.json",get(super::discovery::metadata))
+ .route("/.well-known/oauth-client/{issuer}",get(super::discovery::metadata))
  .route("/api/service",get(service))
  .route("/api/gateway/profiles",post(profiles))
  .route("/mcp/whoami",get(||async{Json(json!({"organization":null,"access":{"kind":"all"},"mode":"model","toolMode":"legacy"}))}))

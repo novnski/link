@@ -113,14 +113,16 @@ pub fn browser_path(path: &str) -> bool {
 
 pub fn public_route(req: &Request) -> bool {
     let path = req.uri().path();
-    matches!(
-        path,
-        "/v1/pair" | "/v1/me" | "/v1/browser-login" | "/v1/workspace" | "/v1/audit"
-    ) || (req.method() == Method::GET
-        && (matches!(
+    (req.method() == Method::GET && super::discovery::metadata_path(path))
+        || matches!(
             path,
-            "/health" | "/api/oauth/callback" | "/api/oauth/failed" | "/api/oauth/connected"
-        ) || path.starts_with("/api/oauth/callback/")))
+            "/v1/pair" | "/v1/me" | "/v1/browser-login" | "/v1/workspace" | "/v1/audit"
+        )
+        || (req.method() == Method::GET
+            && (matches!(
+                path,
+                "/health" | "/api/oauth/callback" | "/api/oauth/failed" | "/api/oauth/connected"
+            ) || path.starts_with("/api/oauth/callback/")))
         || matches!(
             path,
             "/api/gateway/auth/status" | "/api/gateway/auth/refresh" | "/api/gateway/auth/cancel"

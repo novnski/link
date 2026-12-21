@@ -89,6 +89,10 @@ Run `python3 tests/mcp_versions_e2e.py target/debug/mlink target/mcp-versions-e2
 
 Run `python3 tests/remote_auth_e2e.py target/debug/mlink target/remote-auth-e2e.json`. The synthetic provider checks PKCE, issuer and resource binding, single-use callback recovery, rotation, denial, a requested scope change and no replay. Two enrolled clients use one account while another member remains excluded.
 
+## Verify URL-first MCP and issuer discovery
+
+Run `python3 tests/discovery_e2e.py target/debug/mlink target/discovery-e2e.json`. The fixture records synthetic paths, registration counts and public tool results. It includes broken metadata, conflicting issuer and resource claims, private destinations, provider-specific consent, pre-registration and a retry after dynamic registration.
+
 ## Container runtime
 
 Build and run without networking to verify the glibc allocator, non-root identity, writable profile and JavaScript execution.

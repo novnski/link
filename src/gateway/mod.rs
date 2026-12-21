@@ -1,6 +1,7 @@
 //! The gateway owns saved MCP sessions. Clients see public metadata only.
 pub mod access;
 pub mod auth;
+pub(crate) mod discovery;
 mod manage;
 pub mod migrate;
 pub mod origin;
@@ -288,6 +289,13 @@ impl LinkEngine {
         if self.actor.is_some() {
             let visible = match self.provider_catalog(&connection).await {
                 Ok(visible) => visible,
+                Err(message)
+                    if message == "oauth_reauth_required" && connection.method.is_none() =>
+                {
+                    return Ok(ToolExecOutcome::Completed(
+                        json!({"ok":false,"error":{"code":"oauth_discovery_required","message":"Use mlink connection edit with --url and --authorize for this provider. Verify status before retrying."}}),
+                    ));
+                }
                 Err(message) if message == "oauth_reauth_required" => {
                     let mut result = failure(&message);
                     self.add_consent(&connection, &mut result)?;
@@ -334,6 +342,9 @@ impl LinkEngine {
                 let mut v = self.missing_scope(&connection, &message[19..])?;
                 self.add_consent(&connection, &mut v)?;
                 v
+            }
+            Err(message) if message == "oauth_reauth_required" && connection.method.is_none() => {
+                json!({"ok":false,"error":{"code":"oauth_discovery_required","message":"Use mlink connection edit with --url and --authorize for this provider. Verify status before retrying."}})
             }
             Err(message) if message == "oauth_reauth_required" => {
                 let mut v = failure(&message);

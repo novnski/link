@@ -12,6 +12,16 @@ fn value<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
 
 impl LinkEngine {
     pub async fn manage_connection(&self, args: &Value) -> Result<Value> {
+        if args.get("url").is_some() {
+            return self.discover_url(args).await;
+        }
+        self.manage_staged(args, None).await
+    }
+    pub(super) async fn manage_staged(
+        &self,
+        args: &Value,
+        staged: Option<&[Value]>,
+    ) -> Result<Value> {
         let op = value(args, "action")?;
         let input = &args["config"];
         let slug = value(args, "slug")?;
@@ -30,6 +40,11 @@ impl LinkEngine {
             .connections()?
             .into_iter()
             .find(|c| c.address == address);
+        if let Some(expected) = args["expected"].as_i64()
+            && prior.as_ref().map(|c| c.generation) != Some(expected)
+        {
+            return Err("connection_changed".into());
+        }
         let existing = self.db.get_app(slug).map_err(err)?;
         let app_id = existing
             .as_ref()
@@ -221,6 +236,9 @@ impl LinkEngine {
         } else {
             tx.execute("INSERT INTO apps(id,slug,name,kind,active_deployment,created_at,updated_at) VALUES(?,?,?,'saved-mcp',?,?,?)",params![app_id,slug,label,crate::ids::new_deployment_id(),now,now]).map_err(err)?;
             tx.execute("INSERT INTO gateway_connections(address,app_id,public,sealed,generation) VALUES(?,?,?,?,?)",params![address,app_id,public,sealed,generation]).map_err(err)?;
+        }
+        if let Some(tools) = staged {
+            Self::replace_tools_in(&tx, &c, tools)?
         }
         crate::audit::change(&tx, self.actor.as_ref(), "connection", op)?;
         tx.commit().map_err(err)?;
