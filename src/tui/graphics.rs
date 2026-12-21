@@ -7,7 +7,8 @@ use std::{
 };
 
 static MARKS: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../library/art/marks.json")).expect("bundled service images")
+    serde_json::from_str(include_str!("../library/art/terminal.json"))
+        .expect("bundled service images")
 });
 pub fn supported() -> bool {
     let var = |k| std::env::var(k).unwrap_or_default();

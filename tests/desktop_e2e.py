@@ -637,6 +637,11 @@ def local(h, base):
                 "service-tools.github.user.default",
                 "service-tools.slack.user.default",
                 "test-connection",
+                "nav-connections",
+                "nav-skills",
+                "nav-approvals",
+                "nav-settings",
+                "use-link",
                 "refresh-tools",
                 "change-icon",
                 "inspect-tools.github.user.default.findIssues",
@@ -654,6 +659,27 @@ def local(h, base):
                 - frames["service-tools.slack.user.default"][0]
             )
             <= 1,
+        )
+        require(
+            "consistent native gutters, 58-point rows and stable navigation",
+            all(
+                abs(frames[k][0] - frames[previous][0] - frames[previous][2] - 8) <= 0.5
+                for previous, k in zip(
+                    ("test-connection", "use-link", "refresh-tools"),
+                    ("use-link", "refresh-tools", "change-icon"),
+                    strict=True,
+                )
+            )
+            and abs(
+                frames["service-tools.slack.user.default"][1]
+                - frames["service-tools.github.user.default"][1]
+                - 116
+            )
+            <= 1
+            and all(
+                abs(frames[k][0] - frames["nav-connections"][0]) < 1
+                for k in ("nav-skills", "nav-approvals", "nav-settings")
+            ),
         )
         accessibility["geometry"] = frames
         view.act(appearance="Dark")

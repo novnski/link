@@ -36,12 +36,12 @@ The SwiftUI build **exceeds the 20 MB threshold**. The observer writes a report 
 
 | Servers | Tools | Startup range (MB) | Interaction peak (MB) |
 | ---: | ---: | ---: | ---: |
-| 0 | 0 | 37.68–38.13 | |
-| 1 | 2 | 43.50–43.75 | |
-| 13 | 300 | 47.84–48.19 | 53.84 |
-| 130 | 3,000 | 48.87–49.01 | 83.05 |
+| 0 | 0 | 37.59–38.11 | |
+| 1 | 2 | 43.30–43.78 | |
+| 13 | 300 | 48.10–48.50 | 54.38 |
+| 130 | 3,000 | 49.07–49.38 | 88.36 |
 
-Both journeys closed normally after the seven expected operations. The larger run included 1,500 further transitions and took 95.92 seconds. Its final sample was 58.52 MB. Initial direct launches of the new interface peaked at 118.92 MB during this workload. Keeping the split view through search, limiting row updates and respecting the existing bundle allocator preference in direct launches reduced that peak. The earlier interface at `48f84af` took 58.66 seconds and peaked at 92.03 MB in a prior stress run. Durations include the scripted waits and layout work. They are not per-action latency measurements.
+Both journeys closed normally after the seven expected operations. The larger run included 1,500 further transitions and took 90.13 seconds. Its final sample was 60.11 MB. Initial direct launches of the new interface peaked at 118.92 MB during this workload. Keeping the split view through search, limiting row updates and respecting the existing bundle allocator preference in direct launches reduced that peak. The earlier interface at `48f84af` took 58.66 seconds and peaked at 92.03 MB in a prior stress run. Durations include the scripted waits and layout work. They are not per-action latency measurements.
 
 For the original low-memory desktop, use `./build-macos.sh --gpui` and substitute `target/Link-GPUI.app/Contents/MacOS/Link` in the startup commands. Two 300-tool checks of that build stayed below 13.1 MB. The Cargo `window-bench` feature and `bench/journey.rs` continue to exercise the original GPUI renderer separately.
 

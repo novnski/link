@@ -70,12 +70,13 @@ struct LinkDesktop: App {
 struct WorkspaceView: View {
   @ObservedObject var m: Workspace
   @FocusState private var focusing: Bool
+  @State private var shortWindow = false
   private func destination(_ page: Page) -> some View {
     let active = m.page == page
     return Button {
       m.go(page)
     } label: {
-      HStack(spacing: 10) {
+      HStack(spacing: 8) {
         Image(systemName: page.icon).font(.system(size: 13, weight: .regular))
           .frame(width: 16).accessibilityHidden(true)
         Text(page.rawValue).font(.custom("Geist", size: 13).weight(active ? .medium : .regular))
@@ -90,24 +91,36 @@ struct WorkspaceView: View {
       .contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
       .controlID("nav-" + page.rawValue.lowercased())
-      .listRowInsets(EdgeInsets(top: 0, leading: 1, bottom: 0, trailing: 1))
+      .listRowInsets(EdgeInsets(top: 0, leading: -4, bottom: 0, trailing: -5))
   }
   var body: some View {
     NavigationSplitView {
       List {
-        Section("Library") {
+        Section {
           destination(.connections)
           destination(.skills)
           destination(.agents)
+        } header: {
+          Text("Library").padding(.leading, 7).padding(.bottom, shortWindow ? 0 : 4)
         }
-        Section("Manage") {
+        Section {
           destination(.approvals)
           destination(.activity)
           destination(.settings)
+        } header: {
+          Text("Manage").padding(.leading, 7).padding(.top, shortWindow ? 0 : 7).padding(
+            .bottom, shortWindow ? 0 : 6)
         }
       }.listStyle(.sidebar)
-        .safeAreaInset(edge: .top, spacing: 11) { workspaceMenu }
+        .safeAreaInset(edge: .top, spacing: shortWindow ? 1 : 24) { workspaceMenu }
         .safeAreaInset(edge: .bottom) { sidebarFooter }
+        .background(
+          GeometryReader { g in
+            Color.clear.onAppear { shortWindow = g.size.height < 540 }.onChange(
+              of: g.size.height < 540
+            ) { shortWindow = $0 }
+          }
+        )
         .navigationSplitViewColumnWidth(min: 168, ideal: 181, max: 181)
     } detail: {
       primaryContent
@@ -215,7 +228,7 @@ struct WorkspaceView: View {
     }.help(m.profileLine)
   }
   private var sidebarFooter: some View {
-    VStack(alignment: .leading, spacing: 15) {
+    VStack(alignment: .leading, spacing: shortWindow ? 7 : 17) {
       Button {
         m.go(.developer)
       } label: {
@@ -258,7 +271,7 @@ struct WorkspaceView: View {
         }
       }.help(m.accountRole + " · " + m.profileLine + " · " + status)
         .accessibilityElement(children: .combine).accessibilityValue(status)
-    }.padding(.horizontal, 17).padding(.bottom, 16)
+    }.padding(.horizontal, 19).padding(.bottom, shortWindow ? 10 : 26)
   }
   @ViewBuilder private var primaryContent: some View {
     if m.showsCatalog {

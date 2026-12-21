@@ -36,7 +36,7 @@ struct CatalogSplit: View {
         ScrollView {
           ServiceView(m: m, id: s.id).equatable()
             .frame(maxWidth: 650, alignment: .leading).padding(.horizontal, 22).padding(
-              .vertical, 25
+              .vertical, 27
             )
             .frame(maxWidth: .infinity, alignment: .top)
         }.id(s.id)
@@ -59,7 +59,7 @@ struct ConnectionsView: View {
   @ObservedObject var m: Workspace
   var body: some View {
     VStack(alignment: .leading, spacing: 11) {
-      HStack(spacing: 8) {
+      HStack(spacing: 10) {
         HStack(spacing: 6) {
           Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
           TextField("Search connections", text: $m.localFilter).textFieldStyle(.plain)
@@ -86,26 +86,26 @@ struct ConnectionsView: View {
             systemName: m.onlyIssues
               ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease"
           )
-          .frame(width: 23, height: 27)
+          .frame(width: 26, height: 27)
         }.buttonStyle(.plain).help("Needs attention").accessibilityLabel("Needs attention")
           .controlID("needs-attention")
-      }.padding(.horizontal, 12).padding(.top, 13)
+      }.padding(.horizontal, 14).padding(.top, 15)
       ScrollViewReader { proxy in
         ScrollView {
           let items = m.visible
           let current = m.highlighted?.id
-          LazyVStack(alignment: .leading, spacing: 3) {
+          LazyVStack(alignment: .leading, spacing: 0) {
             Text(
               m.paired ? "From " + m.display : m.library["shared"].flag ? "Workspace" : "Personal"
             )
             .font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).padding(
               .horizontal, 8
-            ).padding(.vertical, 5)
+            ).frame(minHeight: 28)
             if items.isEmpty { Text("No matches").foregroundStyle(.secondary).padding(12) }
             ForEach(items) { s in
               CatalogRow(m: m, service: s, active: current == s.id).equatable().id(s.id)
             }
-          }.padding(.horizontal, 10)
+          }.padding(.leading, 11).padding(.trailing, 10)
         }.onChange(of: m.selection) { id in
           if m.inspecting == nil && !m.searching && !id.isEmpty { proxy.scrollTo(id) }
         }
@@ -262,9 +262,9 @@ struct ServiceView: View, Equatable {
   }
   var body: some View {
     if let s = m.service(id) {
-      VStack(alignment: .leading, spacing: 17) {
-        HStack(spacing: 13) {
-          ProductMark(id: s.mark, size: 46)
+      VStack(alignment: .leading, spacing: 15) {
+        HStack(spacing: 14) {
+          ProductMark(id: s.mark, size: 47)
           VStack(alignment: .leading, spacing: 3) {
             Text(s.title).font(.custom("Geist", size: 22).weight(.semibold)).tracking(-0.6)
               .accessibilityAddTraits(.isHeader)
@@ -277,7 +277,7 @@ struct ServiceView: View, Equatable {
           }
           Spacer()
           ServiceMenu(m: m, s: s)
-        }
+        }.frame(minHeight: 54, alignment: .top)
         VStack(spacing: 0) {
           info("Runs as", s.providerIdentity)
           info(
@@ -292,7 +292,7 @@ struct ServiceView: View, Equatable {
             Circle().fill(s.connectionState == "Ready" ? Color.green : Color.orange).frame(
               width: 7, height: 7)
             Text(s.connectionState)
-          }.padding(.vertical, 11)
+          }.frame(minHeight: 39.5)
           Divider()
           info(
             "Added by", s.text("addedBy") == "local" && !m.paired ? "You · " + m.user : s.creator)
@@ -312,28 +312,31 @@ struct ServiceView: View, Equatable {
           ).foregroundStyle(.orange)
         }
         HStack(spacing: 8) { primaryActions(s) }.buttonStyle(QuietAction())
-        HStack {
-          Text("Tool permissions").font(.system(size: 14, weight: .semibold))
-            .accessibilityAddTraits(.isHeader)
-          Spacer()
-          Text("\(s.availableCount) available").font(.callout).foregroundStyle(.secondary)
-        }
-        let tools = s["tools"].rows
-        if tools.count > 12 {
-          TextField(
-            "Filter this service", text: Binding(get: { m.toolFilter }, set: { m.toolFilter = $0 })
-          ).textFieldStyle(.roundedBorder)
-        }
-        let items =
-          filter.isEmpty
-          ? tools : tools.filter { $0.id.localizedCaseInsensitiveContains(filter) }
-        if items.isEmpty {
-          Text("No visible tools. Check sign-in, filters and access.").foregroundStyle(.secondary)
-        }
-        LazyVStack(spacing: 0) {
-          ForEach(items) { tool in
-            ToolRow(m: m, s: s, t: tool).equatable().overlay(alignment: .bottom) { Divider() }.id(
-              tool.id)
+        VStack(alignment: .leading, spacing: 11) {
+          HStack {
+            Text("Tool permissions").font(.system(size: 14, weight: .semibold))
+              .accessibilityAddTraits(.isHeader)
+            Spacer()
+            Text("\(s.availableCount) available").font(.callout).foregroundStyle(.secondary)
+          }.frame(minHeight: 21).padding(.top, 6)
+          let tools = s["tools"].rows
+          if tools.count > 12 {
+            TextField(
+              "Filter this service",
+              text: Binding(get: { m.toolFilter }, set: { m.toolFilter = $0 })
+            ).textFieldStyle(.roundedBorder)
+          }
+          let items =
+            filter.isEmpty
+            ? tools : tools.filter { $0.id.localizedCaseInsensitiveContains(filter) }
+          if items.isEmpty {
+            Text("No visible tools. Check sign-in, filters and access.").foregroundStyle(.secondary)
+          }
+          LazyVStack(spacing: 0) {
+            ForEach(items) { tool in
+              ToolRow(m: m, s: s, t: tool).equatable().overlay(alignment: .bottom) { Divider() }.id(
+                tool.id)
+            }
           }
         }
         if !m.paired && s["capabilities"]["access"].flag {
@@ -389,7 +392,7 @@ struct ServiceView: View, Equatable {
         Text(title).foregroundStyle(.secondary)
         Spacer()
         Text(value).textSelection(.enabled).multilineTextAlignment(.trailing)
-      }.padding(.vertical, 11)
+      }.frame(minHeight: 39.5)
       Divider()
     }
   }
@@ -397,15 +400,15 @@ struct ServiceView: View, Equatable {
     Button {
       m.testConnection(s)
     } label: {
-      Label("Test connection", systemImage: "arrow.clockwise")
+      Label("Test connection", systemImage: "arrow.clockwise").frame(minWidth: 125)
     }
     .disabled(m.busy || s.loginNeeded || s.text("reviewState") == "quarantined").controlID(
       "test-connection")
     Button {
       m.go(.agents)
     } label: {
-      Label("Use Link", systemImage: "display")
-    }
+      Label("Use Link", systemImage: "display").frame(minWidth: 80)
+    }.controlID("use-link")
     if !m.paired && s["capabilities"]["refresh"].flag {
       Button {
         m.refreshTools(s)
@@ -474,7 +477,7 @@ struct ToolRow: View, Equatable {
       } else {
         PolicyPill(mode: t.text("policy"))
       }
-    }.padding(.vertical, 10).selected(active)
+    }.padding(.vertical, 10).frame(minHeight: 44).selected(active)
       .contextMenu {
         Button("Inspect tool") { m.inspect(t.id) }
         Button("Copy path") { m.copy(t.id) }

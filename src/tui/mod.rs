@@ -580,7 +580,19 @@ impl TuiState {
                 self.name = id.to_string()
             }
         }
-        let prior = self.document().actions.get(self.view.at).cloned();
+        // The empty page's first action and the populated catalog's last
+        // action are both Add. Never restore that placeholder as a selection
+        // when the first real services arrive.
+        let prior = if self.tab == Tab::Connections
+            && self.view.page == Page::Main
+            && self.services.is_empty()
+            && !snap.servers.is_empty()
+        {
+            self.view.at = 0;
+            None
+        } else {
+            self.document().actions.get(self.view.at).cloned()
+        };
         let app_id = self.apps.get(self.selected_app).map(|a| a.id.clone());
         if !self.online {
             self.status_msg.clear();

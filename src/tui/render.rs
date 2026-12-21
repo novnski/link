@@ -930,7 +930,8 @@ fn list_table(
     } else {
         items.len()
     };
-    let list_height = area.saturating_sub(preview + 1);
+    let header_height = if area >= 19 { 2 } else { 1 };
+    let list_height = area.saturating_sub(preview + header_height);
     let stride = if list_height >= 12 && n <= list_height / 2 {
         2
     } else {
@@ -972,7 +973,7 @@ fn list_table(
     write(f, status_x, start, status_w, "STATUS", ink(DIM));
     let graphics = s.graphics && images_supported();
     for (i, item) in items.iter().enumerate().take(n).skip(first).take(visible) {
-        let y = start + 1 + (i - first) * stride;
+        let y = start + header_height + (i - first) * stride;
         if i == active {
             fill(f, Rect::new(left as u16, y as u16, room as u16, 1), FOCUS);
             write(f, left + 1, y, 1, "›", strong(WHITE));
@@ -1020,7 +1021,7 @@ fn list_table(
     screen.max = n.saturating_sub(visible);
     screen.height = visible;
     if first > 0 {
-        write(f, w - 1, start + 1, 1, "↑", ink(DIM));
+        write(f, w - 1, start + header_height, 1, "↑", ink(DIM));
     }
     if first + visible < n {
         write(f, w - 1, footer - preview - 1, 1, "↓", ink(DIM));

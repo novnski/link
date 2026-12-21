@@ -155,7 +155,7 @@ struct QuietAction: ButtonStyle {
     let stroke: Double = contrast == .increased ? 0.68 : (scheme == .dark ? 0.22 : 0.16)
     return configuration.label
       .font(.custom("Geist", size: 13).weight(.medium)).foregroundStyle(.primary)
-      .padding(.horizontal, 10).frame(minHeight: 31)
+      .padding(.horizontal, 10).frame(minHeight: 29)
       .background(
         shape.fill(.primary.opacity(configuration.isPressed ? 0.12 : scheme == .dark ? 0.045 : 0))
       )
