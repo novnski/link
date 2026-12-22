@@ -105,6 +105,11 @@ pub fn slugify(input: &str) -> String {
     }
 }
 
+/// Remove the API namespace exactly once: `tools` is also a valid app slug.
+pub(crate) fn tool_target(path: &str) -> &str {
+    path.strip_prefix("tools.").unwrap_or(path)
+}
+
 pub fn validate_slug(slug: &str) -> bool {
     if slug.is_empty() || slug.len() > 63 {
         return false;

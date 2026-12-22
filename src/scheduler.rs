@@ -58,7 +58,7 @@ pub fn spawn_scheduler(engine: LinkEngine) {
                         );
                     }
                     Err(err) => {
-                        let pending = engine
+                        let pending = engine.shared() || engine
                             .db
                             .lock()
                             .query_row(

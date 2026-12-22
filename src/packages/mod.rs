@@ -70,7 +70,7 @@ pub(crate) fn installed(
     let mut stmt = c.prepare(
         "SELECT v.app,v.revision,a.slug,
         json_extract(v.bundle,'$.manifest.audience'),json_extract(h.bundle,'$.manifest.audience'),
-        json_extract(v.bundle,'$.manifest.dependencies') FROM package_installs i
+        json_extract(v.bundle,'$.manifest.dependencies'),json_type(v.bundle,'$.manifest.operation') IS 'object' FROM package_installs i
         JOIN packages p ON i.name=p.name JOIN package_versions v ON v.revision=i.revision
         JOIN package_versions h ON h.revision=p.current JOIN apps a ON a.id=v.app
         WHERE i.subject=? AND p.withdrawn=0",
@@ -84,7 +84,13 @@ pub(crate) fn installed(
                 .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
                 .is_some_and(|names| names.iter().any(|v| actor.groups.contains(v)))
         };
-        if !groups(3) || !groups(4) || !rights.allows("app", &row.get::<_, String>(2)?) {
+        let slug: String = row.get(2)?;
+        let allowed = if row.get::<_, bool>(6)? {
+            rights.allows("tool", &format!("{slug}.run"))
+        } else {
+            rights.allows("app", &slug)
+        };
+        if !groups(3) || !groups(4) || !allowed {
             continue;
         }
         let dependencies =
@@ -524,11 +530,12 @@ impl LinkEngine {
         };
         let slug = field(&v, "app")?;
         let mut missing = requirements(c, &v, Some(&member.subject))?;
+        let operation = &v["manifest"]["operation"];
         if !self
             .scope
             .as_ref()
             .is_some_and(|s| s.allow.iter().any(|v| v == "*" || v == slug))
-            || !member.policy.allows("app", slug)
+            || (!operation.is_object() && !member.policy.allows("app", slug))
         {
             missing.push(format!("Request profile and app access to {slug}"));
         }
@@ -541,13 +548,25 @@ impl LinkEngine {
                 missing.push(format!("Request skill app/{slug}/{skill}"))
             }
         }
-        for op in v["manifest"]["requiredTools"]
+        let mut require = |key: &str| {
+            if !member.policy.allows("tool", key) {
+                missing.push(format!("Request permission for {key}"));
+            }
+        };
+        let tools = v["manifest"]["requiredTools"]
             .as_array()
-            .ok_or(UNAVAILABLE)?
-        {
-            let key = format!("{slug}.{}", op.as_str().ok_or(UNAVAILABLE)?);
-            if !member.policy.allows("tool", &key) {
-                missing.push(format!("Request permission for {key}"))
+            .ok_or(UNAVAILABLE)?;
+        if operation.is_object() {
+            require(&format!("{slug}.run"));
+            // A service projection checks dependencies against its bound identity at invocation.
+            if operation["serviceBacked"] != true {
+                for path in tools {
+                    require(crate::ids::tool_target(path.as_str().ok_or(UNAVAILABLE)?));
+                }
+            }
+        } else {
+            for op in tools {
+                require(&format!("{slug}.{}", op.as_str().ok_or(UNAVAILABLE)?));
             }
         }
         Ok(

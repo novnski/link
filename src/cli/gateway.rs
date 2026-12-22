@@ -36,7 +36,7 @@ pub enum AuthAction {
 fn matches(v: &Value, selector: &str) -> bool {
     let address = v["address"].as_str().unwrap_or("");
     address == selector
-        || address.trim_start_matches("tools.") == selector
+        || crate::ids::tool_target(address) == selector
         || address.split('.').nth(1) == Some(selector)
 }
 pub async fn get(http: &reqwest::Client, uri: String) -> Result<Value, String> {

@@ -75,7 +75,7 @@ impl LinkEngine {
             && a.policy.allows("account", &format!("saved/{address}"))
             && self.scope.as_ref().is_some_and(|s| {
                 s.allow.iter().any(|t| {
-                    t == "*" || t == &c.integration || t == address.trim_start_matches("tools.")
+                    t == "*" || t == &c.integration || t == crate::ids::tool_target(&address)
                 })
             })
     }

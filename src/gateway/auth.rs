@@ -184,7 +184,7 @@ pub async fn open_url(url: &str) -> Result<()> {
 }
 
 impl LinkEngine {
-    fn latest(&self, address: &str) -> Result<Connection> {
+    pub(super) fn latest(&self, address: &str) -> Result<Connection> {
         if address.starts_with("member:") {
             return self.employee_state(address);
         }

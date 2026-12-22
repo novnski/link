@@ -37,10 +37,7 @@ pub(crate) fn prune(c: &Connection) -> Result<(), String> {
 
 impl LinkEngine {
     pub(crate) fn shared(&self) -> bool {
-        self.db
-            .lock()
-            .query_row("SELECT EXISTS(SELECT 1 FROM workspace)", [], |r| r.get(0))
-            .unwrap_or(true)
+        crate::workspace::active(&self.db.lock()).unwrap_or(true)
     }
 
     pub(crate) fn external_base(&self) -> Result<String, String> {

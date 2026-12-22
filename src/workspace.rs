@@ -24,6 +24,10 @@ fn error(e: rusqlite::Error) -> String {
     }
 }
 
+pub(crate) fn active(c: &Connection) -> rusqlite::Result<bool> {
+    c.query_row("SELECT EXISTS(SELECT 1 FROM workspace)", [], |r| r.get(0))
+}
+
 pub(crate) fn init(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch("
     CREATE TABLE IF NOT EXISTS workspace(singleton INTEGER PRIMARY KEY CHECK(singleton=1),id TEXT UNIQUE NOT NULL);
@@ -302,6 +306,9 @@ impl LinkEngine {
                 [],
             )
             .map_err(error)?;
+            // Personal schedules have no service identity in the new workspace.
+            tx.execute("UPDATE schedules SET enabled=0", [])
+                .map_err(error)?;
             crate::audit::change(&tx, None, "workspace", "init")?;
             tx.commit().map_err(error)?;
             return Ok(json!({"workspace":workspace,"owner":"local"}));

@@ -494,10 +494,11 @@ def profiles():
         ("describe", {"paths": ["tools.other.ping", "tools.other.write"]}),
     ]:
         items = tool(name, args, "/mcp/two", reader)["items"]
-        paths = {item["path"] for item in items}
+        reader_paths = {item["path"] for item in items}
         check(
             "45 readonly " + name,
-            "tools.other.ping" in paths and "tools.other.write" not in paths,
+            "tools.other.ping" in reader_paths
+            and "tools.other.write" not in reader_paths,
         )
     check(
         "45 readonly",

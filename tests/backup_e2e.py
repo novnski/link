@@ -190,6 +190,21 @@ with (
                     },
                 )
                 assert value(src, name, "write", v=name) == "ok"
+            # Exercise restore with a genuinely enabled, service-bound schedule.
+            src.cli("workspace", "add", "scheduler", "--role", "service")
+            src.cli(
+                "policy", "set", "member:scheduler", "app", "alpha", "--effect", "allow"
+            )
+            scheduler = src.enroll("scheduler", "reports")
+            src.admin(
+                "/v1/bindings",
+                {
+                    "action": "schedule",
+                    "app": "alpha",
+                    "schedule": "later",
+                    "device": scheduler["deviceId"],
+                },
+            )
             assert call(src, "alpha", "protected")["status"] == "approval-required"
             old = counts(src.data)
             assert old["pending"] and old["enabled"] and old["invites"]

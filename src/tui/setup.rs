@@ -21,7 +21,7 @@ pub(super) enum Service {
 impl Service {
     pub fn slug(&self) -> &str {
         match self {
-            Self::Existing(address) => address.trim_start_matches("tools."),
+            Self::Existing(address) => crate::ids::tool_target(address),
             Self::Http { slug, .. } | Self::Stdio { slug, .. } => slug,
         }
     }
@@ -66,11 +66,7 @@ fn listed(p: &Value, field: &str, target: &str) -> bool {
 }
 fn includes(p: &Value, service: &Value) -> bool {
     listed(p, "allow", val(service, "integration"))
-        || listed(
-            p,
-            "allow",
-            val(service, "address").trim_start_matches("tools."),
-        )
+        || listed(p, "allow", crate::ids::tool_target(val(service, "address")))
 }
 pub(super) fn custom(slug: &str, entry: &str) -> Result<Service> {
     if entry.starts_with('[') || entry.starts_with('/') || std::path::Path::new(entry).is_absolute()
@@ -680,6 +676,16 @@ impl TuiState {
     }
 }
 
+fn qualified_services(names: &[Value]) -> Value {
+    Value::Array(
+        names
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|s| json!(format!("tools.{s}")))
+            .collect(),
+    )
+}
+
 pub(super) async fn profile_edit(
     engine: &Backend,
     expected: &Value,
@@ -689,7 +695,7 @@ pub(super) async fn profile_edit(
     let mut changes = json!({"slug":expected["slug"],"action":"edit","expected":expected});
     let (field, target) = match grant {
         Grant::Writes => ("readOnly", ""),
-        Grant::Service(id) => ("allow", id.trim_start_matches("tools.")),
+        Grant::Service(id) => ("allow", crate::ids::tool_target(id)),
         Grant::Skill(key) => ("allowSkills", key.as_str()),
     };
     if field == "readOnly" {
@@ -703,7 +709,13 @@ pub(super) async fn profile_edit(
         if add {
             names.push(json!(target));
         }
-        changes[field] = json!(names);
+        // Stored allow entries are already namespace-relative. Qualify them before
+        // sending them back through profile_control, including a literal tools slug.
+        if field == "allow" {
+            changes[field] = qualified_services(&names);
+        } else {
+            changes[field] = json!(names);
+        }
     }
     let mut response = engine.manage("profiles", changes).await?;
     let current = response["profile"].take();
@@ -960,7 +972,7 @@ impl TuiState {
             if p["id"].is_string() {
                 Some(profile_edit(engine, p, &Grant::Service(address.into()), true).await?)
             } else {
-                let mut reply=engine.manage("profiles",json!({"action":"create","slug":p["slug"],"allow":[address.trim_start_matches("tools.")],"readOnly":true,"allowSkills":[],"toolMode":"codemode","expected":null})).await?;
+                let mut reply=engine.manage("profiles",json!({"action":"create","slug":p["slug"],"allow":[address],"readOnly":true,"allowSkills":[],"toolMode":"codemode","expected":null})).await?;
                 Some(reply["profile"].take())
             }
         } else {
@@ -978,7 +990,7 @@ impl TuiState {
         if let Err(reason) = result {
             if let (Some(old), Some(new)) = (before, profile) {
                 let revert = if old["id"].is_string() {
-                    json!({"action":"edit","slug":old["slug"],"expected":new,"allow":old["allow"]})
+                    json!({"action":"edit","slug":old["slug"],"expected":new,"allow":qualified_services(rows(old, "allow"))})
                 } else {
                     json!({"action":"delete","slug":new["slug"],"expected":new})
                 };

@@ -179,7 +179,7 @@ impl LinkEngine {
     }
 
     pub(crate) fn service_for(&self, s: &ScheduleRecord) -> Result<Self> {
-        let actor = {
+        let (actor, deployment) = {
             let db = self.db.lock();
             let info: Option<(String, String)> = db
                 .query_row(
@@ -190,12 +190,16 @@ impl LinkEngine {
                 .optional()
                 .map_err(err)?;
             let Some((device, version)) = info else {
+                if crate::workspace::active(&db).map_err(err)? {
+                    return Err("Schedule paused: bind a service identity first".into());
+                }
                 return Ok(self.clone());
             };
             let credential:String=db.query_row("SELECT d.credential FROM workspace_devices d JOIN apps a ON a.id=?1 WHERE d.id=?2 AND a.active_deployment=?3",params![s.app_id,device,version],|r|r.get(0)).map_err(|_|"Schedule paused: verify service and deployment")?;
-            crate::workspace::actor(&db, &credential)?
+            (crate::workspace::actor(&db, &credential)?, version)
         };
-        let e = self.acting(actor)?;
+        let mut e = self.acting(actor)?;
+        e.pinned_deployment = Some(deployment);
         let app = self
             .db
             .get_app(&s.app_id)

@@ -516,8 +516,7 @@ impl LinkEngine {
 
 impl LinkEngine {
     pub(crate) fn operation_at(&self, path: &str) -> Result<Option<(Operation, Option<String>)>> {
-        let Some(slug) = path
-            .trim_start_matches("tools.")
+        let Some(slug) = crate::ids::tool_target(path)
             .strip_suffix(".run")
             .filter(|s| s.starts_with("pkg-"))
         else {

@@ -119,7 +119,7 @@ fn matches(pattern: &str, path: &str) -> bool {
     true
 }
 pub(crate) fn policy_for(policies: &[Value], path: &str, needs: bool) -> &'static str {
-    let full = path.trim_start_matches("tools.");
+    let full = crate::ids::tool_target(path);
     let short = format!(
         "{}.{}",
         full.split('.').next().unwrap_or(""),
@@ -127,10 +127,7 @@ pub(crate) fn policy_for(policies: &[Value], path: &str, needs: bool) -> &'stati
     );
     let mut choice = if needs { "ask" } else { "approve" };
     for p in policies {
-        let pattern = p["pattern"]
-            .as_str()
-            .unwrap_or("")
-            .trim_start_matches("tools.");
+        let pattern = crate::ids::tool_target(p["pattern"].as_str().unwrap_or(""));
         if !matches(pattern, full) && !matches(pattern, &short) {
             continue;
         }

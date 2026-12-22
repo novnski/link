@@ -84,8 +84,8 @@ impl LinkEngine {
                 return Err("connection_changed".into());
             }
             tx.execute("DELETE FROM apps WHERE id=?1 AND kind='saved-mcp' AND NOT EXISTS(SELECT 1 FROM gateway_connections WHERE app_id=?1)",[&app_id]).map_err(err)?;
-            tx.execute("DELETE FROM workspace_rules WHERE (kind='app' AND target=?1) OR (kind='connection' AND target=?2) OR (kind='tool' AND instr(target,?2||'.')=1) OR (kind='account' AND target='saved/'||?3)",params![slug,address.trim_start_matches("tools."),address]).map_err(err)?;
-            tx.execute("UPDATE policy_versions SET revision=revision+1 WHERE device IN (SELECT id FROM workspace_devices WHERE profile IN (SELECT profile_id FROM profile_members WHERE target IN (?1,?2,'*')))",params![slug,address.trim_start_matches("tools.")]).map_err(err)?;
+            tx.execute("DELETE FROM workspace_rules WHERE (kind='app' AND target=?1) OR (kind='connection' AND target=?2) OR (kind='tool' AND instr(target,?2||'.')=1) OR (kind='account' AND target='saved/'||?3)",params![slug,crate::ids::tool_target(&address),address]).map_err(err)?;
+            tx.execute("UPDATE policy_versions SET revision=revision+1 WHERE device IN (SELECT id FROM workspace_devices WHERE profile IN (SELECT profile_id FROM profile_members WHERE target IN (?1,?2,'*')))",params![slug,crate::ids::tool_target(&address)]).map_err(err)?;
             crate::audit::change(&tx, self.actor.as_ref(), "connection", "remove")?;
             tx.commit().map_err(err)?;
             drop(db);

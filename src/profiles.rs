@@ -103,7 +103,7 @@ impl LinkEngine {
                 .map(|m| {
                     m.as_str()
                         .filter(|s| !s.is_empty())
-                        .map(|s| s.trim_start_matches("tools.").to_string())
+                        .map(|s| crate::ids::tool_target(s).to_string())
                         .ok_or("invalid_member")
                 })
                 .collect::<Result<Vec<_>, _>>()?;

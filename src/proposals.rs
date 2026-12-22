@@ -66,7 +66,7 @@ impl LinkEngine {
             )
             .map_err(err)?
             .query_map(
-                params![slug, address.trim_start_matches("tools."), address],
+                params![slug, crate::ids::tool_target(&address), address],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
@@ -82,7 +82,7 @@ impl LinkEngine {
         let affected: i64 = db
             .query_row(
                 "SELECT count(*) FROM profile_members WHERE target IN (?1,?2,'*')",
-                params![slug, address.trim_start_matches("tools.")],
+                params![slug, crate::ids::tool_target(&address)],
                 |r| r.get(0),
             )
             .map_err(err)?;
