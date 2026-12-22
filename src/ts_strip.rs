@@ -400,31 +400,23 @@ pub fn strip_typescript(src: &str) -> String {
             }
         }
 
-        // 10. Strip generic type arguments on calls like `router<Ctx, Mut>({ ... })` or `fn<T>(...)`
-        //     and generic parameter lists on functions `function foo<T>(...)`
+        // Type parameter declarations can contain defaults (`<T = string>`).
+        // At call sites, `=` and binary operators still signal JS expressions.
         if tok.text == "<"
-            && let Some(end_i) = match_generic_angle(&tokens, i)
+            && let Some(end) = match_generic_angle(&tokens, i)
+            && let Some(paren) = next_sig(&tokens, end)
+            && tokens[paren].text == "("
         {
-            // Only strip if followed by `(` (generic call or generic function declaration)
-            if let Some(after) = next_sig(&tokens, end_i)
-                && tokens[after].text == "("
-            {
-                // Make sure preceding token is an identifier (not a comparison like `a < (b)`)
-                if let Some(prev_i) = prev_sig(&tokens, i) {
-                    let prev = &tokens[prev_i];
-                    if prev.kind == TokKind::Ident
-                        && prev.text != "return"
-                        && prev.text != "if"
-                        && prev.text != "while"
-                        && looks_like_type_list(
-                            &tokens[i + 1..end_i - 1],
-                            prev_i + 1 == i || end_i == after,
-                        )
-                    {
-                        i = end_i;
-                        continue;
-                    }
-                }
+            let types = &tokens[i + 1..end - 1];
+            let declaration = starts_type_parameters(types) && is_paren_param_list(&tokens, paren);
+            let call = prev_sig(&tokens, i).is_some_and(|prev| {
+                tokens[prev].kind == TokKind::Ident
+                    && !matches!(tokens[prev].text.as_str(), "return" | "if" | "while")
+                    && looks_like_type_list(types, prev + 1 == i || end == paren)
+            });
+            if declaration || call {
+                i = end;
+                continue;
             }
         }
 
@@ -1012,6 +1004,17 @@ fn match_generic_angle(tokens: &[Token], open_lt: usize) -> Option<usize> {
     None
 }
 
+fn starts_type_parameters(slice: &[Token]) -> bool {
+    let mut tokens = slice.iter().filter(|t| !is_trivia(t)).peekable();
+    if tokens.peek().is_some_and(|t| t.text == "const") {
+        tokens.next();
+    }
+    tokens.next().is_some_and(|t| t.kind == TokKind::Ident)
+        && tokens
+            .next()
+            .is_none_or(|t| matches!(t.text.as_str(), "extends" | "=" | ","))
+}
+
 fn looks_like_type_list(slice: &[Token], attached: bool) -> bool {
     // A literal can be the entire type argument. For ambiguous numeric or
     // string comparisons, prefer JS when both call boundaries are spaced.
@@ -1244,6 +1247,32 @@ mod tests {
         ] {
             assert_eq!(strip_typescript(source), expected);
         }
+    }
+
+    #[test]
+    fn strips_defaulted_generic_declarations_not_assignments() {
+        for (source, expected) in [
+            (
+                "function id<T = string>(x: T) { return x }",
+                "function id(x) { return x }",
+            ),
+            (
+                "async function id<T extends string = 'ok', U = T>(x: U) { return x }",
+                "async function id(x) { return x }",
+            ),
+            (
+                "const obj = { id<T = number>(x: T) { return x } };",
+                "const obj = { id(x) { return x } };",
+            ),
+            (
+                "const id = <T = string>(x: T) => x;",
+                "const id = (x) => x;",
+            ),
+        ] {
+            assert_eq!(strip_typescript(source), expected);
+        }
+        let js = "const less = a < b, more = c > (d);";
+        assert_eq!(strip_typescript(js), js);
     }
 
     #[test]

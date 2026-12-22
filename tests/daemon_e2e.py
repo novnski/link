@@ -721,8 +721,9 @@ const text=`start
 import broken from "./absent"
 export default token`;
 const marker=/import [^/]+ from/;
+function id<T = number>(x: T) { return x }
 export default defineApp({},{tools:router({
-check:query({input:object({})},async()=>[num!,other,more,text,marker.test("import hi from")])
+check:query({input:object({})},async()=>[id(num!),other,more,text,marker.test("import hi from")])
 })});
 """,
         "lib/index.js": 'export { number } from "../value"; export * from "./other";',
@@ -739,6 +740,11 @@ check:query({input:object({})},async()=>[num!,other,more,text,marker.test("impor
     )
     value = call("modules.check")["execution"]["value"]["value"]
     check("22 multiline imports, JS and index resolution", value[:3] == [3, 7, 9])
+    generic = execute(
+        'function id<T = string>(x: T) { return x } '
+        'const less = 1 < 2, more = 3 > (4); return [id("ok"), id<42>(42), less, more]'
+    )
+    check("generic defaults and comparisons", generic["execution"]["value"] == ["ok", 42, True, False])
     check(
         "22 template and regex survive",
         value[3].endswith('import broken from "./absent"\nexport default token')
