@@ -1089,7 +1089,7 @@ pub fn execute_app_sql(
             .map_err(|e| e.to_string())?;
     }
 
-    if app_id.contains('.') {
+    {
         use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
         conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
             AuthAction::Attach { .. } | AuthAction::Detach { .. } | AuthAction::Pragma { .. } => {

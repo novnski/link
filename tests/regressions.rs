@@ -558,3 +558,46 @@ async fn test_daemon_probe_is_isolated_per_data_dir() {
     assert!(daemon::probe_running_daemon(&cfg_a).await.is_none());
     assert!(daemon::probe_running_daemon(&cfg_b).await.is_none());
 }
+
+#[test]
+fn test_sql_authorizer_denies_attach_pragma_for_bare_app_ids() {
+    // Bare `app_<hex>` IDs (no `.` / actor suffix) must get the same authorizer
+    // as scoped IDs: ATTACH, DETACH and PRAGMA are denied on every connection.
+    let dir = tempfile::tempdir().unwrap();
+    let app_db_dir = dir.path().join("custom_dbs");
+    let app_id = "app_0123456789abcdef";
+    let db_path = app_db_dir.join(format!("{app_id}.db"));
+    let attach_path = dir.path().join("attached.db");
+    let vacuum_path = dir.path().join("vacuum.db");
+
+    let sql_err = |query: &str, read_only: bool| -> Option<String> {
+        link::db::execute_app_sql(&app_db_dir, app_id, query, &[], read_only).err()
+    };
+
+    // Seed the database with a table so later statements have something to touch.
+    link::db::execute_app_sql(
+        &app_db_dir,
+        app_id,
+        "CREATE TABLE IF NOT EXISTS items (v TEXT)",
+        &[],
+        false,
+    )
+    .unwrap();
+    assert!(db_path.exists());
+
+    for read_only in [true, false] {
+        let list = sql_err("PRAGMA database_list", read_only);
+        assert!(list.is_some(), "PRAGMA database_list must be denied (read_only={read_only})");
+
+        let attach = sql_err(
+            &format!("ATTACH DATABASE '{}' AS x", attach_path.display()),
+            read_only,
+        );
+        assert!(attach.is_some(), "ATTACH must be denied (read_only={read_only})");
+        assert!(!attach_path.exists(), "ATTACH must not create a file");
+    }
+
+    let vacuum = sql_err(&format!("VACUUM INTO '{}'", vacuum_path.display()), false);
+    assert!(vacuum.is_some(), "VACUUM INTO must be denied for bare app IDs");
+    assert!(!vacuum_path.exists(), "VACUUM INTO must not write a file");
+}
