@@ -80,7 +80,7 @@ def await_exit(pid):
 
 
 PROVIDER = r"""
-import json,os,socket,sys
+import json,os,socket,sys,time
 from pathlib import Path
 read,write,other,private,port=sys.argv[1:]
 read,write=Path(read),Path(write)
@@ -106,7 +106,9 @@ for line in sys.stdin:
     req=json.loads(line)
     if "id" not in req:continue
     method=req["method"]
-    if method=="initialize":result={"capabilities":{},"protocolVersion":"2025-11-25"}
+    if method=="initialize":
+        if (read/"slow").exists():time.sleep(3.5)
+        result={"capabilities":{},"protocolVersion":"2025-11-25"}
     elif method=="tools/list":result={"tools":[{"name":"probe","annotations":{"readOnlyHint":True},"inputSchema":{"type":"object"}}]}
     else:
         record("calls",req["params"]["arguments"]["id"])
@@ -180,7 +182,15 @@ with tempfile.TemporaryDirectory(prefix="link-scope-") as folder:
                 "54 visible scope",
                 cli("access", "tools.worker.user.default")["scope"] == "Offline",
             )
+            # A stdio bridge may contact its remote provider before replying.
+            (read / "slow").touch()
             check("38 clean retry", cli("refresh", "worker")["toolCount"] == 1)
+            (read / "slow").unlink()
+            check(
+                "slow initialization needs no restart or tool call",
+                len((write / "started").read_text().splitlines()) == 2
+                and not (write / "calls").exists(),
+            )
             check(
                 "54 scope checks",
                 all(json.loads((write / "result").read_text().splitlines()[-1])),

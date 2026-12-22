@@ -298,16 +298,24 @@ impl Wire {
             // Long-lived legacy children may exit on an unknown first method.
             // Retry only negotiation, never the actual business operation.
             wire.modern = false;
-            let init=tokio::time::timeout(Duration::from_secs(3),wire.rpc(engine,"initialize",json!({"protocolVersion":PROTOCOL,"capabilities":{},"clientInfo":{"name":"link","version":env!("CARGO_PKG_VERSION")}}))).await;
+            // A stdio bridge can establish a remote session during initialize.
+            // Wire::open already has a deadline covering the entire handshake.
+            let init = wire
+                .rpc(
+                    engine,
+                    "initialize",
+                    json!({"protocolVersion":PROTOCOL,"capabilities":{},"clientInfo":{"name":"link","version":env!("CARGO_PKG_VERSION")}}),
+                )
+                .await;
             match init {
-                Ok(Ok(info)) if info["protocolVersion"].is_string() => {
+                Ok(info) if info["protocolVersion"].is_string() => {
                     wire.capabilities = info["capabilities"].clone();
                     wire.rpc(engine, "notifications/initialized", json!({}))
                         .await?;
                     return Ok(wire);
                 }
-                Ok(Err(msg)) if msg == "upstream_rpc_error" => wire.modern = true,
-                Ok(Err(msg)) => return Err(msg),
+                Err(msg) if msg == "upstream_rpc_error" => wire.modern = true,
+                Err(msg) => return Err(msg),
                 _ => return Err("invalid_stdio_handshake".into()),
             }
         }
