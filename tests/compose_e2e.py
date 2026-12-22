@@ -20,10 +20,11 @@ ROOT = Path(__file__).resolve().parents[1]
 DEPLOY = ROOT / "deploy" / "compose"
 APP = """
 import {defineApp,defineProvider,router,query,mutation,string,secrets,object} from "apps";
-const svc=defineProvider({name:"Fixture",hosts:["fixture"],auth:{token:secrets({fields:object({token:string()})})}});
+const svc=defineProvider({name:"Fixture",hosts:["127.0.0.1"],auth:{token:secrets({fields:object({token:string()})})}});
 export default defineApp({user:{accounts:{demo:svc}}},{skills:[{name:"manual",description:"Runbook",content:"verified-manual"}],tools:router({
- read:query({input:object({})},async c=>(await (await c.fetch("http://fixture:8090/who",
+ read:query({input:object({})},async c=>(await (await c.fetch("http://127.0.0.1:8090/who",
  {headers:{Authorization:"Bearer "+c.user.accounts.demo.fields.token}})).json()).identity),
+ prompt:query({input:object({})},async c=>c.elicit({message:"Fixture input",requestedSchema:{type:"object",properties:{name:{type:"string"}}}})),
  confirm:mutation({input:object({}),approval:"Fixture request"},async()=>"done")
 })})
 """
@@ -37,7 +38,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(200 if allowed else 403)
         self.end_headers()
         self.wfile.write(json.dumps({"identity":"expected" if allowed else "denied"}).encode())
-http.server.ThreadingHTTPServer(("0.0.0.0",8090),Handler).serve_forever()
+http.server.ThreadingHTTPServer(("127.0.0.1",8090),Handler).serve_forever()
 """
 receipt = {}
 project = "mlinktest" + secrets.token_hex(5)
@@ -197,7 +198,16 @@ def stream(token):
         init = h.getresponse()
         hdr["Mcp-Session-Id"] = init.headers["mcp-session-id"]
         init.read()
+        # Paired actors receive a review ID, never a form to self-approve.
         h.request("POST", route, json.dumps(tool("confirm")), hdr)
+        approval = h.getresponse()
+        assert approval.status == 200 and approval.readline().startswith(b"event:")
+        frame = json.loads(approval.readline().removeprefix(b"data: "))
+        pending = frame["result"]["structuredContent"]
+        test("independent review required", pending["status"] == "approval-required"
+             and pending["requestId"].startswith("apr_"))
+        approval.read()
+        h.request("POST", route, json.dumps(tool("prompt")), hdr)
         r = h.getresponse()
         assert (
             r.status == 200
@@ -205,7 +215,7 @@ def stream(token):
             and b"elicitation/create" in r.readline()
         )
         assert not r.readline().strip()
-        test("stream reached client before pending decision", True)
+        test("form reached client before answering", True)
         r.close()
     finally:
         h.close()
@@ -229,6 +239,12 @@ def ready():
         except (RuntimeError, OSError, AssertionError, http.client.HTTPException):
             time.sleep(0.4)
     raise AssertionError("TLS or readiness unavailable")
+
+
+def stop_gateway():
+    # A namespace-sharing sidecar must not outlive its gateway container.
+    dc("rm", "--stop", "--force", "fixture")
+    dc("stop", "-t", "12", "gateway")
 
 
 def start():
@@ -257,7 +273,7 @@ with tempfile.TemporaryDirectory(prefix="mlink-compose-") as td:
     override.write_text("""services:
   gateway:
     environment:
-      LINK_ALLOW_PRIVATE_HOSTS: fixture
+      LINK_ALLOW_PRIVATE_HOSTS: 127.0.0.1
     volumes:
       - type: bind
         source: $LINK_SECRETS/transfer
@@ -269,7 +285,13 @@ with tempfile.TemporaryDirectory(prefix="mlink-compose-") as td:
     volumes:
       - $LINK_SECRETS/provider:/run/provider:ro
       - $LINK_SECRETS/provider.py:/run/provider.py:ro
-    networks: [private]
+    # Credential-bearing HTTP is allowed only over real loopback.
+    network_mode: service:gateway
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8090), 1).close()"]
+      interval: 1s
+      timeout: 3s
+      retries: 10
 """)
     (tmp / "transfer").mkdir()
     (tmp / "provider.py").write_text(PROVIDER)
@@ -404,7 +426,7 @@ with tempfile.TemporaryDirectory(prefix="mlink-compose-") as td:
         assert any(item["key"] == "app/demo/manual" for item in manifest["skills"])
         stream(device)
         cid = dc("ps", "-q", "gateway").strip()
-        dc("stop", "-t", "12", "gateway")
+        stop_gateway()
         test(
             "graceful shutdown",
             shell(["docker", "inspect", "-f", "{{.State.ExitCode}}", cid]).strip()
@@ -420,6 +442,7 @@ with tempfile.TemporaryDirectory(prefix="mlink-compose-") as td:
         adjust("mv /fixture/good /fixture/vault.key")
         test("missing volume and wrong secret rejected", True)
         dc("up", "-d", "--force-recreate", "--no-deps", "--wait", "gateway")
+        dc("up", "-d", "--wait", "fixture")
         again = ready()
         test(
             "recreated process preserved identity grants and skills",
@@ -429,7 +452,7 @@ with tempfile.TemporaryDirectory(prefix="mlink-compose-") as td:
             == manifest["digest"],
         )
         # A failed candidate must not alter persistent state.
-        dc("stop", "gateway")
+        stop_gateway()
         env["LINK_INSTALLATION_ID"] = secrets.token_hex(16)
         once("serve", bad=True)
         env["LINK_INSTALLATION_ID"] = first["installationId"]
@@ -437,7 +460,7 @@ with tempfile.TemporaryDirectory(prefix="mlink-compose-") as td:
             "rollback on original volume",
             start()["workspace"] == first["workspace"] and read(device),
         )
-        dc("stop", "gateway")
+        stop_gateway()
         args = ["--key-file", "/transfer/backup.key"]
         once("backup", "keygen", *args)
         saved = once("backup", "create", "/transfer/full.mlb", *args, "--handoff")

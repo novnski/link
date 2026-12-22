@@ -416,7 +416,10 @@ pub fn strip_typescript(src: &str) -> String {
                         && prev.text != "return"
                         && prev.text != "if"
                         && prev.text != "while"
-                        && looks_like_type_list(&tokens[i + 1..end_i - 1])
+                        && looks_like_type_list(
+                            &tokens[i + 1..end_i - 1],
+                            prev_i + 1 == i || end_i == after,
+                        )
                     {
                         i = end_i;
                         continue;
@@ -1009,33 +1012,37 @@ fn match_generic_angle(tokens: &[Token], open_lt: usize) -> Option<usize> {
     None
 }
 
-fn looks_like_type_list(slice: &[Token]) -> bool {
-    slice.iter().any(|t| t.kind == TokKind::Ident)
-        && !slice.iter().any(|tok| {
-            matches!(
-                tok.text.as_str(),
-                ";" | "=="
-                    | "==="
-                    | "&&"
-                    | "||"
-                    | "??"
-                    | "!="
-                    | "!=="
-                    | "<="
-                    | ">="
-                    | "+"
-                    | "-"
-                    | "*"
-                    | "/"
-                    | "%"
-                    | "="
-                    | "++"
-                    | "--"
-                    | "!"
-                    | "in"
-                    | "instanceof"
-            )
-        })
+fn looks_like_type_list(slice: &[Token], attached: bool) -> bool {
+    // A literal can be the entire type argument. For ambiguous numeric or
+    // string comparisons, prefer JS when both call boundaries are spaced.
+    slice.iter().any(|t| {
+        t.kind == TokKind::Ident
+            || (attached && matches!(t.kind, TokKind::String | TokKind::Number))
+    }) && !slice.iter().any(|tok| {
+        matches!(
+            tok.text.as_str(),
+            ";" | "=="
+                | "==="
+                | "&&"
+                | "||"
+                | "??"
+                | "!="
+                | "!=="
+                | "<="
+                | ">="
+                | "+"
+                | "-"
+                | "*"
+                | "/"
+                | "%"
+                | "="
+                | "++"
+                | "--"
+                | "!"
+                | "in"
+                | "instanceof"
+        )
+    })
 }
 
 /// Convert ESM `import` / `export` statements into CommonJS `require(...)` / `module.exports`.
@@ -1229,6 +1236,14 @@ mod tests {
             assert_eq!(strip_typescript(source), source);
         }
         assert_eq!(strip_typescript("fn<T, U>(obj!.value)"), "fn(obj.value)");
+        for (source, expected) in [
+            ("identity<42>(42)", "identity(42)"),
+            (r#"identity<"ok">("ok")"#, r#"identity("ok")"#),
+            ("choose<'a' | 'b', 0>('a', 0)", "choose('a', 0)"),
+            ("x < 10 > (0)", "x < 10 > (0)"),
+        ] {
+            assert_eq!(strip_typescript(source), expected);
+        }
     }
 
     #[test]

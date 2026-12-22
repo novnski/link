@@ -149,7 +149,7 @@ Run `python3 tests/backup_e2e.py target/debug/mlink target/backup-e2e.json`. Thi
 
 ## Verify explicit volume initialization and readiness
 
-Run `python3 tests/installation_e2e.py target/debug/mlink target/installation-e2e.json`. The process must refuse absent and mismatched secrets, unexpected volumes and second writers. The Linux job also runs `python3 tests/compose_e2e.py target/compose-e2e.json` against isolated Docker resources. To reuse a locally built image append its tag. The test binds HTTPS only on loopback, checks a streamed approval prompt, restarts on the original volume, exercises rollback and restores a separate new volume. Never supply an existing production project or volume.
+Run `python3 tests/installation_e2e.py target/debug/mlink target/installation-e2e.json`. The process must refuse absent and mismatched secrets, unexpected volumes and second writers. The Linux job also runs `python3 tests/compose_e2e.py target/compose-e2e.json` against isolated Docker resources. To reuse a locally built image append its tag. The test binds HTTPS only on loopback, checks independent approval and a streamed input form, restarts on the original volume, exercises rollback and restores a separate new volume. Never supply an existing production project or volume.
 
 ## Verify the complete shared release
 
