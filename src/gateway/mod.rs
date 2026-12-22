@@ -455,8 +455,15 @@ impl LinkEngine {
             }
             for key in ["headers", "env", "queryParams"] {
                 if let Some(fields) = private.config[key].as_object() {
-                    for value in fields.values().filter_map(Value::as_str) {
-                        secrets.protect_header(value);
+                    for (name, field) in fields {
+                        if let Some(value) = field.as_str() {
+                            crate::connectors::mcp_proxy::protect_setting(
+                                &mut secrets,
+                                key,
+                                name,
+                                value,
+                            );
+                        }
                     }
                 }
             }

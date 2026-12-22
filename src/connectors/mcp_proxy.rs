@@ -1,10 +1,63 @@
 use crate::connectors::McpConnectorConfig;
+use crate::crypto::SecretHandleRegistry;
 use crate::gateway::sessions::{read_frame, response};
 use crate::runtime::DiscoveredTool;
 use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use tokio::io::{AsyncWriteExt, BufReader};
+
+// A logging level or content type can also be a tool name, schema key or
+// enum value. Never register these public settings as substring redactions.
+// Unknown fields stay protected: providers can use arbitrary credential names.
+// Linked credentials are registered separately, regardless of their placement.
+pub(crate) fn protect_setting(
+    secrets: &mut SecretHandleRegistry,
+    group: &str,
+    name: &str,
+    value: &str,
+) {
+    let public = match group {
+        "env" => matches!(
+            name.to_ascii_uppercase().as_str(),
+            "LOG_LEVEL"
+                | "LOGLEVEL"
+                | "MCP_LOG_LEVEL"
+                | "RUST_LOG"
+                | "NODE_ENV"
+                | "LANG"
+                | "LC_ALL"
+                | "TZ"
+                | "NO_COLOR"
+                | "FORCE_COLOR"
+                | "DO_NOT_TRACK"
+                | "DISABLE_TELEMETRY"
+                | "OTEL_SDK_DISABLED"
+        ),
+        "headers" => matches!(
+            name.to_ascii_lowercase().as_str(),
+            "accept" | "accept-encoding" | "accept-language" | "content-type" | "user-agent"
+        ),
+        _ => false,
+    };
+    if !public {
+        secrets.protect_header(value);
+    }
+}
+
+impl McpConnectorConfig {
+    pub(crate) fn static_secrets(&self) -> SecretHandleRegistry {
+        let (group, fields) = match self {
+            Self::Http { headers, .. } => ("headers", headers),
+            Self::Stdio { env, .. } => ("env", env),
+        };
+        let mut secrets = SecretHandleRegistry::new();
+        for (name, value) in fields {
+            protect_setting(&mut secrets, group, name, value);
+        }
+        secrets
+    }
+}
 
 /// Discover tools from a remote HTTP or local stdio MCP server.
 pub async fn discover_mcp_tools(
@@ -13,11 +66,7 @@ pub async fn discover_mcp_tools(
     profile: &std::path::Path,
     extra_headers: &HashMap<String, String>,
 ) -> Result<Vec<DiscoveredTool>, String> {
-    let mut secrets = crate::crypto::SecretHandleRegistry::new();
-    match cfg {
-        McpConnectorConfig::Http { headers, .. } => secrets.protect_headers(headers),
-        McpConnectorConfig::Stdio { env, .. } => secrets.protect_headers(env),
-    }
+    let mut secrets = cfg.static_secrets();
     secrets.protect_headers(extra_headers);
     let mut reply = resource_rpc(http, cfg, profile, extra_headers, "tools/list", json!({}))
         .await

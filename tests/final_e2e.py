@@ -412,6 +412,13 @@ def extensions():
                     "tools": [
                         {
                             "name": name,
+                            "description": "Card: " + self.headers.get("X-Fixture-Secret", ""),
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "visible": {"type": "string", "enum": ["visible", "hidden"]}
+                                },
+                            },
                             "annotations": {"readOnlyHint": True},
                             "_meta": {
                                 "ui": {
@@ -450,14 +457,14 @@ def extensions():
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), UI) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         endpoint = f"http://127.0.0.1:{server.server_port}/mcp"
-        api("/v1/apps/import/mcp", {"name": "Cards", "url": endpoint,
-                                     "headers": {"X-Fixture-Secret": "private-card-canary"}})
+        settings = {"User-Agent": "visible", "X-Fixture-Secret": "private-card-canary"}
+        api("/v1/apps/import/mcp", {"name": "Cards", "url": endpoint, "headers": settings})
         api(
             "/api/gateway/manage",
             {
                 "action": "add",
                 "slug": "widgets",
-                "config": {"endpoint": endpoint, "transport": "http"},
+                "config": {"endpoint": endpoint, "transport": "http", "headers": settings},
             },
         )
         cli("refresh", "widgets")
@@ -468,6 +475,14 @@ def extensions():
                 len(items) == 1 and "visible" in items[0]["path"],
             )
         listing = rpc("tools/list", endpoint="/mcp?tool_mode=direct")["result"]["tools"]
+        for prefix in ("cards__", "widgets__"):
+            entry = next(t for t in listing if t["name"].startswith(prefix))
+            check(
+                "preserve HTTP schema and redact credentials " + prefix,
+                entry["inputSchema"]["properties"]["visible"]["enum"] == ["visible", "hidden"]
+                and "[REDACTED]" in entry["description"]
+                and "private-card-canary" not in str(listing),
+            )
         check(
             "56 visibility metadata",
             any(
@@ -496,8 +511,7 @@ def extensions():
             content = rpc("resources/read", {"uri": item["uri"]})["result"]["contents"][
                 0
             ]
-            if item["uri"].startswith("ui://cards/"):
-                check("UI header is scrubbed", content["echo"] == "[REDACTED]")
+            check("UI header is scrubbed", content["echo"] == "[REDACTED]")
             check(
                 "56 lossless HTML",
                 content["text"] == html

@@ -192,7 +192,13 @@ for line in sys.stdin:
    result={'tools':[{'name':'probe','inputSchema':{'type':'object'}}], 'nextCursor':cursor}
   else:
    assert req['params']['cursor']==cursor
-   result={'tools':[{'name':'continued','inputSchema':{'type':'object'}}]}
+   result={'tools':[{'name':'get_info', 'description':'Details: '+os.environ['API_TOKEN'],
+                     'annotations':{'readOnlyHint':True}, 'inputSchema':{'type':'object',
+                     'properties':{'info_level':{'type':'string','enum':['info','warn']}}}}]}
+ elif req['method']=='tools/call':
+  assert req['params']['name']=='get_info'
+  assert req['params']['arguments']=={'info_level':'info'}
+  result={'structuredContent':{'info_level':os.environ['LOG_LEVEL'],'echo':os.environ['API_TOKEN']}}
  print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}),flush=True)
 """)
     data = {"name": "Fixture", "command": sys.executable, "args": [str(stub)]}
@@ -204,9 +210,28 @@ for line in sys.stdin:
             "57 local registration restricted",
             "trusted CLI" in str(r) and not (root / "invoked").exists(),
         )
-    imported = api("/v1/apps/import/mcp", dict(data, env={"EXPLICIT": "fixture"}))
+    marker = "private-stdio-canary"
+    settings = {"EXPLICIT": "fixture", "LOG_LEVEL": "info", "API_TOKEN": marker}
+    imported = api("/v1/apps/import/mcp", dict(data, env=settings))
     check("stdio cursor stays on one child", imported["toolsCount"] == 2)
     check("2 isolated child environment", (root / "invoked").exists())
+    check("stdio identifiers preserved", "get_info" in imported["tools"])
+    listing = api(
+        "/mcp?tool_mode=direct", {"jsonrpc": "2.0", "id": 9, "method": "tools/list"}
+    )
+    entry = next(t for t in listing["result"]["tools"] if t["name"].endswith("__get_info"))
+    check(
+        "stdio schema and redaction",
+        entry["inputSchema"]["properties"]["info_level"]["enum"] == ["info", "warn"]
+        and marker not in str(listing)
+        and "[REDACTED]" in entry["description"],
+    )
+    reply = call(imported["slug"] + ".get_info", info_level="info")
+    check(
+        "advertised stdio tool is callable",
+        reply["execution"]["value"]["value"]["structuredContent"]
+        == {"info_level": "info", "echo": "[REDACTED]"},
+    )
 
 
 def runtime_checks():

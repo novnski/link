@@ -2703,16 +2703,12 @@ impl LinkEngine {
         params: Value,
     ) -> Result<Value, String> {
         let cfg: McpConnectorConfig = self.connector_config(app)?;
-        let mut secrets = SecretHandleRegistry::new();
+        let mut secrets = cfg.static_secrets();
         let headers = match &cfg {
-            McpConnectorConfig::Http { url, headers, .. } => {
-                secrets.protect_headers(headers);
+            McpConnectorConfig::Http { url, .. } => {
                 self.connector_auth_headers(&app.id, url, &mut secrets)?
             }
-            McpConnectorConfig::Stdio { env, .. } => {
-                secrets.protect_headers(env);
-                HashMap::new()
-            }
+            McpConnectorConfig::Stdio { .. } => HashMap::new(),
         };
         let mut result = resource_rpc(
             &self.mcp_http(&cfg).await?,
