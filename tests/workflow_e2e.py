@@ -288,6 +288,8 @@ with (
                 },
             )
             assert command("list")["workflows"]
+            with sqlite3.connect(h.data / "link.db") as db:
+                db.execute("INSERT INTO workflows(name,revision,active,definition,next) VALUES('broken','old',1,x'00',1)")
             refuse("start", name="automatic", revision="wrong", input={"mode": "stale"})
             run = start("manual", "manual")
             waiting = wait(run, "waiting")
@@ -301,6 +303,10 @@ with (
             p.wait()
         with h.running():
             review = wait(run, "review")
+            with sqlite3.connect(h.data / "link.db") as db:
+                assert db.execute("SELECT active,next FROM workflows WHERE name='broken'").fetchone() == (0, None)
+                db.execute("DELETE FROM workflows WHERE name='broken'")
+            assert "workflow.schedule-paused" in str(h.cli("audit", "--limit", "500"))
             assert (
                 review["step"] == "dispatch"
                 and review["checkpoint"] == 2

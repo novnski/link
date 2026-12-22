@@ -1,8 +1,5 @@
-use super::protocol::dispatch_mcp_tool;
-use crate::{
-    connectors::{McpConnectorConfig, mcp_proxy::resource_rpc},
-    engine::LinkEngine,
-};
+use super::protocol::{dispatch_action, format_mcp_tool_success, tool_error_result};
+use crate::engine::LinkEngine;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -13,6 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+const OWNER_LIMIT: usize = 16;
+const GLOBAL_LIMIT: usize = 128;
 #[derive(Default)]
 pub(crate) struct Tasks(Mutex<HashMap<String, Job>>);
 struct Job {
@@ -20,62 +19,188 @@ struct Job {
     created: String,
     updated: String,
     status: &'static str,
+    batch: bool,
+    pending: Option<Value>,
     result: Option<Value>,
     abort: tokio::task::AbortHandle,
     stop: Arc<AtomicBool>,
     until: Instant,
 }
+// Only a call batch has server-generated pause envelopes in execution.value.
+// Never treat an arbitrary array returned by user code as pending requests.
+fn pauses(value: &Value, batch: bool) -> impl Iterator<Item = &Value> {
+    let items = if batch {
+        value["execution"]["value"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    } else {
+        std::slice::from_ref(value)
+    };
+    items.iter().filter(|item| {
+        matches!(
+            item["status"].as_str(),
+            Some("input-required" | "approval-required")
+        ) && item["requestId"].is_string()
+    })
+}
 impl Job {
+    fn terminal(&self) -> bool {
+        matches!(self.status, "completed" | "failed" | "cancelled")
+    }
+    fn pause(&self) -> Option<&Value> {
+        if self.status != "input_required" {
+            return None;
+        }
+        pauses(self.pending.as_ref()?, self.batch).next()
+    }
     fn data(&self, id: &str) -> Value {
-        json!({"taskId":id,"status":self.status,"createdAt":self.created,"lastUpdatedAt":self.updated,"ttl":600000,"pollInterval":250})
+        let mut data = json!({"taskId":id,"status":self.status,"createdAt":self.created,"lastUpdatedAt":self.updated,"ttl":600000,"pollInterval":250});
+        if let Some(pending) = self.pause() {
+            let key = pending["requestId"].as_str().unwrap_or_default();
+            data["requestId"] = json!(key);
+            data["inputRequests"] =
+                json!({(key):{"method":"elicitation/create","params":pending["elicitation"]}});
+        }
+        data
+    }
+    fn finish(&mut self, outcome: Result<Value, String>, limit: usize) {
+        self.updated = chrono::Utc::now().to_rfc3339();
+        // Surface one outstanding request at a time. Resume only that slot,
+        // without replaying its siblings or formatting away pending IDs.
+        let outcome = if self.batch
+            && let Some(mut batch) = self.pending.take()
+        {
+            if let Some(index) = batch["execution"]["value"].as_array().and_then(|items| {
+                items
+                    .iter()
+                    .position(|item| pauses(item, false).next().is_some())
+            }) {
+                batch["execution"]["value"][index] = match outcome {
+                    Ok(mut v) if v["status"] == "completed" && v["execution"]["ok"] == true => {
+                        v["execution"]["value"].take()
+                    }
+                    Ok(v) if pauses(&v, false).next().is_some() => v,
+                    Ok(v) => json!({"ok":false,"error":v["execution"]["error"]}),
+                    Err(reason) => json!({"ok":false,"error":reason}),
+                };
+            }
+            Ok(batch)
+        } else {
+            outcome
+        };
+        self.pending = None;
+        match outcome {
+            Ok(value) if pauses(&value, self.batch).next().is_some() => {
+                self.pending = Some(value);
+                self.status = "input_required";
+            }
+            Ok(value) => {
+                self.status =
+                    if value["execution"]["ok"] == false || value["status"] == "unavailable" {
+                        "failed"
+                    } else {
+                        "completed"
+                    };
+                self.result = Some(format_mcp_tool_success(value, limit));
+            }
+            Err(reason) => {
+                self.status = "failed";
+                self.result = Some(tool_error_result(&reason));
+            }
+        }
+    }
+    fn cancel(&mut self, engine: &LinkEngine) {
+        self.stop.store(true, Ordering::Release);
+        self.abort.abort();
+        if let Some(value) = self.pending.take() {
+            for item in pauses(&value, self.batch) {
+                engine.discard_task_pause(item["requestId"].as_str().unwrap());
+            }
+        }
+        self.result = None;
+        self.status = "cancelled";
+        self.updated = chrono::Utc::now().to_rfc3339();
     }
 }
 impl Tasks {
-    pub fn start(&self, engine: &LinkEngine, name: &str, args: Value) -> Result<Value, String> {
-        let mut map = self.0.lock().unwrap();
-        map.retain(|_, v| {
-            if v.until <= Instant::now() {
-                v.stop.store(true, Ordering::Release);
-                v.abort.abort();
-                false
-            } else {
-                true
-            }
-        });
-        if map.len() >= 128 {
-            return Err("Task capacity reached".into());
-        }
+    fn spawn(
+        engine: &LinkEngine,
+        id: String,
+        owner: String,
+        stop: Arc<AtomicBool>,
+        name: &str,
+        args: Value,
+    ) -> Result<tokio::task::AbortHandle, String> {
         let mut worker = engine.clone();
         worker.activity = Some(Arc::new(crate::backup::activity(&worker.config.data_dir)?));
-        let stop = Arc::new(AtomicBool::new(false));
-        worker.cancelled = stop.clone();
-        let id = crate::ids::new_call_id();
-        let task = id.clone();
-        let tool = name.to_string();
-        let handle = tokio::spawn(async move {
-            let result = dispatch_mcp_tool(&worker, &tool, args).await;
-            if let Some(job) = worker.gateway.tasks.0.lock().unwrap().get_mut(&task)
+        worker.cancelled = stop;
+        let tool = name.to_owned();
+        let batch = name == "call" && args["calls"].is_array();
+        Ok(tokio::spawn(async move {
+            let valid = || super::subscriptions::identity(&worker).is_ok_and(|key| key == owner);
+            let result = if valid() {
+                dispatch_action(&worker, &tool, args).await
+            } else {
+                Err("Access changed".into())
+            };
+            let current = valid();
+            let mut jobs = worker.gateway.tasks.0.lock().unwrap();
+            if let Some(job) = jobs.get_mut(&id)
                 && job.status == "working"
+                && current
+                && job.until > Instant::now()
             {
-                job.updated = chrono::Utc::now().to_rfc3339();
-                job.status = if result["isError"] == true
-                    || result["structuredContent"]["execution"]["ok"] == false
-                {
-                    "failed"
-                } else {
-                    "completed"
-                };
-                job.result = Some(result);
+                job.finish(result, worker.config.max_result_bytes);
+            } else {
+                if let Ok(value) = result {
+                    for item in pauses(&value, batch) {
+                        worker.discard_task_pause(item["requestId"].as_str().unwrap());
+                    }
+                }
+                if !current {
+                    jobs.remove(&id);
+                }
             }
+        })
+        .abort_handle())
+    }
+    pub fn start(&self, engine: &LinkEngine, name: &str, args: Value) -> Result<Value, String> {
+        let owner = super::subscriptions::identity(engine)?;
+        let mut map = self.0.lock().unwrap();
+        map.retain(|_, job| {
+            if job.until > Instant::now() {
+                return true;
+            }
+            if !job.terminal() {
+                job.cancel(engine)
+            }
+            false
         });
+        let full = map.values().filter(|j| j.owner == owner).count() >= OWNER_LIMIT;
+        if full || map.len() >= GLOBAL_LIMIT {
+            let victim = map
+                .iter()
+                .filter(|(_, job)| job.terminal() && (!full || job.owner == owner))
+                .min_by_key(|(_, job)| job.until)
+                .map(|(id, _)| id.clone())
+                .ok_or("Task capacity reached")?;
+            map.remove(&victim);
+        }
+        let id = crate::ids::new_call_id();
+        let stop = Arc::new(AtomicBool::new(false));
+        let batch = name == "call" && args["calls"].is_array();
+        let abort = Self::spawn(engine, id.clone(), owner.clone(), stop.clone(), name, args)?;
         let now = chrono::Utc::now().to_rfc3339();
         let job = Job {
-            owner: engine.scope_id().into(),
+            owner,
             created: now.clone(),
             updated: now,
             status: "working",
+            batch,
+            pending: None,
             result: None,
-            abort: handle.abort_handle(),
+            abort,
             stop,
             until: Instant::now() + Duration::from_secs(600),
         };
@@ -83,26 +208,76 @@ impl Tasks {
         map.insert(id, job);
         Ok(reply)
     }
-    pub fn action(&self, owner: &str, method: &str, params: &Value) -> Result<Value, String> {
+    pub fn action(
+        &self,
+        engine: &LinkEngine,
+        method: &str,
+        params: &Value,
+    ) -> Result<Value, String> {
+        let owner = super::subscriptions::identity(engine)?;
         let id = params["taskId"].as_str().ok_or("Missing taskId")?;
         let mut map = self.0.lock().unwrap();
         let job = map
             .get_mut(id)
             .filter(|j| j.owner == owner && j.until > Instant::now())
             .ok_or("Unknown task")?;
-        if method == "tasks/cancel" && job.status == "working" {
-            job.stop.store(true, Ordering::Release);
-            job.abort.abort();
-            job.status = "cancelled";
-            job.updated = chrono::Utc::now().to_rfc3339();
+        if let Some(pause) = job.pause()
+            && engine.actor.is_some()
+            && pause["status"] == "approval-required"
+        {
+            if let Some(done) =
+                engine.browser_result(pause["requestId"].as_str().ok_or("Invalid pause")?)
+            {
+                job.finish(Ok(done), engine.config.max_result_bytes);
+            } else if method == "tasks/update" {
+                return Err("Complete this approval in a separate reviewer session".into());
+            }
         }
-        if method == "tasks/result" {
-            return job
-                .result
-                .clone()
-                .ok_or("Task has no completed result".into());
+        match method {
+            "tasks/cancel" if !job.terminal() => job.cancel(engine),
+            "tasks/update" => {
+                let responses = params["inputResponses"]
+                    .as_object()
+                    .ok_or("Missing inputResponses")?;
+                if let Some(request) = job.pause().and_then(|p| p["requestId"].as_str())
+                    && let Some(answer) = responses.get(request)
+                {
+                    if !matches!(
+                        answer["action"].as_str(),
+                        Some("accept" | "decline" | "cancel")
+                    ) || answer.get("content").is_some_and(|v| !v.is_object())
+                    {
+                        return Err("Invalid elicitation answer".into());
+                    }
+                    let args = json!({"requestId":request,"response":answer});
+                    job.abort =
+                        Self::spawn(engine, id.into(), owner, job.stop.clone(), "resume", args)?;
+                    job.status = "working";
+                    job.updated = chrono::Utc::now().to_rfc3339();
+                }
+                return Ok(json!({}));
+            }
+            "tasks/result" => {
+                if !job.terminal() {
+                    return Err("Task has no completed result".into());
+                }
+                return job
+                    .result
+                    .clone()
+                    .ok_or("Task has no completed result".into());
+            }
+            _ => {}
         }
-        Ok(job.data(id))
+        let mut data = job.data(id);
+        if engine.actor.is_some()
+            && job
+                .pause()
+                .is_some_and(|v| v["status"] == "approval-required")
+        {
+            data.as_object_mut().unwrap().remove("inputRequests");
+            data["statusMessage"] = json!("Awaiting independent review");
+        }
+        Ok(data)
     }
 }
 
@@ -153,24 +328,7 @@ pub async fn resources(e: &LinkEngine, wanted: Option<&str>) -> Result<Value, St
                     let c = e.selected(&json!({"address":format!("tools.{prefix}")}))?;
                     e.saved_rpc(&c, "resources/read", params).await?
                 } else {
-                    let cfg: McpConnectorConfig = e.connector_config(&app)?;
-                    let client = e.mcp_http(&cfg).await?;
-                    let mut registry = crate::crypto::SecretHandleRegistry::new();
-                    let extra = match &cfg {
-                        McpConnectorConfig::Http { url, .. } => {
-                            e.connector_auth_headers(&app.id, url, &mut registry)?
-                        }
-                        _ => HashMap::new(),
-                    };
-                    resource_rpc(
-                        &client,
-                        &cfg,
-                        &e.config.data_dir,
-                        &extra,
-                        "resources/read",
-                        params,
-                    )
-                    .await?
+                    e.connector_rpc(&app, "resources/read", params).await?
                 };
                 if result.to_string().len() > 4 * 1024 * 1024 {
                     return Err("UI resource too large".into());
@@ -195,5 +353,35 @@ pub async fn resources(e: &LinkEngine, wanted: Option<&str>) -> Result<Value, St
         Err("Unknown UI resource".into())
     } else {
         Ok(Value::Array(list))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn owner_capacity_recycles_only_terminal_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine =
+            LinkEngine::open_in_memory(crate::config::Config::load().with_data_dir(dir.path()))
+                .unwrap();
+        let tasks = &engine.gateway.tasks;
+        let mut first = Value::Null;
+        for i in 0..OWNER_LIMIT {
+            let started = tasks
+                .start(&engine, "execute", json!({"code":"return 1"}))
+                .unwrap();
+            if i == 0 {
+                first = started["task"].clone();
+            }
+        }
+        assert!(tasks.start(&engine, "execute", json!({})).is_err());
+        tasks.action(&engine, "tasks/cancel", &first).unwrap();
+        assert!(
+            tasks
+                .start(&engine, "execute", json!({"code":"return 2"}))
+                .is_ok()
+        );
+        assert!(tasks.action(&engine, "tasks/get", &first).is_err());
     }
 }

@@ -158,6 +158,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 [
                     {"name": "pages", "uriTemplate": "manual://book/{page}"},
                     {"name": "pages2", "uriTemplate": "manual://index/{page}"},
+                    {"name": "hidden-ui", "uriTemplate": "ui://cards/{page}"},
                 ],
                 "resourceTemplates",
             )
@@ -394,6 +395,7 @@ with (
         second = request("resources/templates/list", {"cursor": cursor, "limit": 1})
         assert first["resourceTemplates"] != second["resourceTemplates"]
         assert "hidden-page" not in str(first)
+        assert "hidden-ui" not in str(request("resources/templates/list"))
         template = next(
             n["uriTemplate"]
             for n in own(request("resources/templates/list")["resourceTemplates"], b)

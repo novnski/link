@@ -185,7 +185,15 @@ for line in sys.stdin:
  if 'id' not in req:continue
  assert 'PRIVATE_PARENT' not in os.environ
  assert os.environ.get('EXPLICIT')=='fixture'
- print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':{'protocolVersion':'2025-11-25','tools':[{'name':'probe','inputSchema':{'type':'object'}}]}}),flush=True)
+ result={'protocolVersion':'2025-11-25'}
+ if req['method']=='tools/list':
+  if 'cursor' not in req['params']:
+   cursor=str(os.getpid())
+   result={'tools':[{'name':'probe','inputSchema':{'type':'object'}}], 'nextCursor':cursor}
+  else:
+   assert req['params']['cursor']==cursor
+   result={'tools':[{'name':'continued','inputSchema':{'type':'object'}}]}
+ print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}),flush=True)
 """)
     data = {"name": "Fixture", "command": sys.executable, "args": [str(stub)]}
     for r in [
@@ -196,7 +204,8 @@ for line in sys.stdin:
             "57 local registration restricted",
             "trusted CLI" in str(r) and not (root / "invoked").exists(),
         )
-    api("/v1/apps/import/mcp", dict(data, env={"EXPLICIT": "fixture"}))
+    imported = api("/v1/apps/import/mcp", dict(data, env={"EXPLICIT": "fixture"}))
+    check("stdio cursor stays on one child", imported["toolsCount"] == 2)
     check("2 isolated child environment", (root / "invoked").exists())
 
 
@@ -864,6 +873,47 @@ export default defineApp({}, {tools:router({
         )
 
 
+def execution_deadlines():
+    import http.server
+    import threading
+
+    class Slow(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            time.sleep(0.6)
+            self.send_response(200)
+            self.end_headers()
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        deploy("budget", """
+import {defineApp,router,mutation,query,object} from "apps";
+export default defineApp({}, {tools:router({
+ slow:query({input:object({})},async c=>(await c.fetch("BASE/")).status),
+ write:mutation({input:object({})},async c=>c.cache.set("late",true)),
+ check:query({input:object({})},async c=>(await c.cache.get("late"))??false),
+ ask:mutation({approval:true,input:object({})},async c=>true)
+})});
+""".replace("BASE", f"http://127.0.0.1:{server.server_port}"))
+        code = "try { await tools.budget.slow({}) } catch (_) {} return await tools.budget.write({})"
+        for after_pause in [False, True]:
+            if after_pause:
+                pending = execute("await tools.budget.ask({});" + code)
+                time.sleep(0.3)
+                result = resume(pending, "accept")
+            else:
+                result = execute(code)
+            check("deadline includes provider time", result["execution"]["error"]["kind"] == "TimeoutExceeded")
+        time.sleep(0.7)
+        check("no write after timeout", call("budget.check")["execution"]["value"]["value"] is False)
+        pending = execute("return await tools.budget.ask({})")
+        time.sleep(0.3)
+        check("review wait excluded", resume(pending, "accept")["execution"]["value"] is True)
+        server.shutdown()
+
+
 def run():
     rank_checks()
     modules()
@@ -901,6 +951,10 @@ with tempfile.TemporaryDirectory(prefix="link-acceptance-") as tmp:
         before = api("/v1/activity")["calls"]
         call("review.missing", probe="secret")
         check("10 disabled activity unchanged", api("/v1/activity")["calls"] == before)
+    env["LINK_MCP_TIMEOUT_MS"] = "200"
+    with service():
+        execution_deadlines()
+    del env["LINK_MCP_TIMEOUT_MS"]
     (profile / "profile.json").write_text(
         json.dumps({"tool_mode": "direct", "direct_max_tools": 2})
     )

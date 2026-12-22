@@ -67,6 +67,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 "authorization_endpoint": issuer + "/authorize",
                 "token_endpoint": issuer + "/advanced",
                 "client_id_metadata_document_supported": True,
+                "authorization_response_iss_parameter_supported": True,
             }
         )
 
@@ -883,6 +884,13 @@ test:query({input:object({})},async(ctx)=>ctx.user.accounts.example.fields.acces
                 require("/connect/" in str(setup), "55 script connection link")
             cli("auth", "refresh", slug, "--browser", "--json")
             q = browser()
+            if variant == "none":
+                require(
+                    respond(state=q["state"][0], code="example-code").endswith("failed"),
+                    "required issuer cannot be omitted",
+                )
+                cli("auth", "refresh", slug, "--browser", "--json")
+                q = browser()
             require(
                 q["scope"] == ["read,write"] and q["resource"] == [issuer + "/mcp"],
                 "55 separator and resource " + variant,

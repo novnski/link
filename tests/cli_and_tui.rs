@@ -10,7 +10,7 @@ fn link_bin() -> &'static str {
     env!("CARGO_BIN_EXE_mlink")
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[tokio::test]
 async fn service_stop_does_not_require_the_parent_to_reap_serve() {
     use link::cli::daemon;
@@ -41,6 +41,12 @@ async fn service_stop_does_not_require_the_parent_to_reap_serve() {
     .await
     .expect("foreground gateway did not start");
 
+    assert_eq!(daemon::daemon_status(&cfg).await["status"], "running");
+    assert!(daemon::read_service_url(&cfg).is_some());
+    assert_eq!(
+        daemon::start_daemon(&cfg).await.unwrap()["alreadyRunning"],
+        true
+    );
     // Do not poll child.wait() until the separate stop command has returned.
     let stop = Command::new(link_bin())
         .env_clear()

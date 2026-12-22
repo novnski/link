@@ -72,3 +72,25 @@ pub async fn client(raw: &str, allowed: &[String]) -> Result<reqwest::Client, St
         .build()
         .map_err(|_| "HTTP client initialization failed".into())
 }
+
+/// Count decoded bytes, even for chunked and compressed responses.
+pub(crate) async fn read_body(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    while let Some(part) = response.chunk().await.map_err(|_| "response_interrupted")? {
+        if part.len() > limit - bytes.len() {
+            return Err("response_too_large".into());
+        }
+        bytes.extend_from_slice(&part);
+    }
+    Ok(bytes)
+}
+pub(crate) async fn read_json(
+    response: reqwest::Response,
+    limit: usize,
+) -> Result<serde_json::Value, String> {
+    serde_json::from_slice(&read_body(response, limit).await?)
+        .map_err(|_| "invalid_json_response".into())
+}

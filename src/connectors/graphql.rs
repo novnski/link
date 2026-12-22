@@ -59,12 +59,10 @@ pub async fn discover_graphql_tools(
     endpoint: &str,
     headers: &HashMap<String, String>,
 ) -> Result<Vec<DiscoveredTool>, String> {
-    let mut req = http
+    let req = http
         .post(endpoint)
-        .header("Content-Type", "application/json");
-    for (k, v) in headers {
-        req = req.header(k, v);
-    }
+        .headers(super::connector_headers(headers, &HashMap::new(), false)?)
+        .header("Accept", "application/json");
     let resp = req
         .json(&json!({ "query": INTROSPECTION_QUERY }))
         .send()
@@ -76,7 +74,7 @@ pub async fn discover_graphql_tools(
         return Err(format!("GraphQL introspection returned {st}"));
     }
 
-    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let body: Value = crate::outbound::read_json(resp, 16 * 1024 * 1024).await?;
     let schema = &body["data"]["__schema"];
     if !schema["types"].is_array() {
         return Err("GraphQL introspection did not return a schema".into());
@@ -323,16 +321,14 @@ pub async fn call_graphql_tool(
         generated_document(tool, input)?
     };
 
-    let mut req = http
+    let req = http
         .post(&cfg.endpoint)
-        .header("Content-Type", "application/json");
-    for (k, v) in &cfg.headers {
-        req = req.header(k, v);
-    }
-    for (k, v) in extra_headers {
-        req = req.header(k, v);
-    }
-
+        .headers(super::connector_headers(
+            &cfg.headers,
+            extra_headers,
+            false,
+        )?)
+        .header("Accept", "application/json");
     let resp = req
         .json(&json!({ "query": doc, "variables": variables }))
         .send()
@@ -342,10 +338,7 @@ pub async fn call_graphql_tool(
         return Err(reason);
     }
     let status = resp.status().as_u16();
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("GraphQL response JSON error: {e}"))?;
+    let body = crate::outbound::read_json(resp, 16 * 1024 * 1024).await?;
     if status >= 400 {
         return Err(format!("HTTP {status}: {body}"));
     }

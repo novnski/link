@@ -315,20 +315,14 @@ pub fn execute_app_tool(
     let ctx = Context::full(&rt).map_err(|e| format!("QuickJS context init failed: {e}"))?;
 
     let result_json: String = ctx.with(|ctx| -> Result<String, String> {
-        let globals = ctx.globals();
-
         use std::sync::atomic::{AtomicBool,Ordering};
-        // The manifest supplies the capability. Never trust a readOnly flag
-        // serialized by a script. Only the private runner can enter a handler.
+        // Compile the trusted runner before executing app code. Only Rust can
+        // switch from read-only preparation to the returned invocation.
         let running=Arc::new(AtomicBool::new(false));
-        let flag=running.clone();
-        let enter=Function::new(ctx.clone(),move ||flag.store(true,Ordering::Release)).map_err(|e|e.to_string())?;
-        globals.set("__host_enter",enter).map_err(|e|e.to_string())?;
-        // 1. Register __host_fetch (enforces provider hosts & injects secret handles!)
-        {
+        let fetch_fn = {
             let ac = app_ctx.clone();
             let active=running.clone();
-            let fetch_fn = Function::new(ctx.clone(), move |req_json: String| -> String {
+            Function::new(ctx.clone(), move |req_json: String| -> String {
                 if ac.metering.deadline().expired(){return json!({"error":"outcome_unknown: deadline reached"}).to_string()}
                 if ac.access.as_ref().is_some_and(|e|e.revalidate().is_err()) {return json!({"error":"Access changed"}).to_string()}
                 let parsed: Value = match serde_json::from_str(&req_json) {
@@ -381,6 +375,7 @@ pub fn execute_app_tool(
                     }
                 }
 
+                let mut used_secret = u_used;
                 let mut resolved_headers = Vec::new();
                 if let Some(hm) = headers_map {
                     for (k, v) in hm {
@@ -390,7 +385,8 @@ pub fn execute_app_tool(
                             .secrets
                             .at_location(&method, &target_host,false,k,val_str)
                         {
-                            Ok((rv, _)) => {
+                            Ok((rv, used)) => {
+                                used_secret |= used;
                                 if matches!(k.to_ascii_lowercase().as_str(),"host"|"proxy-authorization"|"transfer-encoding"|"content-length"|"connection"){return json!({"error":"NetworkRefused: reserved header","networkRefused":true}).to_string()}
                             resolved_headers.push((k.clone(), rv));
                             }
@@ -401,7 +397,8 @@ pub fn execute_app_tool(
 
                 let resolved_body = if let Some(b) = body_raw {
                     match ac.secrets.resolve_for_host_checked(&method, &target_host, b) {
-                        Ok((rb, _)) => {
+                        Ok((rb, used)) => {
+                            used_secret |= used;
                             Some(rb)
                         }
                         Err(e) => return json!({ "error": e, "networkRefused": true }).to_string(),
@@ -410,6 +407,9 @@ pub fn execute_app_tool(
                     None
                 };
 
+                if used_secret && !url::Url::parse(&resolved_url).is_ok_and(|u|crate::gateway::access::safe_endpoint(&u)) {
+                    return json!({"error":"NetworkRefused: credentials require HTTPS or loopback HTTP","networkRefused":true}).to_string();
+                }
                 if let Err(e)=ac.metering.next(){return json!({"error":e}).to_string()}
                 let budget=ac.metering.deadline();
                 let allowed=ac.private_hosts.clone();
@@ -417,7 +417,7 @@ pub fn execute_app_tool(
                 // Inline code mode already runs under a Handle::block_on.
                 // Keep network polling on the reactor and wait on this worker.
                 let (tx,rx)=std::sync::mpsc::sync_channel(1);
-                ac.tokio_handle.spawn(async move {
+                let worker=ac.tokio_handle.spawn(async move {
                     let res=async move {
                     let http=crate::outbound::client(&resolved_url,&allowed).await?;
                     let req_method = reqwest::Method::from_bytes(method.as_bytes())
@@ -468,20 +468,32 @@ pub fn execute_app_tool(
                     }.await;
                     let _=tx.send(res);
                 });
-                match rx.recv().unwrap_or_else(|_|Err("HTTP worker stopped".into())) {
+                // A cancelled request must not pin a code-mode thread until
+                // the provider's (potentially much longer) network timeout.
+                let deadline=ac.metering.deadline();
+                let response=loop {
+                    match rx.recv_timeout(Duration::from_millis(50)) {
+                        Ok(result)=>break result,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>break Err("HTTP worker stopped".into()),
+                        Err(_) if deadline.expired()=>{
+                            worker.abort();
+                            break Err("outcome_unknown: deadline reached".into());
+                        }
+                        Err(_)=>continue,
+                    }
+                };
+                match response {
                     Ok(v) => v.to_string(),
                     Err(e) => json!({ "networkRefused":e.starts_with("NetworkRefused"),"error": ac.secrets.scrub_output(&e) }).to_string(),
                 }
             })
-            .map_err(|e| e.to_string())?;
-            globals.set("__host_fetch", fetch_fn).map_err(|e| e.to_string())?;
-        }
+            .map_err(|e| e.to_string())?
+        };
 
-        // 2. Register __host_sql (isolated per-app SQLite)
-        {
+        let sql_fn = {
             let ac = app_ctx.clone();
             let active=running.clone();
-            let sql_fn = Function::new(ctx.clone(), move |req_json: String| -> String {
+            Function::new(ctx.clone(), move |req_json: String| -> String {
                 if ac.metering.deadline().expired(){return json!({"error":"outcome_unknown: deadline reached"}).to_string()}
                 if ac.access.as_ref().is_some_and(|e|e.revalidate().is_err()) {return json!({"error":"Access changed"}).to_string()}
                 let parsed: Value = match serde_json::from_str(&req_json) {
@@ -496,15 +508,13 @@ pub fn execute_app_tool(
                     Err(e) => json!({ "error": e }).to_string(),
                 }
             })
-            .map_err(|e| e.to_string())?;
-            globals.set("__host_sql", sql_fn).map_err(|e| e.to_string())?;
-        }
+            .map_err(|e| e.to_string())?
+        };
 
-        // 3. Register __host_cache (app KV cache)
-        {
+        let cache_fn = {
             let ac = app_ctx.clone();
             let active=running.clone();
-            let cache_fn = Function::new(ctx.clone(), move |req_json: String| -> String {
+            Function::new(ctx.clone(), move |req_json: String| -> String {
                 if ac.metering.deadline().expired(){return json!({"error":"outcome_unknown: deadline reached"}).to_string()}
                 if ac.access.as_ref().is_some_and(|e|e.revalidate().is_err()) {return json!({"error":"Access changed"}).to_string()}
                 let parsed: Value = match serde_json::from_str(&req_json) {
@@ -536,28 +546,30 @@ pub fn execute_app_tool(
                     _ => json!({ "error": "unknown cache op" }).to_string(),
                 }
             })
-            .map_err(|e| e.to_string())?;
-            globals.set("__host_cache", cache_fn).map_err(|e| e.to_string())?;
-        }
+            .map_err(|e| e.to_string())?
+        };
 
         eval_script::<()>(&ctx, APPS_SDK_JS, "apps_sdk.js")?;
-        let assign_src = format!("globalThis.__load_app = () => ({bundled});");
-        eval_script::<()>(&ctx, &assign_src, "index.ts")?;
-
         let runner_js = format!(
             r#"
-globalThis.__exec_done = false;
-globalThis.__exec_result = null;
-globalThis.__exec_error = null;
-
-(async function() {{
-  const {{__host_fetch,__host_sql,__host_cache,__host_enter,__load_app}}=globalThis;
-  delete globalThis.__host_fetch;
-  delete globalThis.__host_sql;
-  delete globalThis.__host_cache;
-  delete globalThis.__host_enter;
-  delete globalThis.__load_app;
-  const app=__load_app();
+((stringify, collectTools) => async function(app, __host_fetch, __host_sql, __host_cache) {{
+  "use strict";
+  function failure(err) {{
+    if (err && err._elicit) return stringify({{
+      kind: "elicit", message: String(err._elicit.message || "Input required"),
+      requestedSchema: err._elicit.requestedSchema || {{ type: "object", properties: {{}} }},
+    }});
+    return stringify({{kind:"error", message: (err && err.stack) ? `${{err.name || "Error"}}: ${{err.message}}` : String(err)}});
+  }}
+  function invoke(run) {{
+    return async () => {{
+      try {{
+        const value = await run();
+        return stringify({{ kind: "completed", value: value === undefined ? null : value }});
+      }} catch (err) {{ return failure(err); }}
+    }};
+  }}
+  try {{
   const input = {input_json};
   const targetName = {target_name};
   const isSchedule = {is_schedule};
@@ -580,9 +592,9 @@ globalThis.__exec_error = null;
       }}
       let body = null;
       if (init && init.body !== undefined && init.body !== null) {{
-        body = typeof init.body === "string" ? init.body : JSON.stringify(init.body);
+        body = typeof init.body === "string" ? init.body : stringify(init.body);
       }}
-      const raw = __host_fetch(JSON.stringify({{ url: String(url), method, headers, body }}));
+      const raw = __host_fetch(stringify({{ url: String(url), method, headers, body }}));
       const res = JSON.parse(raw);
       if (res.error) {{
         if (res.networkRefused) throw new __apps_sdk.NetworkRefused(res.error);
@@ -603,7 +615,7 @@ globalThis.__exec_error = null;
 
   function makeSql() {{
     const exec = async (query, params = []) => {{
-      const raw = __host_sql(JSON.stringify({{ query, params }}));
+      const raw = __host_sql(stringify({{ query, params }}));
       const res = JSON.parse(raw);
       if (res.error) throw new Error(res.error);
       return res.rows || [];
@@ -624,7 +636,7 @@ globalThis.__exec_error = null;
 
   const cache = {{
     async get(key, opts) {{
-      const res = JSON.parse(__host_cache(JSON.stringify({{ op: "get", key: String(key) }})));
+      const res = JSON.parse(__host_cache(stringify({{ op: "get", key: String(key) }})));
       if (res.found) return res.value;
       if (opts && typeof opts.load === "function") {{
         const val = await opts.load();
@@ -634,11 +646,11 @@ globalThis.__exec_error = null;
       return undefined;
     }},
     async set(key, value, ttlSeconds) {{
-      const res = JSON.parse(__host_cache(JSON.stringify({{ op: "set", key: String(key), value, ttlSeconds }})));
+      const res = JSON.parse(__host_cache(stringify({{ op: "set", key: String(key), value, ttlSeconds }})));
       if (res.error) throw new Error(res.error);
     }},
     async delete(key) {{
-      const res = JSON.parse(__host_cache(JSON.stringify({{ op: "delete", key: String(key) }})));
+      const res = JSON.parse(__host_cache(stringify({{ op: "delete", key: String(key) }})));
       if (res.error) throw new Error(res.error);
     }},
   }};
@@ -674,15 +686,13 @@ globalThis.__exec_error = null;
     if (!sch || typeof sch.run !== "function") {{
       throw new Error(`Schedule '${{targetName}}' not found`);
     }}
-    __host_enter();
-    const value = await sch.run(makeCtx());
-    return {{ kind: "completed", value: value === undefined ? null : value }};
+    return invoke(() => sch.run(makeCtx()));
   }}
 
   const outTools = [];
   const outRouters = [];
   const outHandlers = {{}};
-  await __apps_sdk.__collectTools(def.tools, "", outTools, outRouters, outHandlers, makeCtx());
+  await collectTools(def.tools, "", outTools, outRouters, outHandlers, makeCtx());
 
   const op = outHandlers[targetName];
   if (!op || typeof op.run !== "function") {{
@@ -696,40 +706,24 @@ globalThis.__exec_error = null;
       decision = await decision(makeCtx(), input);
     }}
     if (decision === true) {{
-      return {{ kind: "approval", message: `Approve call to ${{targetName}}?` }};
+      return stringify({{ kind: "approval", message: `Approve call to ${{targetName}}?` }});
     }}
     if (typeof decision === "string") {{
-      return {{ kind: "approval", message: decision }};
+      return stringify({{ kind: "approval", message: decision }});
     }}
     if (decision && typeof decision === "object") {{
       if (decision.required !== false && decision.approved !== true) {{
-        return {{
+        return stringify({{
           kind: "approval",
           message: decision.message || decision.reason || `Approve call to ${{targetName}}?`,
-        }};
+        }});
       }}
     }}
   }}
 
-  __host_enter();
-  const value = await op.run(makeCtx(), input);
-  return {{ kind: "completed", value: value === undefined ? null : value }};
-}})().then(
-  (res) => {{ globalThis.__exec_result = JSON.stringify(res); globalThis.__exec_done = true; }},
-  (err) => {{
-    if (err && err._elicit) {{
-      globalThis.__exec_result = JSON.stringify({{
-        kind: "elicit",
-        message: String(err._elicit.message || "Input required"),
-        requestedSchema: err._elicit.requestedSchema || {{ type: "object", properties: {{}} }},
-      }});
-      globalThis.__exec_done = true;
-    }} else {{
-      globalThis.__exec_error = (err && err.stack) ? `${{err.name || "Error"}}: ${{err.message}}` : String(err);
-      globalThis.__exec_done = true;
-    }}
-  }}
-);
+  return invoke(() => op.run(makeCtx(), input));
+  }} catch (err) {{ return failure(err); }}
+}})(JSON.stringify, __apps_sdk.__collectTools)
 "#,
             input_json = serde_json::to_string(&input).unwrap(),
             target_name = serde_json::to_string(tool_name).unwrap(),
@@ -743,24 +737,17 @@ globalThis.__exec_error = null;
             user_accounts = serde_json::to_string(&app_ctx.user_accounts_json).unwrap(),
         );
 
-        eval_script::<()>(&ctx, &runner_js, "runner.js")?;
-
-        // Drain QuickJS promise microtask job queue until done
-        while ctx.execute_pending_job() {}
-
-        let err_val: JsValue = globals.get("__exec_error").map_err(|e| e.to_string())?;
-        if let Some(s) = err_val.as_string() {
-            let msg = s.to_string().unwrap_or_else(|_| "Execution error".to_string());
-            return Err(app_ctx.secrets.scrub_output(&msg));
+        let runner: Function = eval_script(&ctx, &runner_js, "runner.js")?;
+        let app: JsValue = eval_script(&ctx, &bundled, "index.ts")?;
+        let prepare: rquickjs::Promise = runner.call((app,fetch_fn,sql_fn,cache_fn)).map_err(|e|e.to_string())?;
+        let prepared: JsValue = prepare.finish().map_err(|e|e.to_string())?;
+        if let Some(invoke) = prepared.as_function() {
+            running.store(true,Ordering::Release);
+            let result: rquickjs::Promise = invoke.call(()).map_err(|e|e.to_string())?;
+            result.finish().map_err(|e|e.to_string())
+        } else {
+            prepared.as_string().ok_or("Invalid preparation result")?.to_string().map_err(|e|e.to_string())
         }
-
-        let res_val: JsValue = globals.get("__exec_result").map_err(|e| e.to_string())?;
-        if let Some(s) = res_val.as_string() {
-            let text = s.to_string().unwrap_or_else(|_| "{}".to_string());
-            return Ok(text);
-        }
-
-        Err("Tool execution did not settle (unresolved async promise)".to_string())
     })?;
 
     rt.run_gc();
@@ -790,6 +777,7 @@ globalThis.__exec_error = null;
             .scrub_output(parsed["message"].as_str().unwrap_or(fallback))
     };
     match parsed["kind"].as_str() {
+        Some("error") => Err(msg("Execution error")),
         Some("completed") if parsed.get("value").is_some() => {
             let mut data = parsed["value"].take();
             scrub(&mut data, &app_ctx.secrets);
@@ -815,6 +803,9 @@ globalThis.__exec_error = null;
 pub trait CodeModeBridge: Send + Sync + 'static {
     fn cancelled(&self) -> bool {
         false
+    }
+    fn human_wait(&self) -> Duration {
+        Duration::ZERO
     }
     fn search(&self, args: Value) -> Result<Value, String>;
     fn describe(&self, paths: Vec<String>) -> Result<Value, String>;
@@ -892,25 +883,17 @@ pub fn execute_code_mode(
     rt.set_memory_limit(memory_limit_bytes);
     rt.set_max_stack_size(256 * 1024);
 
-    // Track active JS execution budget (pausing while waiting on user approval/elicitation!)
-    let budget_deadline = Arc::new(Mutex::new(
-        Instant::now() + Duration::from_millis(timeout_ms),
-    ));
-    let paused_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    {
-        let dl = budget_deadline.clone();
-        let pf = paused_flag.clone();
-        let cancel = bridge.clone();
-        rt.set_interrupt_handler(Some(Box::new(move || {
-            if cancel.cancelled() {
-                return true;
-            }
-            if pf.load(std::sync::atomic::Ordering::Relaxed) {
-                return false;
-            }
-            dl.lock().map(|d| Instant::now() >= *d).unwrap_or(false)
-        })));
-    }
+    // Wall time includes downstream I/O, but excludes actual human waits.
+    let start = Instant::now();
+    let expired = {
+        let bridge = bridge.clone();
+        move || {
+            bridge.cancelled()
+                || start.elapsed().saturating_sub(bridge.human_wait())
+                    >= Duration::from_millis(timeout_ms)
+        }
+    };
+    rt.set_interrupt_handler(Some(Box::new(expired.clone())));
 
     let ctx = match Context::full(&rt) {
         Ok(c) => c,
@@ -1000,8 +983,7 @@ pub fn execute_code_mode(
             let br = bridge.clone();
             let calls_ref = tool_calls.clone();
             let count_ref = call_count.clone();
-            let pf = paused_flag.clone();
-            let dl = budget_deadline.clone();
+            let stopped = expired.clone();
             let call_fn = Function::new(
                 ctx.clone(),
                 move |path: String, input_json: String| -> String {
@@ -1021,14 +1003,9 @@ pub fn execute_code_mode(
                     let input: Value =
                         serde_json::from_str(&input_json).unwrap_or_else(|_| json!({}));
                     let start = Instant::now();
-                    pf.store(true, std::sync::atomic::Ordering::Relaxed);
+                    if stopped() { return json!({"ok":false,"kind":"TimeoutExceeded","error":"Execution interrupted"}).to_string() }
                     let res = br.call_tool(&path, input);
-                    let wait_elapsed = start.elapsed();
-                    if let Ok(mut d) = dl.lock() {
-                        *d += wait_elapsed;
-                    }
-                    pf.store(false, std::sync::atomic::Ordering::Relaxed);
-                    let duration_ms = wait_elapsed.as_millis() as u64;
+                    let duration_ms = start.elapsed().as_millis() as u64;
 
                     match res {
                         Ok(val) => {
@@ -1207,10 +1184,10 @@ globalThis.__cm_err_kind = null;
             return Err((kind.to_string(), e));
         }
 
-        while ctx.execute_pending_job() {}
+        while !expired() && ctx.execute_pending_job() {}
 
         let done_val: bool = globals.get("__cm_done").unwrap_or(false);
-        if !done_val {
+        if !done_val || expired() {
             return Err((
                 "TimeoutExceeded".to_string(),
                 format!("Execution interrupted (timeout {timeout_ms}ms or unresolved promise)"),
@@ -1322,6 +1299,34 @@ pub fn reclaim_allocator_memory() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_mode_does_not_refund_tool_time() {
+        struct Slow(std::sync::atomic::AtomicUsize);
+        impl CodeModeBridge for Slow {
+            fn search(&self, _: Value) -> Result<Value, String> {
+                unreachable!()
+            }
+            fn describe(&self, _: Vec<String>) -> Result<Value, String> {
+                unreachable!()
+            }
+            fn call_tool(&self, _: &str, _: Value) -> Result<Value, String> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(100));
+                Ok(Value::Null)
+            }
+        }
+        let bridge = Arc::new(Slow(Default::default()));
+        let result = execute_code_mode(
+            "await tools.test.slow({}); await tools.test.next({});",
+            bridge.clone(),
+            5,
+            16 * 1024 * 1024,
+            50,
+        );
+        assert_eq!(bridge.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(result.error.unwrap()["kind"], "TimeoutExceeded");
+    }
 
     #[test]
     fn evaluates_ts_app_manifest() {

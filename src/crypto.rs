@@ -470,13 +470,13 @@ impl SecretHandleRegistry {
 
     pub(crate) fn protect_headers(&mut self, headers: &HashMap<String, String>) {
         for secret in headers.values() {
-            for value in [
-                secret.as_str(),
-                secret.split_once(' ').map_or("", |(_, v)| v),
-            ] {
-                if !value.is_empty() {
-                    self.register(value.to_owned(), "connector".into(), Vec::new());
-                }
+            self.protect_header(secret);
+        }
+    }
+    pub(crate) fn protect_header(&mut self, secret: &str) {
+        for value in [secret, secret.split_once(' ').map_or("", |(_, v)| v)] {
+            if !value.is_empty() {
+                self.register(value.to_owned(), "connector".into(), Vec::new());
             }
         }
     }

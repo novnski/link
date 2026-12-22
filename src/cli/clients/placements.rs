@@ -101,6 +101,68 @@ impl Placement {
     }
 }
 
+// Stage the complete replacement on the destination filesystem and retain
+// the prior copy until the configuration and ownership transaction commits.
+fn replace_copy(prior: &Placement, next: &Placement) -> Result<tempfile::TempDir> {
+    let parent = next.path.parent().ok_or("Missing parent")?;
+    if !parent.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err("Expected an unlinked skill root".into());
+    }
+    let staging = tempfile::Builder::new()
+        .prefix(".link-replace-")
+        .tempdir_in(parent)
+        .map_err(err)?;
+    let ready = staging.path().join("prior");
+    let content = tree(&next.source)?;
+    if content.revision != next.revision {
+        return Err("Skill changed since preview".into());
+    }
+    skills::extract(&content, &ready)?;
+    if !prior.matches() {
+        return Err("Skill changed since preview".into());
+    }
+    exchange(&next.path, &ready)?;
+    Ok(staging)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn exchange(a: &Path, b: &Path) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let a = std::ffi::CString::new(a.as_os_str().as_bytes()).map_err(err)?;
+    let b = std::ffi::CString::new(b.as_os_str().as_bytes()).map_err(err)?;
+    // SAFETY: both NUL-terminated strings live through the atomic exchange.
+    #[cfg(target_os = "macos")]
+    let rc = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
+    #[cfg(target_os = "linux")]
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(err(std::io::Error::last_os_error()))
+    }
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn exchange(a: &Path, b: &Path) -> Result<()> {
+    // Windows cannot exchange populated directories in one rename. Never
+    // expose a partial tree; restore the original if publication fails.
+    let tmp = a.with_file_name(format!(".link-swap-{}", crate::ids::new_call_id()));
+    fs::rename(a, &tmp).map_err(err)?;
+    if let Err(e) = fs::rename(b, a) {
+        fs::rename(&tmp, a).map_err(err)?;
+        return Err(err(e));
+    }
+    fs::rename(tmp, b).map_err(err)
+}
+
 #[derive(Default)]
 pub(super) struct Plan {
     options: Option<sync::Options>,
@@ -108,6 +170,8 @@ pub(super) struct Plan {
     preview: Value,
     targets: Vec<(String, Placement)>,
     installed: Vec<Placement>,
+    existing: BTreeMap<PathBuf, Placement>,
+    replaced: Vec<(Placement, tempfile::TempDir)>,
     claim: BTreeSet<String>,
     started: bool,
 }
@@ -125,6 +189,7 @@ impl Plan {
         batch: &[Change],
         home: &Path,
         root: Option<PathBuf>,
+        ownership: &Ownership,
     ) -> Result<Self> {
         let Some(dir) = root else {
             return Ok(Self::default());
@@ -146,6 +211,7 @@ impl Plan {
             return Err("Inactive device".into());
         }
         let mut targets = vec![];
+        let mut existing = BTreeMap::new();
         let mut claim = BTreeSet::new();
         for row in preview["changes"].as_array().ok_or("Missing sync plan")? {
             let name = row["name"].as_str().ok_or("Missing skill name")?;
@@ -185,23 +251,22 @@ impl Plan {
                 let target = dest.join(name);
                 let source = dir.join(name);
                 if present(&target)? {
-                    if change.owned.as_ref().is_some_and(|o| {
-                        o.placements.iter().any(|x| {
-                            x.path == target
-                                && x.source == source
-                                && x.matches()
-                                && (!x.copy || x.revision == revision)
-                        })
-                    }) {
+                    let prior = ownership
+                        .clients
+                        .values()
+                        .flat_map(|o| &o.placements)
+                        .find(|x| x.path == target && x.source == source && x.matches());
+                    if let Some(prior) = prior {
+                        existing.insert(target.clone(), prior.clone());
+                    } else if fs::read_link(&target).is_ok_and(|s| s == source) {
+                        // A matching user-created link is not ours to remove.
                         continue;
+                    } else {
+                        return Err(format!(
+                            "Existing unmanaged skill in {}. Choose on-demand mode or resolve the collision.",
+                            change.name
+                        ));
                     }
-                    if fs::read_link(&target).is_ok_and(|s| s == source) {
-                        continue;
-                    }
-                    return Err(format!(
-                        "Existing unmanaged skill in {}. Choose on-demand mode or resolve the collision.",
-                        change.name
-                    ));
                 }
                 targets.push((
                     change.name.clone(),
@@ -219,6 +284,7 @@ impl Plan {
             style: plan.setup.placement.clone().unwrap_or("auto".into()),
             preview,
             targets,
+            existing,
             claim,
             ..Default::default()
         })
@@ -234,14 +300,37 @@ impl Plan {
         if applied["revoked"] == true {
             return Err("Inactive device".into());
         }
+        let mut resolved = BTreeMap::<PathBuf, Placement>::new();
         for (id, mut p) in self.targets.clone() {
-            if let Some(already) = self.installed.iter().find(|x| x.path == p.path) {
+            if let Some(already) = resolved.get(&p.path) {
                 p = already.clone();
             } else {
-                p.install(&self.style)?;
-                self.installed.push(p.clone());
+                if let Some(old) = self.existing.get(&p.path) {
+                    if !old.matches() || tree(&p.source)?.revision != p.revision {
+                        return Err("Skill changed since preview".into());
+                    }
+                    p.copy = old.copy;
+                    if old.copy && old.revision != p.revision {
+                        let backup = replace_copy(old, &p)?;
+                        self.replaced.push((p.clone(), backup));
+                    }
+                } else {
+                    p.install(&self.style)?;
+                    self.installed.push(p.clone());
+                }
+                // Every owner sees the same revision, including clients that
+                // were not selected for this particular reconnect.
+                for client in ownership.clients.values_mut() {
+                    for prior in &mut client.placements {
+                        if prior.path == p.path && prior.source == p.source {
+                            *prior = p.clone();
+                        }
+                    }
+                }
+                resolved.insert(p.path.clone(), p.clone());
             }
             let client = ownership.clients.get_mut(&id).ok_or("Unknown client")?;
+            client.placements.retain(|old| old.path != p.path);
             client.placements.push(p);
         }
         ownership
@@ -253,6 +342,13 @@ impl Plan {
         Ok(())
     }
     pub fn rollback(&self) -> Result<()> {
+        for (p, backup) in self.replaced.iter().rev() {
+            if !p.matches() {
+                return Err("Modified skill preserved".into());
+            }
+            let prior = backup.path().join("prior");
+            exchange(&p.path, &prior)?;
+        }
         for p in self.installed.iter().rev() {
             p.remove()?
         }

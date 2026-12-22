@@ -72,6 +72,20 @@ pub fn cursor(style: CursorStyle) {
     unsafe { link_cursor(n) }
 }
 type Callback<T> = RefCell<Option<Box<T>>>;
+
+// AppKit may dispatch another event synchronously, including re-registering
+// this callback. Never hold a RefMut while crossing into GPUI.
+fn with_callback<T: ?Sized, R>(slot: &Callback<T>, invoke: impl FnOnce(&mut T) -> R) -> Option<R> {
+    let mut callback = slot.try_borrow_mut().ok()?.take()?;
+    let result = invoke(&mut *callback);
+    if let Ok(mut current) = slot.try_borrow_mut()
+        && current.is_none()
+    {
+        *current = Some(callback);
+    }
+    Some(result)
+}
+
 #[derive(Default)]
 struct Events {
     frame: Callback<dyn FnMut(RequestFrameOptions)>,
@@ -88,34 +102,35 @@ struct Events {
     controls: Callback<dyn FnMut() -> Option<WindowControlArea>>,
 }
 struct State {
-    native: Native,
+    native: Cell<Native>,
     events: Events,
     hovered: Cell<bool>,
+    checking_close: Cell<bool>,
 }
 impl State {
     fn geometry(&self) -> Geometry {
         let mut g = Geometry::default();
         // SAFETY: valid between attach and detach on this thread.
-        unsafe { link_window_geometry(self.native, &mut g) };
+        if !self.native.get().is_null() {
+            unsafe { link_window_geometry(self.native.get(), &mut g) };
+        }
         g
     }
     fn wake(&self) {
         // SAFETY: schedules one coalesced frame, never draws recursively.
-        unsafe { link_window_invalidate(self.native) };
+        if !self.native.get().is_null() {
+            unsafe { link_window_invalidate(self.native.get()) };
+        }
     }
     fn action(&self, what: u32) {
         // SAFETY: the host keeps its NSWindow alive until detach.
-        unsafe { link_window_action(self.native, what) }
+        if !self.native.get().is_null() {
+            unsafe { link_window_action(self.native.get(), what) }
+        }
     }
     fn send(&self, input: PlatformInput) -> bool {
-        let Ok(mut slot) = self.events.input.try_borrow_mut() else {
-            return false;
-        };
-        let Some(cb) = slot.as_mut() else {
-            return false;
-        };
-        let res = cb(input);
-        !res.propagate || res.default_prevented
+        with_callback(&self.events.input, |cb| cb(input))
+            .is_some_and(|res| !res.propagate || res.default_prevented)
     }
     fn dispatch(&self, e: &Event) -> bool {
         let h = &self.events;
@@ -128,7 +143,7 @@ impl State {
         };
         let click_count = e.count.max(1) as usize;
         macro_rules! emit {
-            ($field:ident $(,$arg:expr)*) => {if let Ok(mut callback)=h.$field.try_borrow_mut() && let Some(cb)=callback.as_mut() {cb($($arg),*);}};
+            ($field:ident $(,$arg:expr)*) => {{ let _=with_callback(&h.$field,|cb|cb($($arg),*)); }};
         }
         match e.kind {
             1 => emit!(
@@ -150,11 +165,31 @@ impl State {
             7 => emit!(display),
             8 => emit!(appearance),
             9 => {
-                if let Some(cb) = h.close.borrow_mut().take() {
+                let close = h
+                    .close
+                    .try_borrow_mut()
+                    .ok()
+                    .and_then(|mut slot| slot.take());
+                if let Some(cb) = close {
                     cb();
                 }
             }
-            10 => return h.may_close.borrow_mut().as_mut().is_none_or(|cb| cb()),
+            10 => {
+                if self.checking_close.get() {
+                    return false;
+                }
+                let Ok(current) = h.may_close.try_borrow() else {
+                    return false;
+                };
+                if current.is_none() {
+                    return true;
+                }
+                drop(current);
+                self.checking_close.set(true);
+                let allow = with_callback(&h.may_close, |cb| cb()).unwrap_or(false);
+                self.checking_close.set(false);
+                return allow;
+            }
             11 | 12 => {
                 let string = |p: *const c_char| -> Option<String> {
                     if p.is_null() {
@@ -281,9 +316,10 @@ impl Host {
         };
         ensure!(!native.is_null(), "Could not create the Link window");
         let state = Rc::new(State {
-            native,
+            native: Cell::new(native),
             events: Events::default(),
             hovered: Cell::new(false),
+            checking_close: Cell::new(false),
         });
         // SAFETY: the pointer is backed by state until link_window_release.
         unsafe {
@@ -306,16 +342,19 @@ impl Host {
 }
 impl Drop for Host {
     fn drop(&mut self) {
+        // link_dispatch may retain State after Host drops. Invalidate the
+        // pointer before any teardown callbacks or queued frame wakes.
+        let native = self.state.native.replace(std::ptr::null_mut());
         self.access.get_mut().take();
         // SAFETY: balances new and prevents any future events from using state.
-        unsafe { link_window_release(self.state.native) }
+        unsafe { link_window_release(native) }
     }
 }
 impl rwh::HasWindowHandle for Host {
     fn window_handle(&self) -> std::result::Result<rwh::WindowHandle<'_>, rwh::HandleError> {
         // SAFETY: the native host owns this NSView for the lifetime of the handle.
         unsafe {
-            let ptr = NonNull::new(link_window_view(self.state.native))
+            let ptr = NonNull::new(link_window_view(self.state.native.get()))
                 .ok_or(rwh::HandleError::Unavailable)?;
             Ok(rwh::WindowHandle::borrow_raw(rwh::RawWindowHandle::AppKit(
                 rwh::AppKitWindowHandle::new(ptr),
@@ -368,7 +407,7 @@ impl PlatformWindow for Host {
     }
     fn resize(&mut self, s: Size<Pixels>) {
         // SAFETY: window ownership is pinned to this host.
-        unsafe { link_window_resize(self.state.native, s.width.into(), s.height.into()) }
+        unsafe { link_window_resize(self.state.native.get(), s.width.into(), s.height.into()) }
     }
     fn scale_factor(&self) -> f32 {
         self.state.geometry().scale
@@ -429,7 +468,7 @@ impl PlatformWindow for Host {
     fn set_title(&mut self, title: &str) {
         if let Ok(title) = CString::new(title) {
             // SAFETY: the native side copies title synchronously.
-            unsafe { link_window_title(self.state.native, title.as_ptr()) }
+            unsafe { link_window_title(self.state.native.get(), title.as_ptr()) }
         }
     }
     fn set_background_appearance(&self, _: WindowBackgroundAppearance) {}
@@ -460,7 +499,7 @@ impl PlatformWindow for Host {
         self.state.wake()
     }
     fn draw(&self, _: &Scene) {
-        self.surface.present(self.state.native)
+        self.surface.present(self.state.native.get())
     }
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         self.atlas.clone()
@@ -476,7 +515,7 @@ impl PlatformWindow for Host {
         // SAFETY: AppKit owns the content view until the adapter is dropped.
         let adapter = unsafe {
             accesskit_macos::SubclassingAdapter::for_window(
-                link_window_object(self.state.native),
+                link_window_object(self.state.native.get()),
                 Activate(callbacks.activation),
                 Act(callbacks.action),
             )
@@ -506,5 +545,42 @@ impl PlatformWindow for Host {
         on_hit_test_window_control:controls=>dyn FnMut()->Option<WindowControlArea>;
         on_close:close=>dyn FnOnce();
         on_appearance_changed:appearance=>dyn FnMut();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cell, Event, Events, Rc, State};
+    #[test]
+    fn reentrant_close_detaches_before_late_wake() {
+        let state = Rc::new(State {
+            native: Cell::new(std::ptr::null_mut()),
+            events: Events::default(),
+            hovered: Cell::new(false),
+            checking_close: Cell::new(false),
+        });
+        let weak = Rc::downgrade(&state);
+        state.events.close.replace(Some(Box::new(move || {
+            let owner = weak.upgrade().unwrap();
+            assert!(owner.events.close.try_borrow_mut().unwrap().is_none());
+            owner.wake();
+            owner.action(1);
+            owner.geometry();
+        })));
+        let mut event = Event {
+            kind: 9,
+            flags: 0,
+            x: 0.,
+            y: 0.,
+            dx: 0.,
+            dy: 0.,
+            count: 0,
+            key: std::ptr::null(),
+            chars: std::ptr::null(),
+        };
+        state.dispatch(&event);
+        event.kind = 10;
+        let _busy = state.events.may_close.borrow_mut();
+        assert!(!state.dispatch(&event));
     }
 }

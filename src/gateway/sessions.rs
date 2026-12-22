@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     process::{Child, Command},
     sync::Mutex as AsyncMutex,
 };
@@ -32,7 +32,7 @@ enum Channel {
     Stdio {
         child: Option<Box<Child>>,
         input: Box<dyn AsyncWrite + Send + Unpin>,
-        lines: Lines<BufReader<Box<dyn AsyncRead + Send + Unpin>>>,
+        lines: BufReader<Box<dyn AsyncRead + Send + Unpin>>,
     },
     Http {
         url: String,
@@ -128,7 +128,7 @@ async fn channel(
                 Ok(Channel::Stdio {
                     child: None,
                     input: Box::new(write),
-                    lines: BufReader::new(output).lines(),
+                    lines: BufReader::new(output),
                 })
             }
             #[cfg(not(unix))]
@@ -167,7 +167,7 @@ async fn channel(
             let input = child.stdin.take().ok_or("missing_stdin")?;
             let output: Box<dyn AsyncRead + Send + Unpin> =
                 Box::new(child.stdout.take().ok_or("missing_stdout")?);
-            let lines = BufReader::new(output).lines();
+            let lines = BufReader::new(output);
             Ok(Channel::Stdio {
                 child: Some(Box::new(child)),
                 input: Box::new(input),
@@ -216,6 +216,7 @@ async fn channel(
                 }
                 _ => return Err("unsupported_authentication".into()),
             }
+            crate::connectors::reserve_protocol_headers(&mut headers, true);
             Ok(Channel::Http {
                 url: url.into(),
                 headers,
@@ -223,6 +224,25 @@ async fn channel(
         }
         _ => Err("unsupported_transport".into()),
     }
+}
+
+// Bound the read itself, including an unterminated line from a child.
+pub(crate) async fn read_frame(
+    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
+) -> Result<String> {
+    let mut bytes = Vec::new();
+    let n = reader
+        .take(LIMIT as u64 + 1)
+        .read_until(b'\n', &mut bytes)
+        .await
+        .map_err(|_| "invalid_upstream_response")?;
+    if n == 0 {
+        return Err("upstream_closed".into());
+    }
+    if n > LIMIT {
+        return Err("response_too_large".into());
+    }
+    String::from_utf8(bytes).map_err(|_| "invalid_upstream_response".into())
 }
 
 pub(crate) async fn response(resp: reqwest::Response, id: &Value) -> Result<Value> {
@@ -435,14 +455,7 @@ impl Wire {
                     return Ok(Value::Null);
                 }
                 loop {
-                    let line = lines
-                        .next_line()
-                        .await
-                        .map_err(|_| "invalid_upstream_response")?
-                        .ok_or("upstream_closed")?;
-                    if line.len() > LIMIT {
-                        return Err("response_too_large".into());
-                    }
+                    let line = read_frame(lines).await?;
                     if let Ok(msg) = serde_json::from_str::<Value>(&line)
                         && msg["id"] == id
                     {

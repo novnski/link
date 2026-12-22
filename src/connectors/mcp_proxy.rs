@@ -1,8 +1,10 @@
 use crate::connectors::McpConnectorConfig;
+use crate::gateway::sessions::{read_frame, response};
 use crate::runtime::DiscoveredTool;
+use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWriteExt, BufReader};
 
 /// Discover tools from a remote HTTP or local stdio MCP server.
 pub async fn discover_mcp_tools(
@@ -11,57 +13,19 @@ pub async fn discover_mcp_tools(
     profile: &std::path::Path,
     extra_headers: &HashMap<String, String>,
 ) -> Result<Vec<DiscoveredTool>, String> {
-    let raw_tools = match cfg {
-        McpConnectorConfig::Http { url, headers, .. } => {
-            let mut merged = headers.clone();
-            for (k, v) in extra_headers {
-                merged.insert(k.clone(), v.clone());
-            }
-            let (session_id, _) = http_mcp_initialize(http, url, &merged).await?;
-            let mut all_tools = Vec::new();
-            let mut cursor: Option<String> = None;
-            for _ in 0..20 {
-                let params = match &cursor {
-                    Some(c) => json!({ "cursor": c }),
-                    None => json!({}),
-                };
-                let resp =
-                    http_mcp_rpc(http, url, &merged, &session_id, "tools/list", params).await?;
-                if let Some(arr) = resp.get("tools").and_then(|v| v.as_array()) {
-                    all_tools.extend(arr.iter().cloned());
-                }
-                match resp
-                    .get("nextCursor")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                {
-                    Some(next) => cursor = Some(next.to_string()),
-                    None => break,
-                }
-            }
-            all_tools
-        }
-        McpConnectorConfig::Stdio {
-            command,
-            args,
-            env,
-            process_scope,
-        } => stdio_mcp_request(
-            command,
-            args,
-            env,
-            process_scope,
-            profile,
-            "tools/list",
-            json!({}),
-        )
-        .await?
-        .get("tools")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default(),
-    };
-
+    let mut secrets = crate::crypto::SecretHandleRegistry::new();
+    match cfg {
+        McpConnectorConfig::Http { headers, .. } => secrets.protect_headers(headers),
+        McpConnectorConfig::Stdio { env, .. } => secrets.protect_headers(env),
+    }
+    secrets.protect_headers(extra_headers);
+    let mut reply = resource_rpc(http, cfg, profile, extra_headers, "tools/list", json!({}))
+        .await
+        .map_err(|msg| secrets.scrub_output(&msg))?;
+    secrets.scrub_value(&mut reply);
+    let raw_tools = reply["tools"]
+        .as_array()
+        .ok_or("Invalid tools/list result")?;
     let mut out = Vec::with_capacity(raw_tools.len());
     for t in raw_tools {
         let name = t["name"].as_str().unwrap_or_default().to_string();
@@ -123,15 +87,23 @@ pub(crate) async fn resource_rpc(
 ) -> Result<Value, String> {
     match cfg {
         McpConnectorConfig::Http { url, headers, .. } => {
-            let mut merged = headers.clone();
-            for (k, v) in extra_headers {
-                merged.insert(k.clone(), v.clone());
-            }
+            let merged = super::connector_headers(headers, extra_headers, true)?;
             let (session_id, caps) = http_mcp_initialize(http, url, &merged).await?;
             if method == crate::mcp::upstream::CAPABILITIES {
                 return Ok(caps);
             }
-            http_mcp_rpc(http, url, &merged, &session_id, method, params).await
+            if method != "tools/list" {
+                return http_mcp_rpc(http, url, &merged, &session_id, method, params).await;
+            }
+            let mut catalog = ToolPages::default();
+            let mut params = params;
+            loop {
+                let page = http_mcp_rpc(http, url, &merged, &session_id, method, params).await?;
+                match catalog.add(page)? {
+                    Some(next) => params = next,
+                    None => return Ok(json!({"tools":catalog.tools})),
+                }
+            }
         }
         McpConnectorConfig::Stdio {
             command,
@@ -142,29 +114,41 @@ pub(crate) async fn resource_rpc(
     }
 }
 
-async fn bounded_text(mut response: reqwest::Response) -> Result<String, String> {
-    let mut bytes = Vec::new();
-    while let Some(part) = response
-        .chunk()
-        .await
-        .map_err(|_| "Interrupted MCP response")?
-    {
-        if bytes.len() + part.len() > 16 * 1024 * 1024 {
-            return Err("MCP response too large".into());
+#[derive(Default)]
+struct ToolPages {
+    tools: Vec<Value>,
+    cursors: std::collections::HashSet<String>,
+    bytes: usize,
+}
+impl ToolPages {
+    fn add(&mut self, mut page: Value) -> Result<Option<Value>, String> {
+        self.bytes += page.to_string().len();
+        if self.bytes > 16 * 1024 * 1024 {
+            return Err("MCP tool catalog too large".into());
         }
-        bytes.extend_from_slice(&part);
+        self.tools.append(
+            page["tools"]
+                .as_array_mut()
+                .ok_or("Invalid tools/list result")?,
+        );
+        let Some(cursor) = page["nextCursor"].as_str().filter(|c| !c.is_empty()) else {
+            return Ok(None);
+        };
+        if self.cursors.len() >= 19 || !self.cursors.insert(cursor.to_owned()) {
+            return Err("Invalid or excessive MCP tool pagination".into());
+        }
+        Ok(Some(json!({"cursor":cursor})))
     }
-    String::from_utf8(bytes).map_err(|_| "Expected a UTF-8 MCP response".into())
 }
 
 enum Session {
     Modern,
-    Legacy(Option<String>),
+    Legacy(Option<String>, String),
 }
 async fn http_mcp_initialize(
     http: &reqwest::Client,
     url: &str,
-    headers: &HashMap<String, String>,
+    headers: &HeaderMap,
 ) -> Result<(Session, Value), String> {
     let body = json!({
         "jsonrpc": "2.0",
@@ -177,13 +161,10 @@ async fn http_mcp_initialize(
         }
     });
 
-    let mut req = http
+    let req = http
         .post(url)
-        .header("Accept", "application/json, text/event-stream")
-        .header("Content-Type", "application/json");
-    for (k, v) in headers {
-        req = req.header(k, v);
-    }
+        .headers(headers.clone())
+        .header("Accept", "application/json, text/event-stream");
 
     let resp = req
         .json(&body)
@@ -201,9 +182,7 @@ async fn http_mcp_initialize(
         .and_then(|v| v.to_str().ok())
         .map(String::from);
 
-    let text = bounded_text(resp).await?;
-
-    let parsed = parse_jsonrpc_or_sse(&text);
+    let parsed = response(resp, &body["id"]).await;
     if matches!(status.as_u16(), 400 | 404 | 405)
         || parsed.as_ref().is_ok_and(|v| v["error"].is_object())
     {
@@ -227,7 +206,12 @@ async fn http_mcp_initialize(
     if !status.is_success() {
         return Err(format!("MCP HTTP initialize returned {status}"));
     }
-    let caps = parsed?["result"]["capabilities"].clone();
+    let parsed = parsed?;
+    let caps = parsed["result"]["capabilities"].clone();
+    let version = parsed["result"]["protocolVersion"]
+        .as_str()
+        .unwrap_or("2025-11-25")
+        .to_owned();
 
     // Send notifications/initialized best-effort
     let mut notif = http
@@ -237,9 +221,9 @@ async fn http_mcp_initialize(
     if let Some(ref sid) = session_id {
         notif = notif.header("mcp-session-id", sid);
     }
-    for (k, v) in headers {
-        notif = notif.header(k, v);
-    }
+    notif = notif
+        .headers(headers.clone())
+        .header("mcp-protocol-version", &version);
     let _ = notif
         .json(&json!({
             "jsonrpc": "2.0",
@@ -248,13 +232,13 @@ async fn http_mcp_initialize(
         .send()
         .await;
 
-    Ok((Session::Legacy(session_id), caps))
+    Ok((Session::Legacy(session_id, version), caps))
 }
 
 async fn http_mcp_rpc(
     http: &reqwest::Client,
     url: &str,
-    headers: &HashMap<String, String>,
+    headers: &HeaderMap,
     session_id: &Session,
     method: &str,
     params: Value,
@@ -271,16 +255,18 @@ async fn http_mcp_rpc(
         .header("Accept", "application/json, text/event-stream")
         .header("Content-Type", "application/json");
     match session_id {
-        Session::Legacy(Some(sid)) => req = req.header("mcp-session-id", sid),
-        Session::Legacy(None) => {}
+        Session::Legacy(sid, version) => {
+            req = req.header("mcp-protocol-version", version);
+            if let Some(sid) = sid {
+                req = req.header("mcp-session-id", sid);
+            }
+        }
         Session::Modern => {
             body["params"]["_meta"] = crate::mcp::modern::meta();
             req = req.headers(crate::mcp::modern::headers(&body)?);
         }
     }
-    for (k, v) in headers {
-        req = req.header(k, v);
-    }
+    req = req.headers(headers.clone());
 
     let resp = req
         .json(&body)
@@ -288,47 +274,11 @@ async fn http_mcp_rpc(
         .await
         .map_err(|e| format!("MCP HTTP {method} failed: {e}"))?;
 
-    if let Some(reason) = crate::limits::feedback(&resp) {
-        return Err(reason);
-    }
-    let status = resp.status();
-    let text = bounded_text(resp).await?;
-
-    if !status.is_success() {
-        return Err(format!("MCP HTTP {method} returned {status}: {text}"));
-    }
-
-    let rpc = parse_jsonrpc_or_sse(&text)?;
+    let rpc = response(resp, &body["id"]).await?;
     if let Some(err) = rpc.get("error") {
         return Err(format!("MCP remote error: {err}"));
     }
     Ok(rpc.get("result").cloned().unwrap_or(Value::Null))
-}
-
-fn parse_jsonrpc_or_sse(text: &str) -> Result<Value, String> {
-    let trimmed = text.trim();
-    if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        return serde_json::from_str(trimmed)
-            .map_err(|e| format!("Invalid JSON-RPC response: {e}"));
-    }
-    // Parse SSE `data: {...}` events, taking the last JSON-RPC message with an `id` or `result`/`error`
-    let mut last_msg: Option<Value> = None;
-    for line in trimmed.lines() {
-        if let Some(data) = line.strip_prefix("data:") {
-            let d = data.trim();
-            if d.is_empty() || d == "[DONE]" {
-                continue;
-            }
-            if let Ok(v) = serde_json::from_str::<Value>(d) {
-                if v.get("result").is_some() || v.get("error").is_some() {
-                    return Ok(v);
-                }
-                last_msg = Some(v);
-            }
-        }
-    }
-    let preview: String = trimmed.chars().take(200).collect();
-    last_msg.ok_or_else(|| format!("Unexpected non-JSON MCP response: {preview}"))
 }
 
 async fn stdio_mcp_request(
@@ -353,7 +303,7 @@ async fn stdio_mcp_request(
         .spawn()
         .map_err(|e| format!("Failed to spawn stdio MCP server '{command}': {e}"))?;
 
-    let result = async {
+    let result: Result<Value, String> = async {
         let mut stdin = child
             .stdin
             .take()
@@ -362,7 +312,7 @@ async fn stdio_mcp_request(
             .stdout
             .take()
             .ok_or_else(|| "Failed to capture stdio MCP stdout".to_string())?;
-        let mut reader = BufReader::new(stdout).lines();
+        let mut reader = BufReader::new(stdout);
 
         // 1. initialize
         let init_msg = json!({
@@ -401,21 +351,22 @@ async fn stdio_mcp_request(
 
         }
         if method==crate::mcp::upstream::CAPABILITIES{return Ok(json!({"result":caps}))}
-        // 3. actual request
-        let mut req_msg = json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": method,
-            "params": params,
-        });
-        if modern{req_msg["params"]["_meta"]=crate::mcp::modern::meta()}
-        stdin
-            .write_all(format!("{req_msg}\n").as_bytes())
-            .await
-            .map_err(|e| e.to_string())?;
-        stdin.flush().await.map_err(|e| e.to_string())?;
-
-        read_jsonrpc_by_id(&mut reader, 2).await
+        // Keep the same child and negotiated session for cursor continuations.
+        let mut catalog = ToolPages::default();
+        let mut params = params;
+        let mut id = 4;
+        loop {
+            if modern { params["_meta"] = crate::mcp::modern::meta(); }
+            let request=json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+            stdin.write_all(format!("{request}\n").as_bytes()).await.map_err(|e|e.to_string())?;
+            stdin.flush().await.map_err(|e|e.to_string())?;
+            let mut reply=read_jsonrpc_by_id(&mut reader,id).await?;
+            if method != "tools/list" || reply.get("error").is_some() {return Ok(reply)}
+            match catalog.add(reply["result"].take())? {
+                Some(next)=>{params=next;id+=1;}
+                None=>return Ok(json!({"result":{"tools":catalog.tools}})),
+            }
+        }
     }
     .await;
 
@@ -430,18 +381,14 @@ async fn stdio_mcp_request(
 }
 
 async fn read_jsonrpc_by_id(
-    lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    lines: &mut BufReader<tokio::process::ChildStdout>,
     expected_id: i64,
 ) -> Result<Value, String> {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
-        let next = tokio::time::timeout_at(deadline, lines.next_line())
+        let line = tokio::time::timeout_at(deadline, read_frame(lines))
             .await
-            .map_err(|_| "Timed out waiting for stdio MCP response".to_string())?
-            .map_err(|e| format!("Stdio MCP read error: {e}"))?;
-        let Some(line) = next else {
-            return Err("Stdio MCP process closed stdout before responding".to_string());
-        };
+            .map_err(|_| "Timed out waiting for stdio MCP response")??;
         let t = line.trim();
         if t.is_empty() || !t.starts_with('{') {
             continue;
@@ -451,5 +398,56 @@ async fn read_jsonrpc_by_id(
         {
             return Ok(v);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn negotiates_version_filters_sse_and_merges_headers() {
+        use axum::{Json, Router, http::HeaderMap, routing::post};
+        let router=Router::new().route("/",post(|h:HeaderMap,Json(packet):Json<Value>|async move {
+            assert_eq!(h.get_all("authorization").iter().count(),1);
+            assert_eq!(h["authorization"],"linked");
+            assert_eq!(h.get_all("accept").iter().count(),1);
+            if packet["method"]=="initialize" {return json!({"id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}).to_string()}
+            assert_eq!(h["mcp-protocol-version"],"2025-06-18");
+            if packet["method"]=="notifications/initialized" {return String::new()}
+            "data: {\"id\":0,\"result\":false}\n\ndata: {\"id\":2,\r\ndata: \"result\":true}\r\n\r\n".to_string()
+        }));
+        let listen = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listen.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listen, router).await.unwrap() });
+        let cfg = McpConnectorConfig::Http {
+            url,
+            headers: HashMap::from([
+                ("Authorization".into(), "static".into()),
+                ("accept".into(), "old".into()),
+            ]),
+            auth_account_requirement: None,
+        };
+        let value = resource_rpc(
+            &reqwest::Client::new(),
+            &cfg,
+            std::path::Path::new("."),
+            &HashMap::from([("authorization".into(), "linked".into())]),
+            "ping",
+            json!({}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(value, true);
+    }
+    #[tokio::test]
+    async fn bounded_stdio_stops_without_a_newline() {
+        let bytes = tokio::io::repeat(b'x');
+        let mut reader = BufReader::new(bytes);
+        assert_eq!(
+            crate::gateway::sessions::read_frame(&mut reader)
+                .await
+                .unwrap_err(),
+            "response_too_large"
+        );
     }
 }

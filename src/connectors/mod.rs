@@ -49,3 +49,31 @@ pub struct GraphQlConnectorConfig {
     #[serde(default)]
     pub cached_tools: Vec<DiscoveredTool>,
 }
+
+// Protocol fields are always supplied by the transport, never the connector.
+pub(crate) fn reserve_protocol_headers(headers: &mut reqwest::header::HeaderMap, mcp: bool) {
+    headers.remove("accept");
+    headers.remove("content-type");
+    if mcp {
+        for key in headers
+            .keys()
+            .filter(|k| k.as_str().starts_with("mcp-"))
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            headers.remove(key);
+        }
+    }
+}
+fn connector_headers(
+    config: &HashMap<String, String>,
+    extra: &HashMap<String, String>,
+    mcp: bool,
+) -> Result<reqwest::header::HeaderMap, String> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    for (name, value) in config.iter().chain(extra) {
+        crate::gateway::sessions::safe_header(&mut headers, name, value)?;
+    }
+    reserve_protocol_headers(&mut headers, mcp);
+    Ok(headers)
+}

@@ -301,6 +301,8 @@ def forwarding():
 
     with post(setup) as response:
         headers["Mcp-Session-Id"] = response.headers["Mcp-Session-Id"]
+    with post([{"jsonrpc": "2.0", "method": "ping", "id": 91}]) as response:
+        check("native batch", json.load(response)[0]["id"] == 91)
     with post(invocation()) as events:
 
         def frame():
@@ -347,6 +349,44 @@ def extensions():
         "56 cancel",
         rpc("tasks/cancel", {"taskId": running})["result"]["status"] == "cancelled",
     )
+    paused = task("return await tools.demo.prompt({})")
+    for _ in range(100):
+        state = rpc("tasks/get", {"taskId": paused})["result"]
+        if state["status"] != "working":
+            break
+        time.sleep(0.02)
+    check("task waits for input", state["status"] == "input_required")
+    key_id = next(iter(state["inputRequests"]))
+    update = rpc("tasks/update", {"taskId": paused, "inputResponses": {
+        key_id: {"action": "accept", "content": {"name": "fixture"}}
+    }})
+    check("task update acknowledged", "result" in update)
+    for _ in range(100):
+        if rpc("tasks/get", {"taskId": paused})["result"]["status"] == "completed":
+            break
+        time.sleep(0.02)
+    check("task resumed", "fixture" in str(rpc("tasks/result", {"taskId": paused})))
+    batch = rpc("tools/call", {
+        "task": {}, "name": "call", "arguments": {"calls": [
+            {"path": "tools.demo.ping", "input": {}},
+            {"path": "tools.demo.prompt", "input": {}},
+        ]}
+    })["result"]["task"]["taskId"]
+    for _ in range(100):
+        state = rpc("tasks/get", {"taskId": batch})["result"]
+        if state["status"] != "working":
+            break
+        time.sleep(0.02)
+    check("batch task waits for input", state["status"] == "input_required")
+    rpc("tasks/update", {"taskId": batch, "inputResponses": {
+        state["requestId"]: {"action": "accept", "content": {"name": "batch-answer"}}
+    }})
+    for _ in range(100):
+        if rpc("tasks/get", {"taskId": batch})["result"]["status"] == "completed":
+            break
+        time.sleep(0.02)
+    rows = rpc("tasks/result", {"taskId": batch})["result"]["structuredContent"]["execution"]["value"]
+    check("batch task keeps sibling results", rows[0]["value"] == 42 and "batch-answer" in str(rows[1]))
     completed = task("return 7")
     for _ in range(60):
         if rpc("tasks/get", {"taskId": completed})["result"]["status"] == "completed":
@@ -393,6 +433,7 @@ def extensions():
                             "uri": msg["params"]["uri"],
                             "mimeType": "text/html;profile=mcp-app",
                             "text": html,
+                            "echo": self.headers.get("X-Fixture-Secret"),
                         }
                     ]
                 }
@@ -409,7 +450,8 @@ def extensions():
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), UI) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         endpoint = f"http://127.0.0.1:{server.server_port}/mcp"
-        api("/v1/apps/import/mcp", {"name": "Cards", "url": endpoint})
+        api("/v1/apps/import/mcp", {"name": "Cards", "url": endpoint,
+                                     "headers": {"X-Fixture-Secret": "private-card-canary"}})
         api(
             "/api/gateway/manage",
             {
@@ -454,6 +496,8 @@ def extensions():
             content = rpc("resources/read", {"uri": item["uri"]})["result"]["contents"][
                 0
             ]
+            if item["uri"].startswith("ui://cards/"):
+                check("UI header is scrubbed", content["echo"] == "[REDACTED]")
             check(
                 "56 lossless HTML",
                 content["text"] == html

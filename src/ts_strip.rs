@@ -30,8 +30,8 @@ pub fn bundle_app_source(files: &[SourceFile]) -> Result<String, String> {
 
     let mut out = String::with_capacity(4096);
     out.push_str("(function(__apps_sdk) {\n");
-    out.push_str("  const __modules = {};\n");
-    out.push_str("  const __cache = {};\n");
+    out.push_str("  const __modules = Object.create(null);\n");
+    out.push_str("  const __cache = Object.create(null);\n");
     out.push_str("  function __require(id) {\n");
     out.push_str("    if (id === 'apps' || id === 'link' || id === '@executor-js/apps') return __apps_sdk;\n");
     out.push_str("    if (__cache[id]) return __cache[id].exports;\n");
@@ -48,9 +48,9 @@ pub fn bundle_app_source(files: &[SourceFile]) -> Result<String, String> {
             .ok_or_else(|| format!("Missing source file: {mod_path}"))?;
         let js = transform_esm_to_cjs(&strip_typescript(src), mod_path, &map);
         out.push_str(&format!(
-            "  __modules[{}] = function(module, exports, require) {{\n{}\n  }};\n",
+            "  __modules[{}] = new Function('module', 'exports', 'require', {});\n",
             serde_json::to_string(mod_path).unwrap(),
-            js
+            serde_json::to_string(&js).unwrap()
         ));
     }
 
@@ -198,7 +198,29 @@ pub fn strip_typescript(src: &str) -> String {
 
         if tok.text == "!"
             && prev_sig(&tokens, i).is_some_and(|p| {
-                tokens[p].kind == TokKind::Ident || matches!(tokens[p].text.as_str(), "]" | ")")
+                !tokens[p + 1..i]
+                    .iter()
+                    .any(|t| t.text.contains(['\n', '\r', '\u{2028}', '\u{2029}']))
+                    && ((tokens[p].kind == TokKind::Ident
+                        && !matches!(
+                            tokens[p].text.as_str(),
+                            "return"
+                                | "await"
+                                | "yield"
+                                | "throw"
+                                | "typeof"
+                                | "void"
+                                | "delete"
+                                | "new"
+                                | "case"
+                                | "in"
+                                | "of"
+                                | "else"
+                                | "do"
+                                | "instanceof"
+                                | "default"
+                        ))
+                        || matches!(tokens[p].text.as_str(), "]" | ")"))
             })
             && next_sig(&tokens, i + 1).is_none_or(|n| {
                 matches!(
@@ -988,15 +1010,32 @@ fn match_generic_angle(tokens: &[Token], open_lt: usize) -> Option<usize> {
 }
 
 fn looks_like_type_list(slice: &[Token]) -> bool {
-    if slice.is_empty() {
-        return false;
-    }
-    for tok in slice {
-        if tok.text == ";" || tok.text == "==" || tok.text == "===" {
-            return false;
-        }
-    }
-    true
+    slice.iter().any(|t| t.kind == TokKind::Ident)
+        && !slice.iter().any(|tok| {
+            matches!(
+                tok.text.as_str(),
+                ";" | "=="
+                    | "==="
+                    | "&&"
+                    | "||"
+                    | "??"
+                    | "!="
+                    | "!=="
+                    | "<="
+                    | ">="
+                    | "+"
+                    | "-"
+                    | "*"
+                    | "/"
+                    | "%"
+                    | "="
+                    | "++"
+                    | "--"
+                    | "!"
+                    | "in"
+                    | "instanceof"
+            )
+        })
 }
 
 /// Convert ESM `import` / `export` statements into CommonJS `require(...)` / `module.exports`.
@@ -1175,6 +1214,40 @@ fn resolve_spec_path(current_file: &str, spec: &str, files: &HashMap<String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_js_operators_and_strips_ts_assertions() {
+        for source in [
+            "return !(a && b)",
+            "await !(x)",
+            "x\n!(y)",
+            "throw !(a)",
+            "if (x < 10 && y > (0)) {}",
+            "const ok = a < b && c > (d)",
+            "a < b + c > (d)",
+        ] {
+            assert_eq!(strip_typescript(source), source);
+        }
+        assert_eq!(strip_typescript("fn<T, U>(obj!.value)"), "fn(obj.value)");
+    }
+
+    #[test]
+    fn modules_compile_as_independent_function_bodies() {
+        let bundle = bundle_app_source(&[SourceFile {
+            path: "index.ts".into(),
+            content: "export default 42".into(),
+        }])
+        .unwrap();
+        assert!(bundle.contains("new Function("));
+        let rt = rquickjs::Runtime::new().unwrap();
+        let ctx = rquickjs::Context::full(&rt).unwrap();
+        ctx.with(|ctx| {
+            let result: i32 = ctx
+                .eval(format!("const __apps_sdk={{}}; {bundle}"))
+                .unwrap();
+            assert_eq!(result, 42);
+        });
+    }
 
     #[test]
     fn strips_executor_ts_app() {
