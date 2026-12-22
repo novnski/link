@@ -118,11 +118,7 @@ async fn route(r: &remotes::Resolved, mut request: Value) -> Result<Value, Strin
                 })
             }
             let mut result = response(r.client.post(format!("{base}{path}")).json(&body)).await?;
-            if let Some(url) = result["data"]["authUrl"].as_str()
-                && !url.starts_with(&format!("{base}/oauth/start/"))
-            {
-                return Err("Invalid sign-in origin".into());
-            }
+            super::gateway::sign_in_url(base, &result["data"])?;
             if let Some(data) = result["data"].as_object_mut() {
                 data.retain(|k, _| matches!(k.as_str(), "pendingUntil" | "authUrl" | "state"))
             }

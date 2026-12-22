@@ -5,6 +5,7 @@ unmanaged entries, workspace shadowing, mixed profile and transport, overwritten
 local skills, duplicate global copies, leaked secrets and changed defaults.
 """
 
+import fcntl
 import json
 import os
 import subprocess
@@ -32,6 +33,10 @@ class Observer(Proxy):
                     msg.get("method") == "initialize"
                     and traffic.get("fail-postcheck") == traffic["initialize"]
                 ):
+                    if traffic["replace-last"]:
+                        # A concurrent edit makes this config unreadable during rollback.
+                        paths["opencode"].unlink()
+                        paths["opencode"].mkdir()
                     self.send_error(503, "Test postcheck interrupted")
                     return False
                 if (
@@ -333,7 +338,22 @@ with tempfile.TemporaryDirectory() as temp:
             and not paths["antigravity"].exists()
             and not (home / ".claude/skills/runbook").exists(),
         )
+        traffic["fail-postcheck"] = traffic["initialize"] + 2
+        traffic["replace-last"] = 1
+        operator(*command, error=True)
+        h.check(
+            "rollback continues past an unreadable client and preserves the edit",
+            paths["opencode"].is_dir()
+            and all(p.read_bytes() == v for p, v in original.items())
+            and not paths["antigravity"].exists(),
+        )
+        paths["opencode"].rmdir()
+        traffic["replace-last"] = 0
         actual = operator(*command)
+        h.check(
+            "all ten clients report the configured profile",
+            all(c["profile"] == "worker" for c in operator("clients")["clients"]),
+        )
         assert all(x["verified"] for x in actual["clients"])
         assert all(
             Path(x["backup"]).is_file()
@@ -388,6 +408,17 @@ with tempfile.TemporaryDirectory() as temp:
             and (keep / "SKILL.md").read_text() == "personal"
             and not claude.exists()
         )
+        ownership = home / "data/client/managed.json"
+        saved = ownership.read_bytes()
+        with next(shared.parent.glob(".link-sync-*/sync.lock")).open("r+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            operator("disconnect", "codex", error=True)
+            h.check(
+                "busy skill root keeps ownership and config for disconnect retry",
+                ownership.read_bytes() == saved
+                and paths["codex"].read_bytes() == snapshot["codex"]
+                and installed.is_file(),
+            )
         operator("disconnect", "codex")
         h.check(
             "disconnect only managed data",
@@ -439,6 +470,12 @@ with tempfile.TemporaryDirectory() as temp:
         )
         classic = json.loads(paths["opencode"].read_text())["mcp"]["link"]
         assert classic["type"] == "local" and "--remote" in classic["command"]
+        assert (
+            next(
+                c for c in operator("clients")["clients"] if c["client"] == "opencode"
+            )["profile"]
+            == "worker"
+        )
         if "--real" in sys.argv:
             from native_client_probes import verify_classic
 
@@ -469,7 +506,13 @@ with tempfile.TemporaryDirectory() as temp:
             and http_cfg["bearer_token_env_var"] == "LINK_SERVER_TOKEN"
         )
         h.clean(paths["codex"].read_text())
-        h.check("local HTTP profile configuration", native["clients"][0]["verified"])
+        codex = next(
+            c for c in operator("clients")["clients"] if c["client"] == "codex"
+        )
+        h.check(
+            "local HTTP profile configuration",
+            native["clients"][0]["verified"] and codex["profile"] == "native",
+        )
         if "--real" in sys.argv:
             from native_client_probes import verify_http
 

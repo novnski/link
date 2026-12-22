@@ -13,7 +13,9 @@ python3 tests/transport_e2e.py target/release/mlink target/transport-e2e.json
 python3 tests/connectors_e2e.py target/release/mlink target/connectors-e2e.json
 ```
 
-The daemon journey checks script limits, account restrictions, rollback after a failed write, parallel requests, independent pauses and redacted activity. The transport journey runs a real stdio proxy against a loopback server, including a mismatched PID, HTTP errors and streaming responses. The connector journey checks policy order on import, upgrade and refresh, model and automatic approvals, authenticated OpenAPI downloads and typed GraphQL variables.
+On Unix with Node.js installed, run `python3 tests/npm_wrapper_e2e.py` to check that the npm launcher forwards termination signals, waits for the child and preserves its exit status. It uses a temporary package directory and does not install anything.
+
+The daemon journey checks script limits, account restrictions, rollback after a failed write, parallel requests, independent pauses and redacted activity. The transport journey runs a real stdio proxy against a loopback server, including a mismatched PID, standalone profile routing, sign-in link validation, HTTP errors and streaming responses. The connector journey checks policy order on import, upgrade and refresh, model and automatic approvals, authenticated OpenAPI downloads and typed GraphQL variables.
 
 For a second GraphQL check, install `graphql-core==3.2.6` in a disposable Python environment and run the connector journey with `LINK_GRAPHQL_CORE=1`. This executes the generated documents against the reference server and checks the nested result. The default journey needs only the Python standard library.
 

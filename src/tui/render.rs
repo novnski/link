@@ -37,7 +37,7 @@ fn tone(t: Tone) -> Color {
 fn width(s: &str) -> usize {
     UnicodeWidthStr::width(s)
 }
-fn clean(s: &str) -> String {
+pub(crate) fn clean(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             '\n' | '\r' | '\t' => ' ',

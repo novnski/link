@@ -1,5 +1,6 @@
 use super::*;
 use crate::gateway::access;
+use crate::tui::terminal_text;
 use serde_json::json;
 use std::time::Duration;
 
@@ -49,8 +50,44 @@ pub async fn get(http: &reqwest::Client, uri: String) -> Result<Value, String> {
         .await
         .map_err(|_| "Invalid response from Link".into())
 }
+/// Link issues one opaque capability segment, never an arbitrary redirect.
+pub(crate) fn sign_in_url<'a>(base: &str, row: &'a Value) -> Result<Option<&'a str>, String> {
+    if row["authUrl"].is_null() {
+        return Ok(None);
+    }
+    let invalid = "Invalid gateway sign-in URL";
+    let link = row["authUrl"].as_str().ok_or(invalid)?;
+    let prefix = format!("{}/oauth/start/", base.trim_end_matches('/'));
+    let handle = link.strip_prefix(&prefix).ok_or(invalid)?;
+    let url = url::Url::parse(link).map_err(|_| invalid)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || link.chars().any(char::is_whitespace)
+        || terminal_text(link) != link
+        || handle.is_empty()
+        || !handle
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return Err(invalid.into());
+    }
+    Ok(Some(link))
+}
+
 pub async fn auth(config: &Config, base: &str, action: AuthAction) -> Result<(), String> {
     let client = access::client(config, base).await?;
+    // A local operator can talk to loopback while the browser uses the
+    // explicitly configured public HTTPS origin. Never learn it from a reply.
+    let origin = config
+        .public_origin
+        .as_ref()
+        .filter(|_| {
+            config.remote.is_none() && daemon::read_service_url(config).as_deref() == Some(base)
+        })
+        .map_or(base, |public| public.base.as_str());
     let (op, selector, mode, wait, machine) = match action {
         AuthAction::Status { connection, json } => ("status", connection, "auto", false, json),
         AuthAction::Refresh {
@@ -107,13 +144,12 @@ pub async fn auth(config: &Config, base: &str, action: AuthAction) -> Result<(),
             .await
             .map_err(|_| "Invalid response")?;
         if result["ok"] != true {
-            return Err(result["error"]["code"]
-                .as_str()
-                .unwrap_or("refresh_failed")
-                .into());
+            return Err(terminal_text(
+                result["error"]["code"].as_str().unwrap_or("refresh_failed"),
+            ));
         }
         rows = vec![result["data"].clone()];
-        if wait && let Some(url) = rows[0]["authUrl"].as_str() {
+        if wait && let Some(url) = sign_in_url(origin, &rows[0])? {
             eprintln!("Open {url}")
         }
         while wait && rows[0]["pendingUntil"].is_string() {
@@ -130,14 +166,17 @@ pub async fn auth(config: &Config, base: &str, action: AuthAction) -> Result<(),
             }
         }
     }
+    for row in &rows {
+        sign_in_url(origin, row)?;
+    }
     if machine {
         print_json(&json!({"connections":rows}));
     } else {
         for row in &rows {
             println!(
                 "{}  {}",
-                row["address"].as_str().unwrap_or_default(),
-                row["state"].as_str().unwrap_or_default().replace('_', " ")
+                terminal_text(row["address"].as_str().unwrap_or_default()),
+                terminal_text(row["state"].as_str().unwrap_or_default()).replace('_', " ")
             );
             if row["canRefresh"] != true {
                 continue;
@@ -146,15 +185,15 @@ pub async fn auth(config: &Config, base: &str, action: AuthAction) -> Result<(),
                 .as_str()
                 .filter(|_| row["lastRefreshedAt"].is_null())
             {
-                println!("  Last verified    {ts}");
+                println!("  Last verified    {}", terminal_text(ts));
             } else {
                 println!(
                     "  Last refreshed   {}",
-                    row["lastRefreshedAt"].as_str().unwrap_or("Not recorded")
+                    terminal_text(row["lastRefreshedAt"].as_str().unwrap_or("Not recorded"))
                 );
             }
             if let Some(exp) = row["expiresAt"].as_str() {
-                println!("  Token expires    {exp}");
+                println!("  Token expires    {}", terminal_text(exp));
             }
             if let Some(url) = row["authUrl"].as_str() {
                 println!("  Open {url}")
@@ -164,7 +203,7 @@ pub async fn auth(config: &Config, base: &str, action: AuthAction) -> Result<(),
                 );
             }
             if let Some(e) = row["lastFailure"].as_str() {
-                println!("  Last attempt     {}", e.replace('_', " "));
+                println!("  Last attempt     {}", terminal_text(e).replace('_', " "));
             }
         }
     }

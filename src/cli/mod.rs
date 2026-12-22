@@ -231,17 +231,7 @@ pub enum Commands {
     Tui,
 
     /// Run the Link MCP + HTTP server in the foreground (local or server deployment)
-    Serve {
-        /// Bind host (use 0.0.0.0 for remote/server deployments)
-        #[arg(long, env = "LINK_BIND")]
-        bind: Option<String>,
-        /// Listen port
-        #[arg(long, default_value_t = 4312, env = "LINK_PORT")]
-        port: u16,
-        /// Approval handling mode: model or automatic
-        #[arg(long, env = "LINK_APPROVALS")]
-        approvals: Option<ApprovalMode>,
-    },
+    Serve(ServerOptions),
 
     /// Manage the background Link daemon
     Service {
@@ -473,6 +463,33 @@ impl SkillAction {
     }
 }
 
+#[derive(clap::Args, Debug)]
+pub struct ServerOptions {
+    /// Bind host (use 0.0.0.0 for remote/server deployments)
+    #[arg(long, env = "LINK_BIND")]
+    bind: Option<String>,
+    /// Listen port
+    #[arg(long, env = "LINK_PORT")]
+    port: Option<u16>,
+    /// Approval handling mode: model or automatic
+    #[arg(long, env = "LINK_APPROVALS")]
+    approvals: Option<ApprovalMode>,
+}
+
+impl ServerOptions {
+    fn apply(self, config: &mut Config) {
+        if let Some(host) = self.bind {
+            config.host = host;
+        }
+        if let Some(port) = self.port {
+            config.port = port;
+        }
+        if let Some(mode) = self.approvals {
+            config.approval_mode = mode;
+        }
+    }
+}
+
 #[derive(Subcommand, Debug)]
 pub enum ServiceAction {
     #[cfg(target_os = "macos")]
@@ -485,14 +502,7 @@ pub enum ServiceAction {
     /// Stop and unregister Link, preserving the profile and credentials.
     Uninstall,
     /// Start the background daemon
-    Start {
-        #[arg(long, default_value = "127.0.0.1")]
-        bind: String,
-        #[arg(long, default_value_t = 4312)]
-        port: u16,
-        #[arg(long, default_value = "model")]
-        approvals: ApprovalMode,
-    },
+    Start(ServerOptions),
     /// Stop the background daemon
     Stop,
     /// Restart the background daemon on its previous endpoint unless overridden.
@@ -501,8 +511,8 @@ pub enum ServiceAction {
         bind: Option<String>,
         #[arg(long)]
         port: Option<u16>,
-        #[arg(long, default_value = "model")]
-        approvals: ApprovalMode,
+        #[arg(long, env = "LINK_APPROVALS")]
+        approvals: Option<ApprovalMode>,
     },
     /// Show background daemon status
     Status,
@@ -776,7 +786,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
     }
     let local_only = matches!(
         command,
-        Commands::Serve { .. }
+        Commands::Serve(_)
             | Commands::Service { .. }
             | Commands::Keys { .. }
             | Commands::Clients
@@ -964,7 +974,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
     }
     if !cli.standalone
         && cli.server.is_none()
-        && !matches!(command, Commands::Service { .. } | Commands::Serve { .. })
+        && !matches!(command, Commands::Service { .. } | Commands::Serve(_))
         && daemon::managed(&config)
     {
         if daemon::probe_running_daemon(&config).await.is_none() {
@@ -986,11 +996,11 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
     } = &command
     {
         let payload = json!({"action":action,"slug":slug,"allow":allow,"allowSkills":allow_skills,"readOnly":read_only,"toolMode":tool_mode,"maxResultBytes":max_result_bytes});
-        let result = if let Some(url) = cli
-            .server
-            .clone()
-            .or_else(|| daemon::read_service_url(&config))
-        {
+        let result = if let Some(url) = cli.server.clone().or_else(|| {
+            (!cli.standalone)
+                .then(|| daemon::read_service_url(&config))
+                .flatten()
+        }) {
             let client = crate::gateway::access::client(&config, &url).await?;
             gateway::post(&client, &url, "profiles", payload).await?
         } else {
@@ -1027,10 +1037,11 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             .clone()
             .or_else(|| daemon::read_service_url(&config))
             .ok_or("Start Link first with mlink service start")?;
+        let url = url.trim_end_matches('/');
         if let Commands::Auth { action } = command {
-            return gateway::auth(&config, &url, action).await;
+            return gateway::auth(&config, url, action).await;
         }
-        let http = crate::gateway::access::client(&config, &url).await?;
+        let http = crate::gateway::access::client(&config, url).await?;
         let data = if let Commands::Connection {
             action,
             slug,
@@ -1073,18 +1084,18 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             };
             gateway::post(
                 &http,
-                &url,
+                url,
                 "manage",
                 if let Some(endpoint)=endpoint{json!({"action":action,"slug":slug,"url":endpoint,"preview":dry_run,"register":register,"authorize":authorize,"registration":cfg})}else{json!({"action":action,"slug":slug,"config":cfg,"confirm":confirm})},
             )
             .await?
         } else if let Commands::Refresh { connection } = command {
-            gateway::post(&http, &url, "refresh", json!({"address":connection})).await?
+            gateway::post(&http, url, "refresh", json!({"address":connection})).await?
         } else if let Commands::Access { target, action } = command {
             if let Some(action) = action {
                 gateway::post(
                     &http,
-                    &url,
+                    url,
                     "access",
                     json!({"target":target,"action":action}),
                 )
@@ -1121,18 +1132,8 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
     }
     // Handle commands that manage the server/daemon/TUI directly
     match command {
-        Commands::Serve {
-            bind,
-            port,
-            approvals,
-        } => {
-            if let Some(host) = bind {
-                config.host = host;
-            }
-            config.port = port;
-            if let Some(mode) = approvals {
-                config.approval_mode = mode;
-            }
+        Commands::Serve(options) => {
+            options.apply(&mut config);
             let _owner = daemon::profile_lock(&config)?;
             crate::gateway::access::protect(&config)?;
             let engine = LinkEngine::open(config.clone())?;
@@ -1160,14 +1161,8 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                 ServiceAction::Uninstall => {
                     return Err("No Link user service is installed for this profile".into());
                 }
-                ServiceAction::Start {
-                    bind,
-                    port,
-                    approvals,
-                } => {
-                    config.host = bind;
-                    config.port = port;
-                    config.approval_mode = approvals;
+                ServiceAction::Start(options) => {
+                    options.apply(&mut config);
                     daemon::start_daemon(&config).await?
                 }
                 ServiceAction::Stop => daemon::stop_daemon(&config).await?,
@@ -1183,7 +1178,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                     config.port = port
                         .or_else(|| previous.as_ref().map(|p| p.port))
                         .unwrap_or(config.port);
-                    config.approval_mode = approvals;
+                    config.approval_mode = approvals.unwrap_or(config.approval_mode);
                     daemon::stop_daemon(&config).await?;
                     daemon::start_daemon(&config).await?
                 }
@@ -1658,7 +1653,7 @@ async fn dispatch_local(engine: &LinkEngine, cmd: Commands) -> Result<Value, Str
 
 /// PathSegmentsMut encodes embedded slashes, percent signs and delimiters.
 /// Reject whole dot segments because URL parsers otherwise normalize them away.
-fn remote_path(base: &str, segments: &[&str]) -> Result<url::Url, String> {
+pub(crate) fn remote_path(base: &str, segments: &[&str]) -> Result<url::Url, String> {
     let mut url = url::Url::parse(base).map_err(|_| "Invalid server URL")?;
     if segments
         .iter()

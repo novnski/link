@@ -7,6 +7,7 @@ mod input;
 mod library;
 pub(crate) mod native;
 mod render;
+pub(crate) use render::clean as terminal_text;
 mod review;
 mod setup;
 mod views;

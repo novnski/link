@@ -182,24 +182,23 @@ pub async fn stop_daemon(config: &Config) -> Result<Value, String> {
     {
         return Err("Refusing to stop an unverified process".into());
     }
+    // Even SIGKILL is asynchronous. Don't unregister or restart while the
+    // previous process may still hold the profile lock and listener.
     #[cfg(unix)]
-    unsafe {
-        libc::kill(pid as i32, libc::SIGTERM);
-    }
-
-    // Wait up to 3s for exit
-    for _ in 0..30 {
+    for (signal, seconds) in [(libc::SIGTERM, 3), (libc::SIGKILL, 2)] {
         if !process_alive(pid) {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-
-    #[cfg(unix)]
-    if process_alive(pid) {
         unsafe {
-            libc::kill(pid as i32, libc::SIGKILL);
+            libc::kill(pid as i32, signal);
         }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+        while process_alive(pid) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    if process_alive(pid) {
+        return Err("Link did not stop in time. Check mlink service status.".into());
     }
 
     remove_registration(config, pid);

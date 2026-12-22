@@ -1,6 +1,7 @@
 //! The UI is a client. Keep daemon-owned approvals, logins and sessions in
 //! that process. Only explicitly standalone or offline profiles own an engine.
 use super::*;
+use crate::cli::remote_path;
 use crate::config::Config;
 use reqwest::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize};
@@ -93,7 +94,7 @@ impl Backend {
             Self::Remote { base, client } => {
                 let mut v = send(
                     client
-                        .get(format!("{base}/v1/apps/{}", app.id))
+                        .get(remote_path(base, &["v1", "apps", &app.id])?)
                         .timeout(Duration::from_secs(10)),
                 )
                 .await?;
@@ -106,7 +107,7 @@ impl Backend {
         match self {
             Self::Local(e) => e.delete_app(id).await,
             Self::Remote { base, client } => {
-                send(client.delete(format!("{base}/v1/apps/{id}"))).await
+                send(client.delete(remote_path(base, &["v1", "apps", id])?)).await
             }
         }
     }
@@ -114,7 +115,7 @@ impl Backend {
         match self {
             Self::Local(e) => e.delete_account(id).await,
             Self::Remote { base, client } => {
-                send(client.delete(format!("{base}/v1/accounts/{id}"))).await
+                send(client.delete(remote_path(base, &["v1", "accounts", id])?)).await
             }
         }
     }
@@ -126,12 +127,14 @@ impl Backend {
     ) -> Result<Value, String> {
         match self {
             Self::Local(e) => e.user_decide(id, response, scope).await,
-            Self::Remote { base, client } => {
-                send(client.post(format!("{base}/v1/approvals/{id}")).json(
-                    &json!({"action":response.action,"content":response.content,"scope":scope}),
-                ))
-                .await
-            }
+            Self::Remote { base, client } => send(
+                client
+                    .post(remote_path(base, &["v1", "approvals", id])?)
+                    .json(
+                        &json!({"action":response.action,"content":response.content,"scope":scope}),
+                    ),
+            )
+            .await,
         }
     }
     pub async fn clear_grants(&self) -> Result<Value, String> {
@@ -213,10 +216,7 @@ impl Backend {
                         payload["mode"] = serde_json::json!("link")
                     }
                     let data = crate::cli::gateway::post(client, origin, op, payload).await?;
-                    if let Some(url) = data["authUrl"].as_str() {
-                        if !url.starts_with(&format!("{origin}/oauth/start/")) {
-                            return Err("Unexpected sign-in origin".into());
-                        }
+                    if let Some(url) = crate::cli::gateway::sign_in_url(origin, &data)? {
                         crate::gateway::auth::open_url(url).await?;
                     }
                     return Ok(data);
@@ -356,5 +356,50 @@ impl Backend {
             agents,
             manifest,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn remote_ids_stay_in_one_segment_under_the_client_prefix() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = Backend::Remote {
+            base: format!("http://{}/client", listener.local_addr().unwrap()),
+            client: Client::builder().no_proxy().build().unwrap(),
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let router = axum::Router::new().fallback(move |uri: axum::http::Uri| async move {
+            tx.send(uri.to_string()).unwrap();
+            axum::Json(json!({"tools":[]}))
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let id = "../a?#%";
+        let app = serde_json::from_value(json!({
+            "id":id,"slug":"app","name":"Demo","kind":"script",
+            "requirementsJson":"[]","createdAt":"","updatedAt":""
+        }))
+        .unwrap();
+        backend.tools(&app).await.unwrap();
+        backend.delete_app(id).await.unwrap();
+        backend.delete_account(id).await.unwrap();
+        let reply = ResumeResponse {
+            action: "decline".into(),
+            content: None,
+        };
+        backend.decide(id, reply, "once").await.unwrap();
+        for kind in ["apps", "apps", "accounts", "approvals"] {
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                format!("/client/v1/{kind}/..%2Fa%3F%23%25")
+            );
+        }
+        for invalid in ["", ".", "..", "a\nb"] {
+            assert!(backend.delete_app(invalid).await.is_err());
+        }
+        assert!(rx.try_recv().is_err());
+        server.abort();
     }
 }

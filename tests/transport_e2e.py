@@ -26,7 +26,7 @@ def check(label, ok):
     print("PASS", label, flush=True)
 
 
-def run(*args, fail=False, stdin=None):
+def run(*args, fail=False, stdin=None, human=False):
     out = subprocess.run(
         [binary, *args],
         cwd=root,
@@ -41,6 +41,8 @@ def run(*args, fail=False, stdin=None):
         raise RuntimeError((args[0], out.returncode, out.stderr[:220]))
     if fail:
         return out.stderr
+    if human:
+        return out.stdout
     if stdin is not None:
         return [json.loads(line) for line in out.stdout.splitlines()]
     return json.loads(out.stdout)
@@ -70,11 +72,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.send_error(403)
             return
         elif path.path == "/api/gateway/auth/status":
-            data = {"revision": odd, "connections": [{"address": "tools.demo"}]}
+            data = {"revision": odd, "connections": [self.auth_row]}
+        elif path.path.endswith("/api/gateway/catalog"):
+            data = {"servers": [{"address": "tools.demo"}]}
         elif path.path == "/api/gateway/auth/refresh":
             data = {
                 "ok": True,
-                "data": {"address": "tools.demo", "pendingUntil": "pending"},
+                "data": {**self.auth_row, "pendingUntil": "pending"},
             }
         elif path.path == "/mcp":
             if self.command == "GET":
@@ -135,7 +139,63 @@ def transport():
             seen[0][0].path == "/health"
             and all("Authorization" not in h for _, h in seen),
         )
+        count = len(seen)
+        profiles = run("--standalone", "profiles", "list")
+        check(
+            "158 standalone profiles bypass daemon",
+            "profiles" in profiles and len(seen) == count,
+        )
         (root / "service.json").unlink()
+        prefixed = ("--server", url + "/prefix///")
+        for args, suffix in [
+            (("connections",), "/api/gateway/catalog"),
+            (("access", "tools.demo"), "/api/gateway/catalog"),
+            (("whoami",), "/mcp/whoami"),
+        ]:
+            result = run(*prefixed, *args)
+            check("155 normalized " + args[0], seen[-1][0].path == "/prefix" + suffix)
+        check("155 canonical MCP URL", result["mcp"] == url + "/prefix/mcp")
+        Fixture.auth_row = {"address": "tools.demo", "canRefresh": True}
+        safe = url + "/oauth/start/abc123"
+        for case, bad in [
+            ("scheme", "file:///tmp/invalid"),
+            ("origin", "https://other.invalid/oauth/start/abc"),
+            ("newline", safe + "\n"),
+            ("bidi", safe + "\u202e"),
+            ("path", safe + "/../other"),
+            ("space", safe + " more"),
+        ]:
+            Fixture.auth_row["authUrl"] = bad
+            err = run(*remote, "auth", "refresh", "demo", "--wait", fail=True)
+            check(
+                "128 rejected sign-in link: " + case,
+                "Invalid gateway sign-in URL" in err
+                and bad not in err
+                and "Open " not in err,
+            )
+        Fixture.auth_row.update(
+            authUrl=safe,
+            state="ok\x1b[31m",
+            lastVerifiedAt="\x07",
+            lastFailure="\u202e",
+            expiresAt="\x9b",
+            address="雪\r\n👩‍💻",
+        )
+        text = run(*remote, "auth", "status", human=True)
+        check(
+            "128 terminal-safe status",
+            safe in text
+            and "雪" in text
+            and "👩‍💻" in text
+            and not any(c in text for c in "\x1b\x07\u202e\x9b")
+            and "雪\n" not in text,
+        )
+        check(
+            "128 JSON preserves data",
+            run(*remote, "auth", "status", "--json")["connections"]
+            == [Fixture.auth_row],
+        )
+        Fixture.auth_row = {"address": "tools.demo"}
         for entity, args in [
             ("apps", ("apps", "get", "--app", odd)),
             ("accounts", ("accounts", "delete", "--account", odd)),
@@ -208,7 +268,7 @@ with tempfile.TemporaryDirectory(prefix="link-transport-") as tmp:
         "PATH": os.environ["PATH"],
         "LINK_KEY_STORAGE": "file",
         "LINK_DATA_DIR": tmp,
-        "LINK_PORT": str(listen_port),
+        "EXECUTOR_PORT": str(listen_port),
         "LINK_HOST_BIND": "invalid-address",
         "LINK_APPROVAL_MODE": "automatic",
     }
@@ -227,7 +287,7 @@ with tempfile.TemporaryDirectory(prefix="link-transport-") as tmp:
                 time.sleep(0.02)
             status = run("--server", f"http://127.0.0.1:{listen_port}", "status")
             check(
-                "24 explicit bind and approval alias",
+                "134 legacy port, explicit bind and approval alias",
                 status["approvalMode"] == "automatic" and status["pid"] == daemon.pid,
             )
         finally:
