@@ -24,7 +24,7 @@ try {
   assert.equal(read.contents[0].text,"Fixture guide");
   const result=await client.callTool({name:"call",arguments:{calls:{path:"tools.example.ask",input:{}}}});
   assert.deepEqual(prompts,["First","Second"]);
-  assert.equal(result.structuredContent.execution.value.value,"First-Second");
+  assert.equal(result.structuredContent.execution.value.value,"First-Second!");
   console.log(JSON.stringify({sdk:"@modelcontextprotocol/client 2.6.0",revision,rounds:prompts.length}));
 } finally {
   await client.close();

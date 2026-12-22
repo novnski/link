@@ -4,37 +4,53 @@ use rusqlite::{OptionalExtension, params};
 /// Mask credential-like fields recursively before presenting a request to a reviewer.
 pub(crate) fn review_input(input: &Value) -> Value {
     let mut masked = input.clone();
-    fn hide(v: &mut Value) {
-        match v {
-            Value::Object(m) => {
-                for (k, v) in m {
-                    let field = k.to_ascii_lowercase().replace(['-', '_'], "");
-                    if [
-                        "password",
-                        "secret",
-                        "token",
-                        "apikey",
-                        "authorization",
-                        "cookie",
-                        "credential",
-                        "privatekey",
-                    ]
-                    .iter()
-                    .any(|k| field.contains(k))
-                    {
-                        *v = json!("[redacted]");
-                    } else {
-                        hide(v)
-                    }
-                }
-            }
-            Value::Array(a) => a.iter_mut().for_each(hide),
-            _ => {}
-        }
-    }
-    hide(&mut masked);
+    mask_input(&mut masked, "[redacted]");
     masked
 }
+
+pub(super) fn mask_input(v: &mut Value, marker: &str) {
+    match v {
+        Value::Object(m) => {
+            for (k, v) in m {
+                let field = k.to_ascii_lowercase().replace(['-', '_'], "");
+                if [
+                    "password",
+                    "secret",
+                    "token",
+                    "apikey",
+                    "authorization",
+                    "cookie",
+                    "credential",
+                    "privatekey",
+                ]
+                .iter()
+                .any(|k| field.contains(k))
+                {
+                    *v = json!(marker);
+                } else {
+                    mask_input(v, marker)
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|v| mask_input(v, marker)),
+        Value::String(s) if s.contains("__link_secret") => *s = marker.into(),
+        _ => {}
+    }
+}
+
+#[test]
+fn previews_mask_nested_credentials_and_handles() {
+    let input = json!({"safe":"visible","items":[{"x-api-key":"private", "privateKey":"private",
+        "session_token":"private", "cookie":"private", "value":"__link_secret_private"}]});
+    for view in [preview(input.clone()), review_input(&input)] {
+        assert_eq!(view["safe"], "visible");
+        assert!(view["items"][0].as_object().unwrap().values().all(|v| {
+            v.as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("[redacted]"))
+        }));
+    }
+}
+
 impl LinkEngine {
     pub fn grant_list(&self, clear: &str) -> Result<Value, String> {
         let db = self.db.lock();
@@ -74,13 +90,14 @@ impl LinkEngine {
         if !matches!(scope, "once" | "session" | "always") {
             return Err("Invalid approval scope".into());
         }
-        let prior = self
-            .pending
-            .lock()
-            .unwrap()
-            .get(id)
-            .map(|p| (p.profile.clone(), p.summary.clone()));
-        let Some((owner, summary)) = prior else {
+        let prior = self.pending.lock().unwrap().get(id).map(|p| {
+            (
+                p.profile.clone(),
+                p.summary.clone(),
+                p.kind.deployment().map(str::to_owned),
+            )
+        });
+        let Some((owner, summary, deployment)) = prior else {
             return Ok(json!({"status":"unavailable","reason":"not-found"}));
         };
         if let Some(reviewer) = &self.actor {
@@ -99,11 +116,6 @@ impl LinkEngine {
             && result["execution"]["ok"] != false
             && result["execution"]["value"]["value"]["error"]["code"] != "policy_denied"
         {
-            let app = self
-                .db
-                .get_app(&summary.app)
-                .map_err(|e| e.to_string())?
-                .ok_or("Unknown app")?;
             let expires = if scope == "always" {
                 0
             } else {
@@ -115,7 +127,7 @@ impl LinkEngine {
                             .unwrap_or(3600)
                             .clamp(1, 86400)
             };
-            self.db.lock().execute("INSERT OR REPLACE INTO remembered(profile,app,deployment,tool,expires) VALUES(?,?,?,?,?)",params![owner,app.id,app.active_deployment,summary.tool,expires]).map_err(|e|e.to_string())?;
+            self.db.lock().execute("INSERT OR REPLACE INTO remembered(profile,app,deployment,tool,expires) VALUES(?,?,?,?,?)",params![owner,summary.app,deployment,summary.tool,expires]).map_err(|e|e.to_string())?;
         }
         Ok(result)
     }

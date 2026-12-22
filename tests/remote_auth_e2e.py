@@ -514,18 +514,18 @@ with (
             True,
         )
         del cfg["accountOwner"]
-        shared = "tools.common.user.default"
+        shared = "tools.tools.user.default"
         assert hub.admin(
-            "/api/gateway/manage", {"action": "add", "slug": "common", "config": cfg}
+            "/api/gateway/manage", {"action": "add", "slug": "tools", "config": cfg}
         )["ok"]
         org = grant(
-            hub.cli("auth", "refresh", "common", "--link", "--json")["connections"][0][
+            hub.cli("auth", "refresh", "tools", "--link", "--json")["connections"][0][
                 "authUrl"
             ],
             None,
         )
-        hub.cli("refresh", "common")
-        hub.cli("profiles", "create", "limited", "--allow", "common")
+        hub.cli("refresh", "tools")
+        hub.cli("profiles", "create", "limited", "--allow", shared)
         shared_device = hub.enroll("sam", "shared-laptop", profile="limited")["token"]
 
         def company_call():
@@ -551,6 +551,23 @@ with (
         assert info(shared_device)["providerAccount"] == "Support team"
         assert not info(shared_device)["auth"]["canRefresh"]
         hub.check("company credential requires explicit provision and team grant", True)
+        stats["escalate"] = 1
+        assert "insufficient_scope" in str(company_call())
+        hub.check(
+            "a member cannot force the company grant into reauthorization",
+            "complete-ok" in str(company_call()) and observed[-1] == org,
+        )
+        review(
+            change="rules",
+            address=shared,
+            group="operations",
+            tools={shared + ".read": "ask"},
+        )
+        before = stats["calls"]
+        hub.check(
+            "team review enforced for a service named tools",
+            "approval-required" in str(company_call()) and stats["calls"] == before,
+        )
         hub.evidence["counts"] = dict(stats)
         hub.save(sys.argv[2])
     upstream.shutdown()

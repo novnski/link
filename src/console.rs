@@ -134,10 +134,10 @@ impl LinkEngine {
                 }
                 let mut item = t.clone();
                 if t["policy"] != "block"
-                    && self.actor.as_ref().is_some_and(|a| {
-                        a.policy
-                            .requires_review(t["path"].as_str().unwrap_or_default())
-                    })
+                    && self
+                        .actor
+                        .as_ref()
+                        .is_some_and(|a| a.policy.requires_review(&format!("{slug}.{name}")))
                 {
                     item["policy"] = json!("ask");
                 }

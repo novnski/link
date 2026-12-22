@@ -78,9 +78,31 @@ enum PendingKind {
     },
     #[serde(skip)]
     CodeMode {
-        answer_tx: oneshot::Sender<ResumeResponse>,
+        deployment: Option<String>,
+        answer_tx: oneshot::Sender<(ResumeResponse, Option<String>)>,
         next_rx: mpsc::Receiver<CodeModeStep>,
     },
+}
+
+impl PendingKind {
+    fn deployment(&self) -> Option<&str> {
+        match self {
+            Self::DirectCall { deployment, .. } | Self::CodeMode { deployment, .. } => {
+                deployment.as_deref()
+            }
+        }
+    }
+}
+
+impl ResumeResponse {
+    fn into_elicitation(self) -> Value {
+        let content = if self.action == "accept" {
+            self.content
+        } else {
+            None
+        };
+        json!({"action":self.action, "content":content.unwrap_or_else(|| json!({}))})
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -103,7 +125,8 @@ enum CodeModeStep {
         tool: String,
         message: String,
         requested_schema: Value,
-        answer_tx: oneshot::Sender<ResumeResponse>,
+        deployment: Option<String>,
+        answer_tx: oneshot::Sender<(ResumeResponse, Option<String>)>,
     },
     Completed(Value),
 }
@@ -123,34 +146,7 @@ impl Finished {
 }
 
 fn preview(mut v: Value) -> Value {
-    fn redact(v: &mut Value) {
-        match v {
-            Value::String(s) if s.contains("__link_secret") => *s = "[REDACTED]".into(),
-            Value::Object(m) => {
-                for (k, value) in m {
-                    if matches!(
-                        k.to_ascii_lowercase().as_str(),
-                        "password"
-                            | "token"
-                            | "authorization"
-                            | "api_key"
-                            | "apikey"
-                            | "access_token"
-                            | "refresh_token"
-                            | "secret"
-                            | "client_secret"
-                    ) {
-                        *value = json!("[REDACTED]");
-                    } else {
-                        redact(value)
-                    }
-                }
-            }
-            Value::Array(a) => a.iter_mut().for_each(redact),
-            _ => {}
-        }
-    }
-    redact(&mut v);
+    review::mask_input(&mut v, "[REDACTED]");
     v
 }
 
@@ -1685,7 +1681,7 @@ impl LinkEngine {
 
                 let score = if query_str.is_some_and(|q| {
                     q.eq_ignore_ascii_case(&full_path)
-                        || q.eq_ignore_ascii_case(full_path.trim_start_matches("tools."))
+                        || q.eq_ignore_ascii_case(crate::ids::tool_target(&full_path))
                 }) {
                     1000000.0
                 } else if query_str.is_some_and(|q| {
@@ -1934,7 +1930,7 @@ impl LinkEngine {
                                     .into(),
                             );
                         }
-                        let slug = path.trim_start_matches("tools.").trim_end_matches(".run");
+                        let slug = crate::ids::tool_target(path).trim_end_matches(".run");
                         let program = format!(
                             "return {{ok:true,value:await tools[{}].run(JSON.parse({}))}}",
                             json!(slug),
@@ -1998,21 +1994,10 @@ impl LinkEngine {
 
     async fn direct_call(&self, path: String, input: Value) -> (Value, RecordedToolCall) {
         let start = Instant::now();
-        let result = match self
-            .invoke_tool_path(&path, input.clone(), false, None)
+        let result = self
+            .start_direct(&path, input)
             .await
-        {
-            Ok(ToolExecOutcome::Completed(value)) => Ok(json!({"ok":true,"value":value})),
-            Ok(ToolExecOutcome::ApprovalRequired { message }) => {
-                self.pause_direct(&path, input, message, None, false, vec![])
-            }
-            Ok(ToolExecOutcome::InputRequired {
-                message,
-                requested_schema,
-            }) => self.pause_direct(&path, input, message, Some(requested_schema), false, vec![]),
-            Err(error) => Err(error),
-        }
-        .unwrap_or_else(|error| json!({"ok":false,"error":error}));
+            .unwrap_or_else(|error| json!({"ok":false,"error":error}));
         let reference = result
             .get("requestId")
             .and_then(Value::as_str)
@@ -2036,21 +2021,42 @@ impl LinkEngine {
         (result, record)
     }
 
+    async fn start_direct(&self, path: &str, input: Value) -> Result<Value, String> {
+        let (app, tool) = self.resolve_target(path)?;
+        match self
+            .invoke_resolved(&app, &tool, input.clone(), false, None, true)
+            .await?
+        {
+            ToolExecOutcome::Completed(value) => Ok(json!({"ok":true,"value":value})),
+            ToolExecOutcome::ApprovalRequired { message } => {
+                self.pause_direct((app, tool), input, message, None, false, vec![])
+            }
+            ToolExecOutcome::InputRequired {
+                message,
+                requested_schema,
+            } => self.pause_direct(
+                (app, tool),
+                input,
+                message,
+                Some(requested_schema),
+                false,
+                vec![],
+            ),
+        }
+    }
+
     fn pause_direct(
         &self,
-        path: &str,
+        (app, tool_name): (AppRecord, String),
         input: Value,
         message: String,
         schema: Option<Value>,
         approved: bool,
         answers: Vec<Value>,
     ) -> Result<Value, String> {
-        let (app_id, tool_name) = self.resolve_path_ids(path)?;
-        let deployment = self
-            .db
-            .get_app(&app_id)
-            .map_err(|e| e.to_string())?
-            .and_then(|a| a.active_deployment);
+        let path = format!("tools.{}.{tool_name}", app.slug);
+        let app_id = app.id;
+        let deployment = app.active_deployment;
         let is_approval = schema.is_none();
         let (req_id, status) = if is_approval {
             (new_approval_id(), "approval-required")
@@ -2061,7 +2067,7 @@ impl LinkEngine {
         let summary = PendingSummary {
             input: preview(input.clone()),
             schema: schema.clone().unwrap_or(Value::Null),
-            target: path.to_owned(),
+            target: path,
             request_id: req_id.clone(),
             status: status.into(),
             app: app_id.clone(),
@@ -2112,7 +2118,7 @@ impl LinkEngine {
         if code.len() > 65536 {
             return Err("Code exceeds the 64 KiB limit".into());
         }
-        let (step_tx, mut step_rx) = mpsc::channel::<CodeModeStep>(4);
+        let (step_tx, step_rx) = mpsc::channel::<CodeModeStep>(4);
         let mut engine = self.clone();
         engine.activity = Some(Arc::new(crate::backup::activity(&engine.config.data_dir)?));
         let handle = tokio::runtime::Handle::current();
@@ -2150,6 +2156,15 @@ impl LinkEngine {
             })
             .map_err(|e| e.to_string())?;
 
+        self.code_step(step_rx, timeout_ms, None).await
+    }
+
+    async fn code_step(
+        &self,
+        mut step_rx: mpsc::Receiver<CodeModeStep>,
+        timeout_ms: u64,
+        resumed: Option<&str>,
+    ) -> Result<Value, String> {
         match tokio::time::timeout(Duration::from_millis(timeout_ms), step_rx.recv()).await {
             Ok(Some(CodeModeStep::Completed(payload))) => Ok(payload),
             Ok(Some(CodeModeStep::Paused {
@@ -2160,6 +2175,7 @@ impl LinkEngine {
                 tool,
                 message,
                 requested_schema,
+                deployment,
                 answer_tx,
             })) => {
                 let expires_at = (Utc::now().timestamp() + APPROVAL_TTL_SECS) * 1000;
@@ -2181,6 +2197,7 @@ impl LinkEngine {
                         profile: self.scope_id().to_string(),
                         summary,
                         kind: PendingKind::CodeMode {
+                            deployment,
                             answer_tx,
                             next_rx: step_rx,
                         },
@@ -2198,6 +2215,11 @@ impl LinkEngine {
                     input,
                 ))
             }
+            _ if resumed.is_some() => Ok(json!({
+                "status": "unavailable", "requestId": resumed, "reason":"ended",
+                "message": "Program ended before returning a result",
+                "pending": self.list_pending_approvals(),
+            })),
             Ok(None) => Ok(json!({
                 "status": "completed",
                 "execution": {
@@ -2323,14 +2345,19 @@ impl LinkEngine {
             "cancel" => "cancelled",
             _ => "declined",
         };
-        let selected = self.db.get_app(&pending.summary.app).ok().flatten();
-        self.record(
-            "approval",
-            decision,
-            selected.as_ref(),
-            Some(request_id),
-            None,
-        )?;
+        let selected = self
+            .db
+            .get_app(&pending.summary.app)
+            .map_err(|e| e.to_string())?;
+        let Some(app) = selected.filter(|app| {
+            app.id == pending.summary.app
+                && app.active_deployment.as_deref() == pending.kind.deployment()
+        }) else {
+            return Ok(
+                json!({"status":"unavailable","reason":"deployment-changed","requestId":request_id}),
+            );
+        };
+        self.record("approval", decision, Some(&app), Some(request_id), None)?;
         match pending.kind {
             PendingKind::DirectCall {
                 app_id,
@@ -2358,22 +2385,17 @@ impl LinkEngine {
                         "unavailableApps": []
                     }));
                 }
-                let app = self
-                    .db
-                    .get_app(&app_id)
-                    .map_err(|e| e.to_string())?
-                    .ok_or_else(|| format!("App '{app_id}' no longer exists"))?;
                 let path = format!("tools.{}.{}", app.slug, tool_name);
-                if deployment != app.active_deployment {
-                    return Ok(
-                        json!({"status":"unavailable","reason":"deployment-changed","requestId":request_id}),
-                    );
-                }
                 let approved = approved || is_approval;
-                if !is_approval {
-                    answers.push(json!({"action":response.action,"content":if response.action=="accept"{response.content.unwrap_or_else(||json!({}))}else{json!({})}}));
+                if is_approval {
+                    // The approval callback is skipped on replay. Its answers are not handler input.
+                    answers.clear();
+                } else {
+                    answers.push(response.into_elicitation());
                 }
-                match self
+                let mut runner = self.clone();
+                runner.pinned_deployment = deployment;
+                match runner
                     .invoke_tool_path(
                         &path,
                         input.clone(),
@@ -2394,14 +2416,17 @@ impl LinkEngine {
                     Ok(ToolExecOutcome::InputRequired {
                         message,
                         requested_schema,
-                    }) => self.pause_direct(
-                        &path,
+                    }) => runner.pause_direct(
+                        (app, tool_name),
                         input,
                         message,
                         Some(requested_schema),
                         approved,
                         answers,
                     ),
+                    Ok(ToolExecOutcome::ApprovalRequired { message }) if !approved => {
+                        runner.pause_direct((app, tool_name), input, message, None, false, answers)
+                    }
                     Ok(ToolExecOutcome::ApprovalRequired { message }) => Ok(json!({
                         "status": "completed",
                         "execution": {
@@ -2423,71 +2448,11 @@ impl LinkEngine {
                 }
             }
             PendingKind::CodeMode {
-                answer_tx,
-                mut next_rx,
+                answer_tx, next_rx, ..
             } => {
-                let _ = answer_tx.send(response);
-                match tokio::time::timeout(
-                    Duration::from_millis(self.config.timeout_ms),
-                    next_rx.recv(),
-                )
-                .await
-                {
-                    Ok(Some(CodeModeStep::Completed(payload))) => Ok(payload),
-                    Ok(Some(CodeModeStep::Paused {
-                        input,
-                        request_id: next_id,
-                        status,
-                        app,
-                        tool,
-                        message,
-                        requested_schema,
-                        answer_tx: next_tx,
-                    })) => {
-                        let expires_at = (Utc::now().timestamp() + APPROVAL_TTL_SECS) * 1000;
-                        let summary = PendingSummary {
-                            input: preview(input.clone()),
-                            schema: requested_schema.clone(),
-                            target: format!("{}.{}", app, tool),
-                            request_id: next_id.clone(),
-                            status: status.clone(),
-                            app: app.clone(),
-                            tool: tool.clone(),
-                            message: message.clone(),
-                            expires_at,
-                        };
-                        self.remember(
-                            next_id.clone(),
-                            PendingRequest {
-                                trace: self.audit.trace.clone(),
-                                profile: self.scope_id().to_string(),
-                                summary,
-                                kind: PendingKind::CodeMode {
-                                    answer_tx: next_tx,
-                                    next_rx,
-                                },
-                                busy: false,
-                            },
-                        )?;
-                        Ok(format_pause_payload(
-                            &status,
-                            &next_id,
-                            expires_at,
-                            &app,
-                            &tool,
-                            &message,
-                            requested_schema,
-                            input,
-                        ))
-                    }
-                    _ => Ok(json!({
-                        "status": "unavailable",
-                        "requestId": request_id,
-                        "reason": "ended",
-                        "message": "Program ended before returning a result",
-                        "pending": self.list_pending_approvals(),
-                    })),
-                }
+                let _ = answer_tx.send((response, self.audit.reviewer.clone()));
+                self.code_step(next_rx, self.config.timeout_ms, Some(request_id))
+                    .await
             }
         }
     }
@@ -2564,6 +2529,11 @@ impl LinkEngine {
     // ==================== CORE TOOL DISPATCH ====================
 
     pub fn resolve_path_ids(&self, raw_path: &str) -> Result<(String, String), String> {
+        self.resolve_target(raw_path)
+            .map(|(app, name)| (app.id, name))
+    }
+
+    fn resolve_target(&self, raw_path: &str) -> Result<(AppRecord, String), String> {
         let canonical = canonicalize_tool_path(raw_path);
         let rest = canonical
             .strip_prefix("tools.")
@@ -2576,7 +2546,7 @@ impl LinkEngine {
             .get_app(slug)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("UnknownTool: app '{slug}' not found"))?;
-        Ok((app.id, tool_name.to_string()))
+        Ok((app, tool_name.to_string()))
     }
 
     pub async fn invoke_tool_path(
@@ -2586,26 +2556,34 @@ impl LinkEngine {
         approval_approved: bool,
         elicitation_answer: Option<Value>,
     ) -> Result<ToolExecOutcome, String> {
-        let canonical = canonicalize_tool_path(raw_path);
-        let rest = canonical
-            .strip_prefix("tools.")
-            .ok_or_else(|| format!("UnknownTool: path must start with 'tools.': {raw_path}"))?;
-        let (slug, tool_name) = rest.split_once('.').ok_or_else(|| {
-            format!("UnknownTool: path must be 'tools.<slug>.<tool>': {raw_path}")
-        })?;
+        let (app, tool) = self.resolve_target(raw_path)?;
+        self.invoke_resolved(
+            &app,
+            &tool,
+            input,
+            approval_approved,
+            elicitation_answer,
+            true,
+        )
+        .await
+    }
 
-        let app = self
-            .db
-            .get_app(slug)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("UnknownTool: app '{slug}' not found"))?;
-
+    // Use the same app snapshot for the permission checks, execution and any resulting pause.
+    async fn invoke_resolved(
+        &self,
+        app: &AppRecord,
+        tool_name: &str,
+        input: Value,
+        approval_approved: bool,
+        elicitation_answer: Option<Value>,
+        offload_blocking: bool,
+    ) -> Result<ToolExecOutcome, String> {
         // Check `$accounts` forbidden in Executor spec
         if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
             return Err("Execution cancelled".into());
         }
-        let allowed = self.check_profile(&app, tool_name, true).await;
-        self.before_tool(&app, tool_name, allowed.is_ok())?;
+        let allowed = self.check_profile(app, tool_name, offload_blocking).await;
+        self.before_tool(app, tool_name, allowed.is_ok())?;
         allowed?;
         if input.get("$accounts").is_some() {
             return Err("AccountChoiceUnsupported: calls cannot pass $accounts; link accounts to the app instead".to_string());
@@ -2614,9 +2592,9 @@ impl LinkEngine {
         let start = Instant::now();
         let approved = approval_approved
             || self.config.approval_mode == ApprovalMode::Automatic
-            || self.remembered(&app, tool_name);
+            || self.remembered(app, tool_name);
         let permit = self.admit(
-            &app,
+            app,
             tool_name,
             &input,
             approval_approved || elicitation_answer.is_some(),
@@ -2643,17 +2621,17 @@ impl LinkEngine {
                         permit
                             .bind(self)
                             .invoke_script_tool(
-                                &app,
+                                app,
                                 tool_name,
                                 input.clone(),
                                 approved,
                                 elicitation_answer,
-                                true,
+                                offload_blocking,
                             )
                             .await
                     }
                     "mcp" | "openapi" | "graphql" => {
-                        self.invoke_connector(&app, tool_name, input.clone(), approved)
+                        self.invoke_connector(app, tool_name, input.clone(), approved)
                             .await
                     }
                     other => Err(format!("Unsupported app kind '{other}'")),
@@ -2661,13 +2639,8 @@ impl LinkEngine {
             })
             .await;
 
-        self.record_activity(&app, tool_name, &input, &outcome, start);
-        self.after_tool(
-            &app,
-            tool_name,
-            &outcome,
-            start.elapsed().as_millis() as u64,
-        )?;
+        self.record_activity(app, tool_name, &input, &outcome, start);
+        self.after_tool(app, tool_name, &outcome, start.elapsed().as_millis() as u64)?;
         outcome
     }
 
@@ -2775,67 +2748,16 @@ impl LinkEngine {
         approval_approved: bool,
         elicitation_answer: Option<Value>,
     ) -> Result<ToolExecOutcome, String> {
-        let canonical = canonicalize_tool_path(raw_path);
-        let rest = canonical
-            .strip_prefix("tools.")
-            .ok_or_else(|| format!("UnknownTool: path must start with 'tools.': {raw_path}"))?;
-        let (slug, tool_name) = rest.split_once('.').ok_or_else(|| {
-            format!("UnknownTool: path must be 'tools.<slug>.<tool>': {raw_path}")
-        })?;
-
-        let app = self
-            .db
-            .get_app(slug)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("UnknownTool: app '{slug}' not found"))?;
-
-        if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
-            return Err("Execution cancelled".into());
-        }
-        let allowed = self.check_profile(&app, tool_name, false).await;
-        if app.kind == "script" || allowed.is_err() {
-            self.before_tool(&app, tool_name, allowed.is_ok())?;
-        }
-        allowed?;
-        if input.get("$accounts").is_some() {
-            return Err("AccountChoiceUnsupported: calls cannot pass $accounts; link accounts to the app instead".to_string());
-        }
-
-        if app.kind != "script" {
-            return self
-                .invoke_tool_path(raw_path, input, approval_approved, elicitation_answer)
-                .await;
-        }
-
-        let start = Instant::now();
-        let permit = self.admit(
+        let (app, tool) = self.resolve_target(raw_path)?;
+        self.invoke_resolved(
             &app,
-            tool_name,
-            &input,
-            approval_approved || elicitation_answer.is_some(),
+            &tool,
+            input,
+            approval_approved,
+            elicitation_answer,
             false,
-        )?;
-        let outcome = permit
-            .run(permit.bind(self).invoke_script_tool(
-                &app,
-                tool_name,
-                input.clone(),
-                approval_approved
-                    || self.config.approval_mode == ApprovalMode::Automatic
-                    || self.remembered(&app, tool_name),
-                elicitation_answer,
-                false,
-            ))
-            .await;
-
-        self.record_activity(&app, tool_name, &input, &outcome, start);
-        self.after_tool(
-            &app,
-            tool_name,
-            &outcome,
-            start.elapsed().as_millis() as u64,
-        )?;
-        outcome
+        )
+        .await
     }
 
     fn record_activity(
@@ -3011,6 +2933,9 @@ impl LinkEngine {
             .get_app(&schedule.app_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("App '{}' not found", schedule.app_id))?;
+        if self.pinned_deployment.is_some() && self.pinned_deployment != app.active_deployment {
+            return Err("Schedule paused: deployment changed".into());
+        }
         let manifest = self.load_app_manifest(&app).await?;
         let (secrets, app_accounts_json, user_accounts_json) = self
             .build_account_context(&app, &manifest.providers)
@@ -3688,110 +3613,96 @@ impl EngineCodeModeBridge {
         input: Value,
         step: Option<&crate::packages::operation::Step>,
     ) -> Result<Value, String> {
-        let recheck = || -> Result<(), String> {
-            if let Some(step) = step {
-                self.engine.check_operation_step(step)?
-            }
-            Ok(())
-        };
-        let first = if step.is_some_and(|s| s.effect == "write") {
+        // Pin the target before evaluating it, not after a reviewer has answered.
+        // Keep both the pin and the reviewer local to this call in the program.
+        let (app, tool) = self.engine.resolve_target(path)?;
+        let mut runner = self.engine.clone();
+        if runner.pinned_deployment.is_none() {
+            runner.pinned_deployment = app.active_deployment.clone();
+        }
+        let delegated =
+            step.is_some() && runner.actor.as_ref().is_some_and(|a| a.role == "service");
+        let mut approved = false;
+        let mut answers = Vec::new();
+        let mut outcome = if step.is_some_and(|s| s.effect == "write") {
             ToolExecOutcome::ApprovalRequired {
                 message: format!("Allow this reviewed operation to call {path} once?"),
             }
         } else {
-            self.handle.block_on(self.engine.invoke_tool_path_inline(
-                path,
+            self.handle.block_on(runner.invoke_resolved(
+                &app,
+                &tool,
                 input.clone(),
                 false,
                 None,
+                false,
             ))?
         };
-        if step.is_some()
-            && self
-                .engine
-                .actor
-                .as_ref()
-                .is_some_and(|a| a.role == "service")
-            && !matches!(first, ToolExecOutcome::Completed(_))
-        {
-            return Err("Delegated read cannot prompt for more authority".into());
-        }
-        match first {
-            ToolExecOutcome::Completed(val) => Ok(val),
-            ToolExecOutcome::ApprovalRequired { message } => {
-                let (app_id, tool_name) = self.engine.resolve_path_ids(path)?;
-                let req_id = new_approval_id();
-                let (ans_tx, ans_rx) = oneshot::channel();
-                let _ = self.step_tx.blocking_send(CodeModeStep::Paused {
-                    input: input.clone(),
-                    request_id: req_id,
-                    status: "approval-required".to_string(),
-                    app: app_id,
-                    tool: tool_name,
+        loop {
+            let (request_id, status, message, requested_schema) = match outcome {
+                ToolExecOutcome::Completed(value) => return Ok(value),
+                _ if delegated => {
+                    return Err("Delegated read cannot prompt for more authority".into());
+                }
+                ToolExecOutcome::ApprovalRequired { message } if !approved => (
+                    new_approval_id(),
+                    "approval-required",
                     message,
-                    requested_schema: json!({ "type": "object", "properties": {} }),
-                    answer_tx: ans_tx,
-                });
-                let answer = self
-                    .handle
-                    .block_on(async move {
-                        tokio::time::timeout(Duration::from_secs(APPROVAL_TTL_SECS as u64), ans_rx)
-                            .await
-                    })
-                    .map_err(|_| "Approval request expired".to_string())?
-                    .map_err(|_| "Approval request cancelled".to_string())?;
+                    json!({"type":"object","properties":{}}),
+                ),
+                ToolExecOutcome::ApprovalRequired { message } => return Err(message),
+                ToolExecOutcome::InputRequired {
+                    message,
+                    requested_schema,
+                } => (
+                    new_elicitation_id(),
+                    "input-required",
+                    message,
+                    requested_schema,
+                ),
+            };
+            let (answer_tx, answer_rx) = oneshot::channel();
+            self.step_tx
+                .blocking_send(CodeModeStep::Paused {
+                    input: input.clone(),
+                    request_id,
+                    status: status.into(),
+                    app: app.id.clone(),
+                    tool: tool.clone(),
+                    message,
+                    requested_schema,
+                    deployment: app.active_deployment.clone(),
+                    answer_tx,
+                })
+                .map_err(|_| "Execution cancelled")?;
+            let (answer, reviewer) = self
+                .handle
+                .block_on(async move {
+                    tokio::time::timeout(Duration::from_secs(APPROVAL_TTL_SECS as u64), answer_rx)
+                        .await
+                })
+                .map_err(|_| "Request expired")?
+                .map_err(|_| "Request cancelled")?;
+            if status == "approval-required" {
                 if answer.action != "accept" {
                     return Err(format!("Tool call {}ed by user", answer.action));
                 }
-                recheck()?;
-                match self
-                    .handle
-                    .block_on(self.engine.invoke_tool_path_inline(path, input, true, None))?
-                {
-                    ToolExecOutcome::Completed(v) => Ok(v),
-                    _ => Err("Unexpected pause after approval".to_string()),
-                }
+                approved = true;
+                runner.audit.reviewer = reviewer;
+                answers.clear();
+            } else {
+                answers.push(answer.into_elicitation());
             }
-            ToolExecOutcome::InputRequired {
-                message,
-                requested_schema,
-            } => {
-                let (app_id, tool_name) = self.engine.resolve_path_ids(path)?;
-                let req_id = new_elicitation_id();
-                let (ans_tx, ans_rx) = oneshot::channel();
-                let _ = self.step_tx.blocking_send(CodeModeStep::Paused {
-                    input: input.clone(),
-                    request_id: req_id,
-                    status: "input-required".to_string(),
-                    app: app_id,
-                    tool: tool_name,
-                    message,
-                    requested_schema,
-                    answer_tx: ans_tx,
-                });
-                let answer = self
-                    .handle
-                    .block_on(async move {
-                        tokio::time::timeout(Duration::from_secs(APPROVAL_TTL_SECS as u64), ans_rx)
-                            .await
-                    })
-                    .map_err(|_| "Input request expired".to_string())?
-                    .map_err(|_| "Input request cancelled".to_string())?;
-                let elicit_val = json!({
-                    "action": answer.action,
-                    "content": answer.content.unwrap_or_else(|| json!({}))
-                });
-                recheck()?;
-                match self.handle.block_on(self.engine.invoke_tool_path_inline(
-                    path,
-                    input,
-                    true,
-                    Some(elicit_val),
-                ))? {
-                    ToolExecOutcome::Completed(v) => Ok(v),
-                    _ => Err("Unexpected nested elicitation".to_string()),
-                }
+            if let Some(step) = step {
+                runner.check_operation_step(step)?;
             }
+            // Re-resolve on every resume so check_profile compares the live deployment to the pin.
+            outcome = self.handle.block_on(runner.invoke_tool_path_inline(
+                path,
+                input.clone(),
+                approved,
+                (!answers.is_empty()).then(|| Value::Array(answers.clone())),
+            ))?;
         }
     }
 }

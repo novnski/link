@@ -474,6 +474,15 @@ impl Database {
             .map(|s| s.name.clone())
             .collect::<Vec<_>>();
         Self::prune_schedules_on(&tx, &dep.app_id, &names)?;
+        let shared = crate::workspace::active(&tx)?;
+        if shared {
+            // Upserts preserve the prior enabled flag, including on redeploy.
+            tx.execute(
+                "UPDATE schedules SET enabled=0 WHERE app_id=?1 AND NOT EXISTS
+                 (SELECT 1 FROM service_schedules WHERE schedule=schedules.id AND deployment=?2)",
+                params![dep.app_id, dep.id],
+            )?;
+        }
         for s in &manifest.schedules {
             Self::write_schedule(
                 &tx,
@@ -483,7 +492,7 @@ impl Database {
                     name: s.name.clone(),
                     kind: s.kind.clone(),
                     spec: s.spec.clone(),
-                    enabled: true,
+                    enabled: !shared,
                     last_run_at: None,
                     next_run_at: Some(now.clone()),
                     last_status: None,

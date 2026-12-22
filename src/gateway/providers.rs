@@ -223,8 +223,18 @@ impl LinkEngine {
         }
         Ok(None)
     }
-    pub(super) fn missing_scope(&self, c: &Connection, missing: &str) -> Result<Value> {
-        let mut p = self.secret_for(c)?;
+    pub(super) async fn missing_scope(&self, target: &Connection, missing: &str) -> Result<Value> {
+        let lock = self.gateway.auth.lock(&target.address);
+        let _guard = lock.lock().await;
+        self.revalidate()?;
+        let mut c = self.latest(&target.address)?;
+        if !self.can_refresh(&c) {
+            return Ok(
+                json!({"ok":false,"error":{"code":"insufficient_scope","scope":missing,
+                "message":"Ask the account owner to review the required scopes."}}),
+            );
+        }
+        let mut p = self.secret_for(&c)?;
         let g = p.grant.as_mut().ok_or("missing_grant")?;
         let mut scopes = g
             .scope
@@ -235,7 +245,6 @@ impl LinkEngine {
             .collect::<std::collections::BTreeSet<_>>();
         scopes.extend(missing.split_whitespace().map(str::to_owned));
         g.scope = Some(scopes.into_iter().collect::<Vec<_>>().join(" "));
-        let mut c = c.clone();
         c.reauth = true;
         self.update_saved(&mut c, Some(&p))?;
         self.gateway.auth.changed();

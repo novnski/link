@@ -58,7 +58,7 @@ async fn discover(State(e): State<LinkEngine>, Json(args): Json<Value>) -> Json<
     let result = async {
         if let Some(address) = args["address"].as_str()
             && let Some(app) =
-                e.db.get_app(address.trim_start_matches("tools."))
+                e.db.get_app(crate::ids::tool_target(address))
                     .map_err(err)?
             && matches!(app.kind.as_str(), "script" | "graphql" | "mcp" | "openapi")
         {

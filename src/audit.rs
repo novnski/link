@@ -40,8 +40,7 @@ pub(crate) fn init(db: &Connection) -> rusqlite::Result<()> {
 }
 
 fn enabled(c: &Connection) -> Result<bool> {
-    c.query_row("SELECT EXISTS(SELECT 1 FROM workspace)", [], |r| r.get(0))
-        .map_err(|_| UNAVAILABLE.into())
+    crate::workspace::active(c).map_err(|_| UNAVAILABLE.into())
 }
 
 fn insert(c: &Connection, entry: &Value) -> Result<()> {

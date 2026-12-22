@@ -98,10 +98,7 @@ fn roster(db: &Db, full: bool) -> Result<Value> {
     Ok(r)
 }
 fn permission(policy: &Policy, t: &Value) -> &'static str {
-    let path = t["path"]
-        .as_str()
-        .unwrap_or("")
-        .trim_start_matches("tools.");
+    let path = crate::ids::tool_target(t["path"].as_str().unwrap_or(""));
     if t["policy"] == "block" || !policy.allows("tool", path) {
         "deny"
     } else if t["policy"] == "ask" || policy.requires_review(path) {

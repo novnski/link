@@ -612,7 +612,7 @@ impl LinkEngine {
             return Err("RateLimited pending approvals. Finish or cancel one first.".into());
         }
         let label = if clean(tool) {
-            tool.trim_start_matches("tools.")
+            crate::ids::tool_target(tool)
         } else {
             "unlisted"
         };

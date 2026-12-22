@@ -346,13 +346,13 @@ pub(crate) async fn request(config: &Config, v: Value) -> Result<Value> {
             let Some(p) = s.request(id) else {
                 return Ok(json!({"status":"unavailable"}));
             };
-            let response: ResumeResponse =
+            let mut response: ResumeResponse =
                 serde_json::from_value(body.clone()).map_err(|_| "Invalid response")?;
             if p.status == "input-required" && response.action == "accept" {
-                crate::schema::validate_and_apply_defaults(
+                response.content = Some(crate::schema::validate_and_apply_defaults(
                     &p.schema,
-                    response.content.as_ref().unwrap_or(&Value::Null),
-                )?;
+                    response.content.as_ref().unwrap_or(&json!({})),
+                )?);
             }
             let result = engine
                 .decide(id, response, body["scope"].as_str().unwrap_or("once"))

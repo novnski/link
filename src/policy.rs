@@ -147,10 +147,11 @@ impl Policy {
     pub fn allows(&self, kind: &str, target: &str) -> bool {
         self.decision(kind, target).0
     }
+    /// Like `allows`, this takes a namespace-relative policy target, not an MCP path.
     pub(crate) fn requires_review(&self, target: &str) -> bool {
-        self.rules.iter().any(|r| {
-            r.effect == "ask" && Self::matches(r, "tool", target.trim_start_matches("tools."))
-        })
+        self.rules
+            .iter()
+            .any(|r| r.effect == "ask" && Self::matches(r, "tool", target))
     }
     pub(crate) fn member(c: &Connection, subject: &str) -> Result<Self> {
         let mut view = Self::default();
@@ -209,8 +210,7 @@ impl LinkEngine {
 
     pub(crate) fn permitted_tool(&self, app: &AppRecord, t: &DiscoveredTool) -> bool {
         self.includes(app, Some(&t.name))
-            && (self.actor.is_none()
-                || !self.scope.as_ref().is_some_and(|p| p.read_only)
+            && (!self.scope.as_ref().is_some_and(|p| p.read_only)
                 || t.kind == "query" && t.annotations["destructiveHint"] != true)
     }
 

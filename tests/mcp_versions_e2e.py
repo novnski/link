@@ -23,11 +23,11 @@ APP = """
 import {defineApp,router,mutation,object} from "apps";
 export default defineApp({},{skills:[{name:"guide",description:"Fixture",content:"Fixture guide"}],tools:router({
  ask:mutation({approval:false,input:object({})},async c=>{
- const ask=message=>c.elicit({message,requestedSchema:{type:"object",properties:{answer:{type:"string"}},required:["answer"]}});
+ const ask=message=>c.elicit({message,requestedSchema:{type:"object",properties:{answer:{type:"string"},suffix:{type:"string",default:"!"}},required:["answer"]}});
  const a=await ask("First"); if(a.action!=="accept")return a.action;
  const b=await ask("Second"); if(b.action!=="accept")return b.action;
  await c.fetch("BASE/finish",{method:"POST"});
- return a.content.answer+"-"+b.content.answer;
+ return a.content.answer+"-"+b.content.answer+(b.content.suffix || "");
  })
 })})
 """
@@ -263,7 +263,7 @@ with (
         finished = rpc(last)
         assert (
             finished["result"]["structuredContent"]["execution"]["value"]["value"]
-            == "First-Second"
+            == "First-Second!"
         )
         assert rpc(last)["error"]["code"] == -32602
         h.check("two rounds, no replay", len(writes) == 1)
@@ -294,7 +294,7 @@ with (
                 stdio(reply(nxt, 25, "Second"))["result"]["structuredContent"][
                     "execution"
                 ]["value"]["value"]
-                == "First-Second"
+                == "First-Second!"
                 and len(writes) == 2,
             )
             proc.stdin.close()

@@ -38,8 +38,10 @@ impl LinkEngine {
                     .vault
                     .decrypt(&format!("pending:{id}"), &sealed)
                     .map_err(|_| "Cannot decrypt pending decision")?;
-                let req: PendingRequest =
+                let mut req: PendingRequest =
                     serde_json::from_slice(&raw).map_err(|_| "Invalid pending decision")?;
+                // Older checkpoints may have used the narrower preview filter.
+                req.summary.input = preview(req.summary.input);
                 if req.summary.request_id != id {
                     return Err("Invalid pending identity".into());
                 }

@@ -48,7 +48,7 @@ impl Source {
     fn build(e: &LinkEngine, app: &AppRecord, c: Option<&Connection>) -> Option<Self> {
         let name = c.map_or_else(
             || app.slug.clone(),
-            |v| v.address.trim_start_matches("tools.").to_owned(),
+            |v| crate::ids::tool_target(&v.address).to_owned(),
         );
         let key = format!("upstream/{name}");
         let member = c.and_then(|_| name.split_once('.').map(|(_, s)| format!("{s}.content")));

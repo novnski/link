@@ -144,8 +144,9 @@ fn resume(engine: &LinkEngine, req: &Value) -> Result<Value, Value> {
         .as_object()
         .filter(|v| v.len() == 1)
         .ok_or_else(invalid)?;
-    let answer = answers
+    let mut answer = answers
         .get(saved["key"].as_str().ok_or_else(invalid)?)
+        .cloned()
         .ok_or_else(invalid)?;
     if !matches!(
         answer["action"].as_str(),
@@ -155,13 +156,16 @@ fn resume(engine: &LinkEngine, req: &Value) -> Result<Value, Value> {
     }
     if answer["action"] == "accept" && !saved["schema"].is_null() {
         let v = answer.get("content").cloned().unwrap_or_else(|| json!({}));
-        crate::schema::validate_and_apply_defaults(&saved["schema"], &v).map_err(|_| invalid())?;
+        answer["content"] = crate::schema::validate_and_apply_defaults(&saved["schema"], &v)
+            .map_err(|_| invalid())?;
     }
+    engine.revalidate().map_err(|_| invalid())?;
     if !engine.claim_page(&path) {
         return Err(invalid());
     }
     if let Some(address) = saved["authorization"].as_str() {
         let status = engine.consent_status(address).map_err(|_| invalid())?;
+        engine.revalidate().map_err(|_| invalid())?;
         return Ok(
             json!({"jsonrpc":"2.0","id":id,"result":{"resultType":"complete","content":[{"type":"text","text":status.to_string()}],"structuredContent":status}}),
         );

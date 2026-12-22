@@ -19,7 +19,12 @@ const svc=defineProvider({name:"Mock",hosts:["example.test"],auth:{token:secrets
 export default defineApp({user:{accounts:{demo:svc}}},{tools:router({
  read:query({input:object({})},async()=>1),
  hidden:mutation({approval:false,input:object({})},async()=>0),
- edit:mutation({approval:"Review",input:object({text:string()})},async(c,x)=>x.text)
+ edit:mutation({approval:"Review",input:object({text:string()})},async(c,x)=>x.text),
+ gated:mutation({input:object({}),approval:async c=>{
+   const first=await c.elicit({message:"First"});
+   const second=await c.elicit({message:"Second"});
+   return "Review "+first.action+" and "+second.action;
+ }},async c=>(await c.elicit({message:"After approval"})).content.answer)
 })});
 """
 
@@ -59,6 +64,7 @@ export default defineApp({user:{accounts:{demo:svc}}},{tools:router({
 
         grant("alex", "account", acc)
         grant("alex", "tool", "example.edit")
+        grant("alex", "tool", "example.gated")
         grant("alex", "tool", "example.read")
         grant("lead", "admin", "audit")
         h.admin(
@@ -139,12 +145,73 @@ export default defineApp({user:{accounts:{demo:svc}}},{tools:router({
             assert any(
                 r["operation"] == "tools.example.edit"
                 and r["outcome"] == "completed"
+                and r["reviewer"] == "local"
                 and r["accounts"][0].startswith("account-")
                 for r in timeline
             )
             h.evidence["timeline " + str(ids.index(i))] = [
                 (r["operation"], r["outcome"]) for r in timeline
             ]
+
+        def resume(pause, action, **content):
+            return invoke(
+                "resume",
+                {
+                    "requestId": pause["requestId"],
+                    "response": {"action": action, "content": content},
+                },
+            )
+
+        for mode, args in [
+            ("execute", {"code": "return await tools.example.gated({})"}),
+            ("call", {"calls": {"path": "tools.example.gated", "input": {}}}),
+        ]:
+            for action in ("accept", "decline", "cancel"):
+                one = invoke(mode, args)
+                assert one["elicitation"]["message"] == "First"
+                two = resume(one, action)
+                assert two["elicitation"]["message"] == "Second"
+                gate = resume(two, "accept", answer="before")
+                assert gate["status"] == "approval-required"
+                assert gate["elicitation"]["message"] == f"Review {action} and accept"
+                assert h.rpc(
+                    a["token"],
+                    "tools/call",
+                    {
+                        "name": "resume",
+                        "arguments": {
+                            "requestId": gate["requestId"],
+                            "response": {"action": "accept"},
+                        },
+                    },
+                )["result"]["isError"]
+                after = h.admin(
+                    "/v1/approvals/" + gate["requestId"], {"action": "accept"}
+                )
+                assert after["elicitation"]["message"] == "After approval"
+                done = resume(after, "accept", answer="after")["execution"]
+                assert done["ok"] and "after" in str(done["value"])
+            h.check(
+                mode + " form answers never grant approval or leak into the handler",
+                True,
+            )
+
+        stale = invoke(
+            "execute", {"code": 'return await tools.example.edit({text:"old"})'}
+        )
+        h.admin(
+            "/v1/apps/example/deploy",
+            {
+                "files": [
+                    {"path": "index.ts", "content": app.replace("Review", "New review")}
+                ]
+            },
+        )
+        result = h.admin("/v1/approvals/" + stale["requestId"], {"action": "accept"})
+        h.check(
+            "redeployment invalidates a code approval",
+            result["status"] == "unavailable",
+        )
         h.cli("policy", "remove", "member:lead", "admin", "audit")
         h.request("/v1/audit", remote=True, token=lead["token"], status=403)
         h.check("revoked auditor denied", True)

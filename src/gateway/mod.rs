@@ -207,7 +207,7 @@ impl LinkEngine {
                 && eq("owner", &c.owner)
                 && eq("name", &c.name)
                 && (eq("address", &c.address)
-                    || eq("address", c.address.trim_start_matches("tools."))
+                    || eq("address", crate::ids::tool_target(&c.address))
                     || eq("address", &c.integration))
         });
         Ok(rows)
@@ -383,7 +383,7 @@ impl LinkEngine {
         let team_review = self
             .actor
             .as_ref()
-            .is_some_and(|a| a.policy.requires_review(&path));
+            .is_some_and(|a| a.policy.requires_review(crate::ids::tool_target(&path)));
         if team_review && !explicit || policy != "approve" && !approved {
             return Ok(ToolExecOutcome::ApprovalRequired {
                 message: format!("Run {path}?"),
@@ -406,10 +406,13 @@ impl LinkEngine {
             Ok(data) => json!({"ok":true,"data":data}),
             Err(message) if message.starts_with("insufficient_scope:") => {
                 let personal = self.employee_connection(&connection, false)?;
-                let mut v =
-                    self.missing_scope(personal.as_ref().unwrap_or(&connection), &message[19..])?;
+                let mut v = self
+                    .missing_scope(personal.as_ref().unwrap_or(&connection), &message[19..])
+                    .await?;
                 v["error"]["address"] = json!(connection.address);
-                self.add_consent(&connection, &mut v)?;
+                // An owner scope update advances the grant generation. Authorize the
+                // sign-in link against the current record, not the pre-call snapshot.
+                self.add_consent(&self.latest(&connection.address)?, &mut v)?;
                 v
             }
             Err(message) if message == "oauth_reauth_required" && connection.method.is_none() => {

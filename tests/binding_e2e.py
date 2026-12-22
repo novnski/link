@@ -152,7 +152,22 @@ with (
             },
         )
         h.cli("profiles", "create", "worker", "--allow", "fixture,remote,rest")
+
+        def enabled(slug):
+            return h.admin("/v1/schedules?app=" + slug)["schedules"][0]["enabled"]
+
+        assert enabled("fixture")
         h.cli("workspace", "init")
+        h.check("personal schedules paused on sharing", not enabled("fixture"))
+        h.admin(
+            "/v1/apps",
+            {
+                "name": "Scheduled",
+                "slug": "scheduled",
+                "files": [{"path": "index.ts", "content": APP.replace("BASE", base)}],
+            },
+        )
+        h.check("new shared schedules start disabled", not enabled("scheduled"))
         prov = h.admin("/v1/apps/fixture")["providers"][0]["providerId"]
         accounts = {
             n: h.admin(
@@ -343,6 +358,7 @@ with (
         )
         h.check("shared data survives", val("sam", "get")["cache"] == "shared")
         plan = {"app": "fixture", "schedule": "summary"}
+        h.admin("/v1/bindings", {**plan, "action": "run"}, status=400)
         h.admin(
             "/v1/bindings",
             {**plan, "action": "schedule", "device": clients["bot"]["deviceId"]},

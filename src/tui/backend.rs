@@ -229,7 +229,7 @@ impl Backend {
                 "manage" => e.manage_connection(&args).await,
                 "refresh" => {
                     if let Some(name) = args["address"].as_str()
-                        && let Ok(Some(app)) = e.db.get_app(name.trim_start_matches("tools."))
+                        && let Ok(Some(app)) = e.db.get_app(crate::ids::tool_target(name))
                         && matches!(app.kind.as_str(), "script" | "mcp" | "openapi" | "graphql")
                     {
                         return e.refresh_native(&app).await;
