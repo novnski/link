@@ -558,3 +558,151 @@ async fn test_daemon_probe_is_isolated_per_data_dir() {
     assert!(daemon::probe_running_daemon(&cfg_a).await.is_none());
     assert!(daemon::probe_running_daemon(&cfg_b).await.is_none());
 }
+
+#[test]
+fn test_sql_authorizer_denies_attach_pragma_for_bare_app_ids() {
+    // Bare `app_<hex>` IDs (no `.` / actor suffix) must get the same authorizer
+    // as scoped IDs: ATTACH, DETACH and PRAGMA are denied on every connection,
+    // including parameterized and expression-based forms.
+    let dir = tempfile::tempdir().unwrap();
+    let app_db_dir = dir.path().join("custom_dbs");
+    let app_id = "app_0123456789abcdef";
+    let db_path = app_db_dir.join(format!("{app_id}.db"));
+    let attach_path = dir.path().join("attached.db");
+    let vacuum_path = dir.path().join("vacuum.db");
+    let attach_str = attach_path.to_string_lossy().into_owned();
+    let vacuum_str = vacuum_path.to_string_lossy().into_owned();
+    let attach_lit = attach_str.replace('\'', "''");
+    let vacuum_lit = vacuum_str.replace('\'', "''");
+
+    let sql_err = |query: &str, params: &[Value], read_only: bool| -> String {
+        link::db::execute_app_sql(&app_db_dir, app_id, query, params, read_only).expect_err(
+            &format!("expected SQL error for `{query}` (read_only={read_only})"),
+        )
+    };
+
+    // Seed the database with a table and verify normal CRUD still works.
+    link::db::execute_app_sql(
+        &app_db_dir,
+        app_id,
+        "CREATE TABLE IF NOT EXISTS items (v TEXT)",
+        &[],
+        false,
+    )
+    .unwrap();
+    assert!(db_path.exists());
+    link::db::execute_app_sql(
+        &app_db_dir,
+        app_id,
+        "INSERT INTO items (v) VALUES (?1)",
+        &[json!("ok")],
+        false,
+    )
+    .unwrap();
+    let rows = link::db::execute_app_sql(
+        &app_db_dir,
+        app_id,
+        "SELECT v FROM items WHERE v = ?1",
+        &[json!("ok")],
+        true,
+    )
+    .unwrap();
+    assert_eq!(rows, vec![json!({ "v": "ok" })]);
+
+    for read_only in [true, false] {
+        let list = sql_err("PRAGMA database_list", &[], read_only);
+        assert!(
+            list.contains("not authorized"),
+            "PRAGMA database_list must be denied by authorizer (read_only={read_only}): {list}"
+        );
+
+        let tvf_pragma = sql_err("SELECT * FROM pragma_database_list", &[], read_only);
+        assert!(
+            tvf_pragma.contains("not authorized"),
+            "pragma_database_list must be denied by authorizer (read_only={read_only}): {tvf_pragma}"
+        );
+
+        let attach_literal = sql_err(
+            &format!("ATTACH DATABASE '{attach_lit}' AS x"),
+            &[],
+            read_only,
+        );
+        assert!(
+            attach_literal.contains("not authorized"),
+            "literal ATTACH must be denied by authorizer (read_only={read_only}): {attach_literal}"
+        );
+        assert!(
+            !attach_path.exists(),
+            "literal ATTACH must not create a file"
+        );
+
+        let attach_param = sql_err("ATTACH DATABASE ?1 AS x", &[json!(attach_str)], read_only);
+        assert!(
+            attach_param.contains("not authorized"),
+            "parameterized ATTACH must be denied by authorizer (read_only={read_only}): {attach_param}"
+        );
+        assert!(
+            !attach_path.exists(),
+            "parameterized ATTACH must not create a file"
+        );
+
+        let attach_expr = sql_err(
+            "ATTACH DATABASE (?1 || '') AS x",
+            &[json!(attach_str)],
+            read_only,
+        );
+        assert!(
+            attach_expr.contains("not authorized"),
+            "expression ATTACH must be denied by authorizer (read_only={read_only}): {attach_expr}"
+        );
+        assert!(
+            !attach_path.exists(),
+            "expression ATTACH must not create a file"
+        );
+
+        let detach_literal = sql_err("DETACH DATABASE 'main'", &[], read_only);
+        assert!(
+            detach_literal.contains("not authorized"),
+            "literal DETACH must be denied by authorizer (read_only={read_only}): {detach_literal}"
+        );
+
+        let detach_param = sql_err("DETACH DATABASE ?1", &[json!("main")], read_only);
+        assert!(
+            detach_param.contains("not authorized"),
+            "parameterized DETACH must be denied by authorizer (read_only={read_only}): {detach_param}"
+        );
+    }
+
+    let vacuum_literal = sql_err(&format!("VACUUM INTO '{vacuum_lit}'"), &[], false);
+    assert!(
+        vacuum_literal.contains("authorization denied")
+            || vacuum_literal.contains("not authorized"),
+        "literal VACUUM INTO must be denied by authorizer: {vacuum_literal}"
+    );
+    assert!(
+        !vacuum_path.exists(),
+        "literal VACUUM INTO must not write a file"
+    );
+
+    let vacuum_param = sql_err("VACUUM INTO ?1", &[json!(vacuum_str)], false);
+    assert!(
+        vacuum_param.contains("authorization denied") || vacuum_param.contains("not authorized"),
+        "parameterized VACUUM INTO must be denied by authorizer: {vacuum_param}"
+    );
+    assert!(
+        !vacuum_path.exists(),
+        "parameterized VACUUM INTO must not write a file"
+    );
+
+    let vacuum_ro = sql_err("VACUUM INTO ?1", &[json!(vacuum_str)], true);
+    assert!(
+        vacuum_ro.contains("mutation")
+            || vacuum_ro.contains("authorization denied")
+            || vacuum_ro.contains("not authorized"),
+        "read-only VACUUM INTO must be denied: {vacuum_ro}"
+    );
+    assert!(
+        !vacuum_path.exists(),
+        "read-only VACUUM INTO must not write a file"
+    );
+}

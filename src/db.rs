@@ -1089,12 +1089,15 @@ pub fn execute_app_sql(
             .map_err(|e| e.to_string())?;
     }
 
-    if app_id.contains('.') {
+    {
         use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
         conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
-            AuthAction::Attach { .. } | AuthAction::Detach { .. } | AuthAction::Pragma { .. } => {
-                Authorization::Deny
-            }
+            // Parameterized or expression-based ATTACH/DETACH pass a NULL argument
+            // to SQLite's authorizer, which rusqlite maps to AuthAction::Unknown.
+            AuthAction::Attach { .. }
+            | AuthAction::Detach { .. }
+            | AuthAction::Pragma { .. }
+            | AuthAction::Unknown { .. } => Authorization::Deny,
             _ => Authorization::Allow,
         }));
     }
