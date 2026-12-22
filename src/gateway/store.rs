@@ -569,3 +569,26 @@ impl LinkEngine {
         Ok(tools)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_slug_does_not_broaden_a_policy() {
+        let rules = [json!({"pattern":"tools.tools.*","action":"block"})];
+        assert_eq!(
+            policy_for(&rules, "tools.tools.user.default.read", false),
+            "block"
+        );
+        assert_eq!(
+            policy_for(&rules, "tools.mail.user.default.read", false),
+            "approve"
+        );
+        let rules = [json!({"pattern":"tools.tools.read","action":"ask"})];
+        assert_eq!(
+            policy_for(&rules, "tools.tools.user.default.read", false),
+            "ask"
+        );
+    }
+}

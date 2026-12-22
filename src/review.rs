@@ -35,6 +35,20 @@ pub(crate) fn review_input(input: &Value) -> Value {
     hide(&mut masked);
     masked
 }
+
+#[test]
+fn previews_mask_nested_credentials_and_handles() {
+    let input = json!({"safe":"visible","items":[{"x-api-key":"private", "privateKey":"private",
+        "session_token":"private", "cookie":"private", "value":"__link_secret_private"}]});
+    for view in [preview(input.clone()), review_input(&input)] {
+        assert_eq!(view["safe"], "visible");
+        assert!(view["items"][0].as_object().unwrap().values().all(|v| {
+            v.as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("[redacted]"))
+        }));
+    }
+}
+
 impl LinkEngine {
     pub fn grant_list(&self, clear: &str) -> Result<Value, String> {
         let db = self.db.lock();

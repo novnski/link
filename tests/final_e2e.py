@@ -489,6 +489,16 @@ def profiles():
         ("call", {"calls": {"path": "tools.link.apps.list"}}),
     ]:
         check("45 rejected " + name, "Forbidden" in str(run(name, **args)))
+    for name, args in [
+        ("search", {}),
+        ("describe", {"paths": ["tools.other.ping", "tools.other.write"]}),
+    ]:
+        items = tool(name, args, "/mcp/two", reader)["items"]
+        paths = {item["path"] for item in items}
+        check(
+            "45 readonly " + name,
+            "tools.other.ping" in paths and "tools.other.write" not in paths,
+        )
     check(
         "45 readonly",
         "read-only"

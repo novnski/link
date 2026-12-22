@@ -357,7 +357,20 @@ with (
     release = submit(source)
     assert not package("list", who="consumer")["packages"]
     approve(release["reviewUrl"])
-    install(first)
+    run_target = first["app"] + ".run"
+    h.cli("policy", "set", "group:support", "app", first["app"], "--effect", "allow")
+    h.cli("policy", "set", "member:consumer", "tool", run_target, "--effect", "deny")
+    assert package("plan", "summary", who="consumer")["missing"] == [
+        "Request permission for " + run_target
+    ]
+    h.cli("policy", "remove", "group:support", "app", first["app"])
+    h.cli("policy", "set", "member:consumer", "tool", run_target, "--effect", "allow")
+    h.check(
+        "run-only grant is sufficient",
+        not package("plan", "summary", who="consumer")["missing"],
+    )
+    rev = first["revision"]
+    package("install", "summary", "--revision", rev, "--accept", rev, who="consumer")
     assert "paid" not in str(invoke(first, token=stranger)) and not counts
     assert "paid" not in str(invoke(first, {"order": 5})) and not counts
     result = invoke(first)
@@ -372,6 +385,9 @@ with (
     h.cli(
         "policy", "set", "member:consumer", "tool", "billing.read", "--effect", "deny"
     )
+    assert package("plan", "summary", who="consumer")["missing"] == [
+        "Request permission for billing.read"
+    ]
     denied = invoke(first)
     assert "billing" in str(denied).lower() or "access" in str(denied).lower()
     assert "59.90" not in str(req("tools.billing.read"))
