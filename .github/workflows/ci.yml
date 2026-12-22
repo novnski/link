@@ -32,13 +32,13 @@ jobs:
       RUST_BACKTRACE: "1"
       RUST_MIN_STACK: "8388608"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Select stable Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - name: Cache Rust dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry/index
@@ -56,7 +56,7 @@ jobs:
       - name: Lint all Rust targets
         if: runner.os == 'macOS'
         run: cargo +stable clippy --locked --all-targets -- -D warnings
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Exercise scoped access, clients, approvals and MCP
@@ -150,7 +150,7 @@ jobs:
         run: python tests/restricted_provider_e2e.py target/debug/mlink target/restricted-provider-e2e.json
       - name: Select Node for the optional identity fixtures
         if: runner.os == 'Linux'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: Prepare pinned identity fixtures
@@ -186,7 +186,7 @@ jobs:
         run: python tests/onboarding_e2e.py target/debug/mlink target/onboarding-e2e.json
       - name: Save sanitized end-to-end receipts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: link-e2e-${{ runner.os }}
           path: |
@@ -202,10 +202,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Build the actual non-root image
@@ -215,7 +215,7 @@ jobs:
           mkdir -p target
           python tests/compose_e2e.py target/compose-e2e.json link-gateway:smoke
       - name: Save the sanitized deployment receipt
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: link-compose-linux
           path: target/compose-e2e.json

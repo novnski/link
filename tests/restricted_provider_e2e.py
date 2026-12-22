@@ -302,6 +302,33 @@ with (
         )
         h.cli("refresh", "secondary")
         h.cli("access", "tools.secondary.user.default.read", "approve")
+        save(v1)
+        alias = tmp / "alias"
+        alias.symlink_to(root, target_is_directory=True)
+        invalid = [Path("runner"), alias]
+        for delimiter in (",", '"', "\r", "\n"):
+            folder = tmp / ("mount" + delimiter)
+            folder.mkdir(mode=0o700)
+            invalid.append(folder)
+        for folder in invalid:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    repo / "deploy/providers/companion.py",
+                    "--manifest",
+                    config,
+                    "--profile",
+                    h.data,
+                    "--socket",
+                    folder / "reports.sock",
+                ],
+                cwd=tmp,
+                capture_output=True,
+                timeout=5,
+            )
+            assert result.returncode == 2 and not sock.exists()
+        h.check("invalid Docker mount paths rejected before listening", True)
         with companion(v1):
             assert h.cli("refresh", "reports")["toolCount"] == 2
             h.cli("access", unused, "block")
