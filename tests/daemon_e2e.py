@@ -722,8 +722,9 @@ import broken from "./absent"
 export default token`;
 const marker=/import [^/]+ from/;
 function id<T = number>(x: T) { return x }
+function copy<T>(obj: T) { return id<{ [K in keyof T]: T[K] }>(obj) }
 export default defineApp({},{tools:router({
-check:query({input:object({})},async()=>[id(num!),other,more,text,marker.test("import hi from")])
+check:query({input:object({})},async()=>[copy({num}).num!,other,more,text,marker.test("import hi from")])
 })});
 """,
         "lib/index.js": 'export { number } from "../value"; export * from "./other";',
@@ -742,9 +743,14 @@ check:query({input:object({})},async()=>[id(num!),other,more,text,marker.test("i
     check("22 multiline imports, JS and index resolution", value[:3] == [3, 7, 9])
     generic = execute(
         'function id<T = string>(x: T) { return x } '
-        'const less = 1 < 2, more = 3 > (4); return [id("ok"), id<42>(42), less, more]'
+        'const less = 1 < 2, more = 3 > (4); '
+        'const row = id<{ [K in "count"]: number }>({count: 7}); '
+        'return [id("ok"), id<42>(42), less, more, row.count]'
     )
-    check("generic defaults and comparisons", generic["execution"]["value"] == ["ok", 42, True, False])
+    check(
+        "generic defaults, mapped types and comparisons",
+        generic["execution"]["value"] == ["ok", 42, True, False, 7],
+    )
     check(
         "22 template and regex survive",
         value[3].endswith('import broken from "./absent"\nexport default token')

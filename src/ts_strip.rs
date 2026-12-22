@@ -608,10 +608,11 @@ fn tokenize(src: &str) -> Vec<Token> {
             continue;
         }
 
-        // Multi-char punctuators
+        // Keep adjacent `>` tokens separate: nested generics can close three
+        // or more levels at once. JS shifts are emitted verbatim.
         if i + 2 < n {
             let tri = src.get(i..i + 3).unwrap_or_default();
-            if matches!(tri, "===" | "!==" | "..." | ">>>" | "??=" | "&&=" | "||=") {
+            if matches!(tri, "===" | "!==" | "..." | "??=" | "&&=" | "||=") {
                 tokens.push(Token {
                     kind: TokKind::Punct,
                     text: tri.to_string(),
@@ -985,21 +986,25 @@ fn skip_type_expr(tokens: &[Token], start: usize, allow_stop_at_eq: bool) -> usi
 }
 
 fn match_generic_angle(tokens: &[Token], open_lt: usize) -> Option<usize> {
-    let mut depth = 0i32;
-    let mut i = open_lt;
-    while i < tokens.len() {
-        let t = tokens[i].text.as_str();
-        if t == "<" {
-            depth += 1;
-        } else if t == ">" {
-            depth -= 1;
-            if depth == 0 {
-                return Some(i + 1);
+    let mut closing = Vec::new();
+    for (i, token) in tokens.iter().enumerate().skip(open_lt) {
+        match token.text.as_str() {
+            "<" => closing.push(">"),
+            "{" => closing.push("}"),
+            "[" => closing.push("]"),
+            "(" => closing.push(")"),
+            // Semicolons can separate object type members, not statements.
+            ";" if closing.last() != Some(&"}") => return None,
+            end @ (">" | "}" | "]" | ")") => {
+                if closing.pop()? != end {
+                    return None;
+                }
+                if closing.is_empty() {
+                    return Some(i + 1);
+                }
             }
-        } else if t == ";" || t == "{" && depth == 0 {
-            return None;
+            _ => {}
         }
-        i += 1;
     }
     None
 }
@@ -1016,36 +1021,44 @@ fn starts_type_parameters(slice: &[Token]) -> bool {
 }
 
 fn looks_like_type_list(slice: &[Token], attached: bool) -> bool {
-    // A literal can be the entire type argument. For ambiguous numeric or
-    // string comparisons, prefer JS when both call boundaries are spaced.
-    slice.iter().any(|t| {
-        t.kind == TokKind::Ident
-            || (attached && matches!(t.kind, TokKind::String | TokKind::Number))
-    }) && !slice.iter().any(|tok| {
-        matches!(
-            tok.text.as_str(),
-            ";" | "=="
-                | "==="
-                | "&&"
-                | "||"
-                | "??"
-                | "!="
-                | "!=="
-                | "<="
-                | ">="
-                | "+"
-                | "-"
-                | "*"
-                | "/"
-                | "%"
-                | "="
-                | "++"
-                | "--"
-                | "!"
-                | "in"
-                | "instanceof"
-        )
-    })
+    let mut has_type = false;
+    let mut significant = slice.iter().filter(|t| !is_trivia(t)).peekable();
+    let mut recent = [""; 3];
+    let mut braces = 0;
+    while let Some(token) = significant.next() {
+        let [leader, bracket, previous] = recent;
+        let text = token.text.as_str();
+        let next = significant.peek().map(|t| t.text.as_str());
+        // Standalone literals also occur in spaced comparisons: x < 10 > (0).
+        has_type |= token.kind == TokKind::Ident
+            || (attached
+                && (matches!(token.kind, TokKind::String | TokKind::Number)
+                    || matches!(text, "{" | "[")));
+        match text {
+            "{" => braces += 1,
+            "}" => braces -= 1,
+            // `[K in ...]` belongs to an object type. `key in obj` in an
+            // expression or ordinary index is still a JS operator.
+            "in" if braces > 0 && bracket == "[" && matches!(leader, "{" | "readonly") => {}
+            "in" | "instanceof"
+                if previous == "." || (braces > 0 && matches!(next, Some(":" | "?"))) => {}
+            // Mapped types can add/remove readonly and optional modifiers.
+            "+" | "-"
+                if braces > 0
+                    && matches!((previous, next), ("{", Some("readonly")) | ("]", Some("?"))) => {}
+            "-" if matches!(
+                previous,
+                "" | "," | "|" | "&" | "(" | "[" | "<" | ":" | "?" | "=>" | "extends"
+            ) && significant
+                .peek()
+                .is_some_and(|t| t.kind == TokKind::Number) => {}
+            "==" | "===" | "&&" | "||" | "??" | "!=" | "!==" | "<=" | ">=" | "+" | "-" | "*"
+            | "/" | "%" | "=" | "++" | "--" | "!" | "in" | "instanceof" => return false,
+            _ => {}
+        }
+        recent = [bracket, previous, text];
+    }
+    has_type
 }
 
 /// Convert ESM `import` / `export` statements into CommonJS `require(...)` / `module.exports`.
@@ -1246,6 +1259,31 @@ mod tests {
             ("x < 10 > (0)", "x < 10 > (0)"),
         ] {
             assert_eq!(strip_typescript(source), expected);
+        }
+    }
+
+    #[test]
+    fn distinguishes_nested_type_syntax_from_comparisons() {
+        for call in [
+            "fn<{ [K in keyof T]: T[K] }>(obj)",
+            "fn<{ -readonly [K /* key */ in keyof T as K]-?: T[K]; }>(obj)",
+            "fn<Partial<Record<string, { [K in keyof T]: T[K] }>>>(obj)",
+            "fn<{ in: string; instanceof?: number }>(obj)",
+            "fn<-1 | 0>(obj)",
+            "fn<{}>(obj)",
+        ] {
+            assert_eq!(strip_typescript(call), "fn(obj)", "{call}");
+        }
+        for js in [
+            "a < key in obj > (x)",
+            "a < (key in obj) > (x)",
+            "a < arr[key in obj] > (x)",
+            "a < n - 1 > (x)",
+            "a < (b && c) > (d)",
+            "a < b instanceof C > (d)",
+            "bits >>> 2",
+        ] {
+            assert_eq!(strip_typescript(js), js);
         }
     }
 
