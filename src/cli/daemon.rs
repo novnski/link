@@ -284,12 +284,39 @@ pub(super) fn process_alive(pid: u32) -> bool {
         return false;
     }
     #[cfg(unix)]
-    unsafe {
-        libc::kill(pid as i32, 0) == 0
+    {
+        if unsafe { libc::kill(pid as i32, 0) } != 0 {
+            return false;
+        }
+        // A zombie still passes kill(0), but has released its listener and lock.
+        // If process metadata is unavailable, keep the conservative signal result.
+        #[cfg(target_os = "linux")]
+        if let Ok(stat) = std::fs::read(format!("/proc/{pid}/stat"))
+            // comm can itself contain spaces, parentheses and non-UTF-8 bytes.
+            && let Some(fields) = stat.rsplit(|&b| b == b')').next()
+            && fields.starts_with(b" Z ")
+        {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+            let size = std::mem::size_of_val(&info) as libc::c_int;
+            let read = unsafe {
+                libc::proc_pidinfo(
+                    pid as i32,
+                    libc::PROC_PIDTBSDINFO,
+                    1, // Include zombies in the lookup.
+                    (&raw mut info).cast(),
+                    size,
+                )
+            };
+            if read == size && info.pbi_status == libc::SZOMB {
+                return false;
+            }
+        }
+        true
     }
     #[cfg(not(unix))]
-    {
-        let _ = pid;
-        false
-    }
+    false
 }
