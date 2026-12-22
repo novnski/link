@@ -104,7 +104,12 @@ impl Streams {
                     if !self.active.get(&item.key).is_some_and(|(v,_)|*v==item.generation){continue}
                     if let Some(value)=item.value{
                         write(stdout,&value).await?;
-                    }else{self.active.remove(&item.key);}
+                    } else {
+                        self.active.remove(&item.key);
+                        if item.key == LEGACY {
+                            self.local = None;
+                        }
+                    }
                 }
             }
         }
@@ -256,7 +261,7 @@ impl Streams {
 fn failure(id: &Value, msg: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":msg}})
 }
-async fn write(out: &mut Stdout, v: &Value) -> Result<()> {
+pub(super) async fn write(out: &mut Stdout, v: &Value) -> Result<()> {
     out.write_all(format!("{v}\n").as_bytes())
         .await
         .map_err(|e| e.to_string())?;

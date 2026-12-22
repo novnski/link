@@ -178,6 +178,12 @@ with (
             return r
 
         discover = request(1, "server/discover")
+        ping = {"jsonrpc": "2.0", "id": 201, "method": "ping"}
+        mixed = [ping, discover]
+        rejected = h.request("/mcp", mixed, token=h.owner, status=400)
+        h.check(
+            "modern HTTP batch rejected as a whole", rejected["error"]["code"] == -32600
+        )
         result = rpc(discover)["result"]
         h.check(
             "modern discovery",
@@ -286,6 +292,21 @@ with (
                 proc.stdin.flush()
                 return json.loads(proc.stdout.readline())
 
+            assert stdio(mixed)["error"]["code"] == -32600
+            malformed = request(200, "ping", meta={prefix + "clientCapabilities": {}})
+            assert stdio(malformed)["error"]["code"] == -32602
+            missing_method = request(202, "ping")
+            del missing_method["method"]
+            assert stdio(missing_method)["error"]["code"] == -32600
+            assert stdio(request(203, "invalid\nmethod"))["error"]["code"] == -32602
+            notification = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+            proc.stdin.write(json.dumps([notification]) + "\n")
+            packets = stdio([ping, notification, {**ping, "id": "second"}])
+            h.check(
+                "stdio proxy recovers and returns each legacy batch request once",
+                [p["id"] for p in packets] == [201, "second"]
+                and all("result" in p for p in packets),
+            )
             assert stdio(discover)["result"]["supportedVersions"][0] == VER
             first = stdio(request(23, "tools/call", call))
             nxt = stdio(reply(first, 24, "First"))

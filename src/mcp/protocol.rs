@@ -10,6 +10,9 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
 /// Handle a single JSON-RPC 2.0 request or batch for the MCP endpoint.
 /// Returns `None` for pure notifications (no `id`).
 pub async fn handle_mcp_payload(engine: &LinkEngine, payload: Value) -> Option<Value> {
+    if let Some(error) = super::modern::batch_error(&payload) {
+        return Some(error);
+    }
     match payload {
         Value::Array(batch) => {
             let mut responses = Vec::new();
@@ -718,7 +721,7 @@ fn rpc_ok(id: Value, result: Value) -> Value {
     })
 }
 
-fn rpc_error(id: Value, code: i64, message: &str) -> Value {
+pub(super) fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": id,

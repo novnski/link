@@ -336,6 +336,9 @@ async fn mcp_dispatch(
     headers: HeaderMap,
     payload: Value,
 ) -> Response {
+    if let Some(error) = crate::mcp::modern::batch_error(&payload) {
+        return (StatusCode::BAD_REQUEST, Json(error)).into_response();
+    }
     if crate::mcp::modern::selected(&payload)
         || headers
             .get("mcp-protocol-version")

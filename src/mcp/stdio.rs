@@ -1,6 +1,6 @@
 mod streams;
 use crate::engine::LinkEngine;
-use crate::mcp::protocol::handle_mcp_payload;
+use crate::mcp::protocol::{handle_mcp_payload, rpc_error};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -126,13 +126,34 @@ pub async fn run_stdio_proxy(
             stdout.flush().await.map_err(|e| e.to_string())?;
             continue;
         }
+        if let Some(error) = super::modern::batch_error(&parsed) {
+            streams::write(&mut stdout, &error).await?;
+            continue;
+        }
+        let modern_headers = if super::modern::selected(&parsed) {
+            match super::modern::headers(&parsed) {
+                Ok(h) => Some(h),
+                Err(message) => {
+                    let code = if parsed["method"].is_string() {
+                        -32602
+                    } else {
+                        -32600
+                    };
+                    let error = rpc_error(parsed["id"].clone(), code, &message);
+                    streams::write(&mut stdout, &error).await?;
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
         if events
             .proxy(&http, &mcp_url, &headers, &parsed, &mut stdout)
             .await?
         {
             continue;
         }
-        let modern = super::modern::selected(&parsed);
+        let modern = modern_headers.is_some();
         let parsed = if modern {
             parsed
         } else {
@@ -144,11 +165,7 @@ pub async fn run_stdio_proxy(
         }
         let request = http
             .post(&mcp_url)
-            .headers(if modern {
-                super::modern::headers(&parsed)?
-            } else {
-                headers.clone()
-            })
+            .headers(modern_headers.unwrap_or_else(|| headers.clone()))
             .header(
                 "x-link-source",
                 if std::env::var_os("LINK_SETUP_PROBE").is_some() {
@@ -167,6 +184,25 @@ pub async fn run_stdio_proxy(
         let response = request.send().await;
         if let (Some(s), Ok(reply)) = (&sync, &response) {
             s.response(reply).await;
+        }
+        if let Some(batch) = parsed.as_array() {
+            let ids: Vec<_> = batch.iter().filter_map(|item| item.get("id")).collect();
+            if !ids.is_empty() {
+                if response.as_ref().is_ok_and(|r| r.status().as_u16() == 404) {
+                    headers.clear();
+                }
+                let packet = batch_response(response, &ids)
+                    .await
+                    .unwrap_or_else(|message| {
+                        Value::Array(
+                            ids.into_iter()
+                                .map(|id| rpc_error(id.clone(), -32000, &message))
+                                .collect(),
+                        )
+                    });
+                streams::write(&mut stdout, &packet).await?;
+            }
+            continue;
         }
         let Some(id) = parsed.get("id") else { continue };
         let result: Result<Value, String> = async {
@@ -219,11 +255,7 @@ pub async fn run_stdio_proxy(
             Ok(packet)
         }
         .await;
-        let packet = result.unwrap_or_else(|message| {
-            serde_json::json!({
-                "jsonrpc": "2.0", "id":id, "error":{"code":-32000,"message": message}
-            })
-        });
+        let packet = result.unwrap_or_else(|message| rpc_error(id.clone(), -32000, &message));
         let packet = if modern {
             packet
         } else {
@@ -237,4 +269,34 @@ pub async fn run_stdio_proxy(
     }
 
     Ok(())
+}
+
+/// A batch may return in any order. Require exactly one reply for every
+/// request, excluding notifications, without replaying any operations.
+async fn batch_response(
+    response: reqwest::Result<reqwest::Response>,
+    ids: &[&Value],
+) -> Result<Value, String> {
+    let response = response.map_err(|_| "Link server unreachable")?;
+    let mut expected = std::collections::HashMap::new();
+    for id in ids {
+        *expected.entry(*id).or_insert(0usize) += 1;
+    }
+    crate::gateway::sessions::matching_response(response, |packet| {
+        let Some(items) = packet.as_array().filter(|items| items.len() == ids.len()) else {
+            return false;
+        };
+        let mut remaining = expected.clone();
+        items.iter().all(|item| {
+            let Some(count) = item.get("id").and_then(|id| remaining.get_mut(id)) else {
+                return false;
+            };
+            if *count == 0 {
+                return false;
+            }
+            *count -= 1;
+            item["jsonrpc"] == "2.0" && item.get("result").is_some() != item.get("error").is_some()
+        })
+    })
+    .await
 }

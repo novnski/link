@@ -374,22 +374,35 @@ impl Bridge {
         side: Source,
         binding: &str,
         method: &str,
+        batch_call: bool,
         result: &mut Value,
     ) -> Result<()> {
         self.handles.retain(|_, h| h.expires > Instant::now());
-        for (kind, path) in [
+        let mut pending: Vec<_> = [
             ("request", "/structuredContent/requestId"),
             ("task", "/task/taskId"),
             ("task", "/taskId"),
             ("state", "/requestState"),
-        ] {
-            let Some(raw) = result
-                .pointer(path)
-                .and_then(|s| s.as_str())
-                .map(str::to_owned)
-            else {
-                continue;
-            };
+        ]
+        .into_iter()
+        .filter_map(|(kind, path)| Some((kind, result.pointer(path)?.as_str()?.to_owned())))
+        .collect();
+        if batch_call
+            && let Some(items) = result
+                .pointer("/structuredContent/execution/value")
+                .and_then(Value::as_array)
+        {
+            for item in items {
+                if matches!(
+                    item["status"].as_str(),
+                    Some("approval-required" | "input-required")
+                ) && let Some(raw) = item["requestId"].as_str()
+                {
+                    pending.push(("request", raw.to_owned()));
+                }
+            }
+        }
+        for (kind, raw) in pending {
             if raw.is_empty() || raw.len() > 65536 || self.handles.len() >= 512 {
                 return Err("Too many outstanding operations".into());
             }
@@ -504,7 +517,7 @@ impl Bridge {
                 "codemode",
             )
             .await?;
-        self.remember(Source::Team, &binding, &g.send, &mut result)?;
+        self.remember(Source::Team, &binding, &g.send, false, &mut result)?;
         result["_meta"][ORIGIN] = self.team.origin();
         Ok(result)
     }
@@ -630,12 +643,14 @@ impl Bridge {
         if bound.as_ref().is_some_and(|v| v != &binding) {
             return Err(DENIED.into());
         }
+        let batch_call =
+            method == "tools/call" && p["name"] == "call" && p["arguments"]["calls"].is_array();
         let mut result = e.invoke(method, p, modern, &self.mode).await?;
         if matches!(method, "resources/read" | "skills/get") {
             qualify_resource(source, &mut result)?
         }
         result["_meta"][ORIGIN] = e.origin();
-        self.remember(source, &binding, &signature, &mut result)?;
+        self.remember(source, &binding, &signature, batch_call, &mut result)?;
         Ok(result)
     }
     async fn handle(&mut self, request: Value) -> Option<Value> {
