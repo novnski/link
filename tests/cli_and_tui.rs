@@ -10,6 +10,60 @@ fn link_bin() -> &'static str {
     env!("CARGO_BIN_EXE_mlink")
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn service_stop_does_not_require_the_parent_to_reap_serve() {
+    use link::cli::daemon;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config::load().with_data_dir(dir.path());
+    let addr = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let mut child = tokio::process::Command::new(link_bin())
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("LINK_DATA_DIR", dir.path())
+        .env("LINK_KEY_STORAGE", "file")
+        .arg("serve")
+        .arg("--port")
+        .arg(addr.port().to_string())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while daemon::probe_running_daemon(&cfg).await.is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("foreground gateway did not start");
+
+    // Do not poll child.wait() until the separate stop command has returned.
+    let stop = Command::new(link_bin())
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("LINK_DATA_DIR", dir.path())
+        .args(["service", "stop"])
+        .output()
+        .unwrap();
+    assert!(
+        stop.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&stop.stdout).unwrap()["wasRunning"],
+        true
+    );
+    assert!(!cfg.service_file_path().exists());
+    assert!(std::net::TcpListener::bind(addr).is_ok());
+    assert!(daemon::profile_lock(&cfg).is_ok());
+    assert!(child.wait().await.unwrap().success());
+}
+
 #[test]
 fn cli_end_to_end_app_lifecycle_and_stdio_mcp() {
     let dir = tempfile::tempdir().unwrap();

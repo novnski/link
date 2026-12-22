@@ -54,7 +54,14 @@ with tempfile.TemporaryDirectory(prefix="link-service-e2e-") as base:
         s.bind(("127.0.0.1", 0))
         port = str(s.getsockname()[1])
     try:
-        call("service", "install" if opts.launchd else "start", "--port", port)
+        if opts.launchd:
+            call("service", "install", "--port", port)
+        else:
+            env.update(LINK_PORT=port, LINK_APPROVALS="automatic")
+            call("service", "start")
+            check(
+                "environment_approvals", call("status")["approvalMode"] == "automatic"
+            )
         before = call("service", "status")
         check("correct_port", before["mcpUrl"] == f"http://127.0.0.1:{port}/mcp")
         call("service", "start")
@@ -67,7 +74,28 @@ with tempfile.TemporaryDirectory(prefix="link-service-e2e-") as base:
             call("service", "status", cwd=sibling)["status"] == "stopped",
         )
         check("second_listener_rejected", call("serve", "--port", "0", fail=True))
-        call("service", "restart")
+        if opts.launchd:
+            call("service", "restart")
+        else:
+            # Hold an authenticated request open across graceful shutdown to force
+            # escalation. The replacement must be able to lock the same profile.
+            with socket.create_connection(
+                ("127.0.0.1", int(port)), timeout=5
+            ) as pending:
+                token = (profile / "gateway.token").read_text().strip()
+                pending.sendall(
+                    (
+                        f"POST /v1/tools/execute HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                        f"Authorization: Bearer {token}\r\nContent-Type: application/json\r\n"
+                        "Content-Length: 100\r\nExpect: 100-continue\r\n\r\n"
+                    ).encode()
+                )
+                check(
+                    "request_in_flight", pending.recv(128).startswith(b"HTTP/1.1 100")
+                )
+                env["LINK_PORT"] = "0"  # restart prefers the previous port
+                call("service", "restart")
+            check("restart_environment", call("status")["approvalMode"] == "automatic")
         after = call("service", "status")
         check(
             "restarted_on_same_port",
@@ -80,6 +108,19 @@ with tempfile.TemporaryDirectory(prefix="link-service-e2e-") as base:
         )
         call("service", "stop")
         check("stopped", call("service", "status")["status"] == "stopped")
+        if not opts.launchd:
+            env["LINK_BIND"] = "invalid-address"
+            call(
+                "service",
+                "start",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                port,
+                "--approvals",
+                "model",
+            )
+            check("explicit_flags_win", call("status")["approvalMode"] == "model")
         if opts.launchd:
             check("no_silent_local_fallback", call("apps", "list", fail=True))
             call("service", "start")

@@ -37,6 +37,33 @@ impl Agent {
             root,
         })
     }
+    fn plist(&self, c: &Config, port: u16) -> Result<String, String> {
+        let exe = super::installed_executable().map_err(io)?;
+        let bin = escape(exe.to_str().ok_or("Invalid program path")?);
+        let root = escape(self.root.to_str().ok_or("Invalid profile path")?);
+        let path = escape(&std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()));
+        let storage = escape(&c.key_storage);
+        Ok(format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>{}</string>
+<key>ProgramArguments</key><array><string>{bin}</string><string>serve</string><string>--key-storage</string><string>{storage}</string><string>--bind</string><string>127.0.0.1</string><string>--port</string><string>{port}</string><string>--approvals</string><string>model</string></array>
+<key>WorkingDirectory</key><string>{root}</string>
+<key>EnvironmentVariables</key><dict>
+<key>PATH</key><string>{path}</string>
+<key>LINK_DATA_DIR</key><string>{root}</string>
+<key>LINK_ACTIVITY</key><string>off</string>
+<key>DO_NOT_TRACK</key><string>1</string>
+<key>OTEL_SDK_DISABLED</key><string>true</string>
+</dict>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+<key>Umask</key><integer>63</integer>
+</dict></plist>"#,
+            self.label
+        ))
+    }
     fn target(&self) -> String {
         format!("{}/{}", self.domain, self.label)
     }
@@ -144,30 +171,7 @@ pub async fn install(c: &Config, port: u16) -> Result<Value, String> {
         std::net::TcpListener::bind(("127.0.0.1", port))
             .map_err(|_| "Local service port is busy")?,
     );
-    let exe = super::installed_executable().map_err(io)?;
-    let bin = escape(exe.to_str().ok_or("Invalid program path")?);
-    let root = escape(a.root.to_str().ok_or("Invalid profile path")?);
-    let path = escape(&std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()));
-    let body = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>Label</key><string>{}</string>
-<key>ProgramArguments</key><array><string>{bin}</string><string>serve</string><string>--bind</string><string>127.0.0.1</string><string>--port</string><string>{port}</string><string>--approvals</string><string>model</string></array>
-<key>WorkingDirectory</key><string>{root}</string>
-<key>EnvironmentVariables</key><dict>
-<key>PATH</key><string>{path}</string>
-<key>LINK_DATA_DIR</key><string>{root}</string>
-<key>LINK_ACTIVITY</key><string>off</string>
-<key>DO_NOT_TRACK</key><string>1</string>
-<key>OTEL_SDK_DISABLED</key><string>true</string>
-</dict>
-<key>RunAtLoad</key><true/>
-<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-<key>Umask</key><integer>63</integer>
-</dict></plist>"#,
-        a.label
-    );
+    let body = a.plist(c, port)?;
     fs::create_dir_all(a.file.parent().ok_or("Invalid service directory")?).map_err(io)?;
     let mut f = fs::OpenOptions::new()
         .create_new(true)
@@ -201,12 +205,26 @@ pub async fn manage(c: &Config, action: &super::ServiceAction) -> Result<Value, 
             a.stop(c).await?;
             a.start(c).await
         }
-        Start { .. } => a.start(c).await,
+        Start(_) => a.start(c).await,
         Status => {
             let mut status = daemon_status(c).await;
             status["manager"] = json!("launchd");
             status["label"] = json!(a.label);
             Ok(status)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_job_uses_selected_key_storage_without_installing() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = Config::load().with_data_dir(temp.path());
+        config.key_storage = "file".into();
+        let body = Agent::new(&config).unwrap().plist(&config, 4312).unwrap();
+        assert!(body.contains("<string>--key-storage</string><string>file</string>"));
     }
 }

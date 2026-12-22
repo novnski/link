@@ -429,6 +429,18 @@ fn entry_for(id: &str, standard: &Value) -> Value {
     }
     entry
 }
+fn entry_profile(entry: &Value) -> Option<&str> {
+    // OpenCode stores the executable and arguments together. Local HTTP
+    // entries instead carry the profile in the generated /mcp/<slug> URL.
+    if let Some(args) = entry["args"]
+        .as_array()
+        .or_else(|| entry["command"].as_array())
+    {
+        return args.windows(2).find(|pair| pair[0] == "--profile")?[1].as_str();
+    }
+    let (_, slug) = entry["url"].as_str()?.split_once("/mcp/")?;
+    crate::ids::validate_slug(slug).then_some(slug)
+}
 fn entry(c: &Config, p: &Plan, dir: Option<&Path>) -> Result<Value, String> {
     if let Some(profile) = &p.profile
         && !crate::ids::validate_slug(profile)
@@ -617,11 +629,7 @@ pub async fn run(config: &Config, plan: Plan<'_>) -> Result<Value, String> {
                     had && o.path == path && contents(text, section)?.as_ref() == Some(&o.entry)
                 );
                 report["managedProfileId"] = json!(o.managed_profile_id);
-                report["profile"] = json!(o.entry["args"].as_array().and_then(|args| {
-                    args.windows(2)
-                        .find(|pair| pair[0] == "--profile")
-                        .and_then(|pair| pair[1].as_str())
-                }));
+                report["profile"] = json!(entry_profile(&o.entry));
             }
             rows.push(report);
             continue;
@@ -775,7 +783,9 @@ pub async fn run(config: &Config, plan: Plan<'_>) -> Result<Value, String> {
             change.report["connected"] =
                 json!(!remove || change.owned.is_none() && change.report["connected"] == true);
         }
-        if !remove {
+        if remove {
+            placements::remove(&original, &mut state)?;
+        } else {
             placement.apply(config, &mut state).await?;
             probe(&probe_entry, plan.setup).await?;
         }
@@ -787,7 +797,7 @@ pub async fn run(config: &Config, plan: Plan<'_>) -> Result<Value, String> {
         let mut restored = placement.rollback().is_ok();
         for i in written.into_iter().rev() {
             let c = &changes[i];
-            if read_file(&c.path)? == c.next {
+            if read_file(&c.path).is_ok_and(|current| current == c.next) {
                 restored &= store(&c.path, c.raw.as_deref()).is_ok()
             } else {
                 restored = false
@@ -798,10 +808,6 @@ pub async fn run(config: &Config, plan: Plan<'_>) -> Result<Value, String> {
         } else {
             "Setup interrupted. Existing edits were preserved. Check private client backups.".into()
         });
-    }
-    if remove {
-        placements::remove(&original, &mut state)?;
-        private_write(&state_path, &serde_json::to_vec(&state).map_err(err)?)?;
     }
     Ok(
         json!({"clients":changes.into_iter().map(|c|c.report).collect::<Vec<_>>(),"skills":placement.summary()}),

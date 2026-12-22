@@ -182,24 +182,23 @@ pub async fn stop_daemon(config: &Config) -> Result<Value, String> {
     {
         return Err("Refusing to stop an unverified process".into());
     }
+    // Even SIGKILL is asynchronous. Don't unregister or restart while the
+    // previous process may still hold the profile lock and listener.
     #[cfg(unix)]
-    unsafe {
-        libc::kill(pid as i32, libc::SIGTERM);
-    }
-
-    // Wait up to 3s for exit
-    for _ in 0..30 {
+    for (signal, seconds) in [(libc::SIGTERM, 3), (libc::SIGKILL, 2)] {
         if !process_alive(pid) {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-
-    #[cfg(unix)]
-    if process_alive(pid) {
         unsafe {
-            libc::kill(pid as i32, libc::SIGKILL);
+            libc::kill(pid as i32, signal);
         }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+        while process_alive(pid) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    if process_alive(pid) {
+        return Err("Link did not stop in time. Check mlink service status.".into());
     }
 
     remove_registration(config, pid);
@@ -285,12 +284,39 @@ pub(super) fn process_alive(pid: u32) -> bool {
         return false;
     }
     #[cfg(unix)]
-    unsafe {
-        libc::kill(pid as i32, 0) == 0
+    {
+        if unsafe { libc::kill(pid as i32, 0) } != 0 {
+            return false;
+        }
+        // A zombie still passes kill(0), but has released its listener and lock.
+        // If process metadata is unavailable, keep the conservative signal result.
+        #[cfg(target_os = "linux")]
+        if let Ok(stat) = std::fs::read(format!("/proc/{pid}/stat"))
+            // comm can itself contain spaces, parentheses and non-UTF-8 bytes.
+            && let Some(fields) = stat.rsplit(|&b| b == b')').next()
+            && fields.starts_with(b" Z ")
+        {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+            let size = std::mem::size_of_val(&info) as libc::c_int;
+            let read = unsafe {
+                libc::proc_pidinfo(
+                    pid as i32,
+                    libc::PROC_PIDTBSDINFO,
+                    1, // Include zombies in the lookup.
+                    (&raw mut info).cast(),
+                    size,
+                )
+            };
+            if read == size && info.pbi_status == libc::SZOMB {
+                return false;
+            }
+        }
+        true
     }
     #[cfg(not(unix))]
-    {
-        let _ = pid;
-        false
-    }
+    false
 }
