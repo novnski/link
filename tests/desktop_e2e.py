@@ -693,9 +693,14 @@ def local(h, base):
             view.act(press="expand-tools.github.user.default")["expanded"]
             == "tools.github.user.default",
         )
+        before_copy = view.act()["clipboard"]
+        require(
+            "standard copy does not replace selected text with a path",
+            view.act(key="cmd-c")["clipboard"] == before_copy,
+        )
         require(
             "copy through a private pasteboard",
-            view.act(key="cmd-c")["clipboard"] == "tools.github.user.default",
+            view.act(key="cmd-shift-c")["clipboard"] == "tools.github.user.default",
         )
         view.act(press="expand-tools.github.user.default")
         view.act(press="service-tools.github.user.default")
@@ -706,7 +711,8 @@ def local(h, base):
         )
         require("Return opens actual tool schema", view.act(key="return")["details"])
         require(
-            "copy displayed schema", "inputSchema" in view.act(key="cmd-c")["clipboard"]
+            "copy displayed schema",
+            "inputSchema" in view.act(key="cmd-shift-c")["clipboard"],
         )
         require("Escape closes inspector", not view.act(key="escape")["details"])
         view.act(key="cmd-k")

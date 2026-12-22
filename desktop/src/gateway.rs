@@ -1,5 +1,8 @@
 //! A display client. This crate never opens SQLite, decrypts an account or
 //! starts another app engine. A blocked provider must not block event delivery.
+#[path = "../../src/gateway/token.rs"]
+mod token;
+
 use async_channel::Sender;
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, thread, time::Duration};
@@ -90,22 +93,7 @@ impl Client {
             return Some(Self::Paired);
         }
         let root = dir();
-        let key = root.join("gateway.token");
-        let meta = fs::symlink_metadata(&key).ok()?;
-        if !meta.is_file() {
-            return None;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if meta.permissions().mode() & 0o077 != 0 {
-                return None;
-            }
-        }
-        let bearer = fs::read_to_string(key).ok()?.trim().to_owned();
-        if bearer.len() < 32 {
-            return None;
-        }
+        let bearer = token::read(&root).ok()??;
         let record: Value =
             serde_json::from_slice(&fs::read(root.join("service.json")).ok()?).ok()?;
         let port = u16::try_from(record["port"].as_u64()?).ok()?;
@@ -146,16 +134,35 @@ impl Client {
             return send_paired(path, body);
         };
         let url = format!("{base}{path}");
+        // The native workspace displays /v1 validation and conflict details.
+        // Catalog and watch still require a successful HTTP response.
+        let allow_error = path.starts_with("/v1/");
         let auth = format!("Bearer {bearer}");
         let mut resp = if let Some(input) = body {
             agent
                 .post(url)
+                .config()
+                .http_status_as_error(!allow_error)
+                .build()
                 .header("Authorization", auth)
                 .send_json(input)
                 .ok()?
         } else {
-            agent.get(url).header("Authorization", auth).call().ok()?
+            agent
+                .get(url)
+                .config()
+                .http_status_as_error(!allow_error)
+                .build()
+                .header("Authorization", auth)
+                .call()
+                .ok()?
         };
+        if !resp.status().is_success()
+            && !(allow_error
+                && (resp.status().is_client_error() || resp.status().is_server_error()))
+        {
+            return None;
+        }
         let stream = resp
             .body_mut()
             .with_config()
@@ -288,6 +295,9 @@ unsafe extern "C" fn link_desk_send(
     path: *const std::ffi::c_char,
     body: *const std::ffi::c_char,
 ) -> *mut std::ffi::c_char {
+    if path.is_null() {
+        return std::ptr::null_mut();
+    }
     let send = || -> Option<std::ffi::CString> {
         let route = unsafe { std::ffi::CStr::from_ptr(path) }.to_str().ok()?;
         if !route.starts_with("/v1/") && route != "/api/gateway/access" {

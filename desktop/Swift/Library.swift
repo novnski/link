@@ -63,12 +63,16 @@ extension Workspace {
       status = msg
     }
   }
-  func openAdmin() {
-    guard online, canAdmin else { return }
-    perform("library", ["action": "admin"], reload: false) { [weak self] record in
+  func openAdmin(afterSave: Bool = false) {
+    guard online, canAdmin, !afterSave || route == .panel(.administration) else { return }
+    read("library", ["action": "admin"]) { [weak self] record in
       guard let self, canAdmin else { return }
       admin = record
-      open(.panel(.administration))
+      if afterSave {
+        status = "Changes saved"
+      } else {
+        open(.panel(.administration))
+      }
     }
   }
 }

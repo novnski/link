@@ -91,7 +91,8 @@ extension Workspace {
   }
   func inspect(_ path: String) {
     selection = path
-    perform("describe", ["path": path], reload: false) { [weak self] value in
+    read("describe", ["path": path]) { [weak self] value in
+      guard self?.selection == path else { return }
       guard let item = value["items"].rows.first, item.text("path") == path else {
         self?.error = "Tool no longer available."
         return
@@ -278,7 +279,7 @@ extension Workspace {
       desk = Record(["tools": services.flatMap { $0["tools"].rows.map(\.value) }])
       return
     }
-    perform("desk", reload: false) { [weak self] v in
+    read("desk") { [weak self] v in
       guard let self else { return }
       desk = v
       if self.app == nil, let first = v["apps"].rows.first { chooseApp(first) }

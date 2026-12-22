@@ -26,6 +26,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
       }
       unsetenv("LINK_MALLOC_BOOTSTRAPPED")
     }
+    signal(SIGPIPE, SIG_IGN)
     LinkDesktop.main()
   }
 }
@@ -56,7 +57,8 @@ struct LinkDesktop: App {
         ).disabled(workspace.paired)
         Button("Edit access") { _ = workspace.key("cmd-p") }.keyboardShortcut("p").disabled(
           workspace.paired)
-        Button("Copy selected path") { _ = workspace.key("cmd-c") }
+        Button("Copy selected path or schema") { _ = workspace.key("cmd-shift-c") }
+          .keyboardShortcut("c", modifiers: [.command, .shift])
         Divider()
         Button("Developer Tools") { workspace.go(.developer) }
         Button(workspace.paired ? "Open browser console" : "Link Workspace") {

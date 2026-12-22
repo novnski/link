@@ -18,6 +18,9 @@ async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 unicode-segmentation = "1"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 anyhow = "1"
 accesskit = "0.24"

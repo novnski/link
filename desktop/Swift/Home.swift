@@ -179,7 +179,8 @@ struct SettingsView: View {
     Facts(
       "Keyboard shortcuts",
       [
-        ("Navigate", "1–7 · Arrows · Return · Esc"), ("Search", "⌘F · ⌘K · /"), ("Copy path", "⌘C"),
+        ("Navigate", "1–7 · Arrows · Return · Esc"), ("Search", "⌘F · ⌘K · /"),
+        ("Copy path", "⇧⌘C"),
         ("Access", "⌘P · 1–4 · Return"), ("Reload / refresh tools", "⌘R · ⇧⌘R"),
         (m.paired ? "Browser console" : "Developer Tools", "⌘J"),
       ])

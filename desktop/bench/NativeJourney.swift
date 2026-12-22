@@ -82,7 +82,7 @@
     func settle() async {
       try? await Task.sleep(nanoseconds: 110_000_000)
       for _ in 0..<290 {
-        if !m.loading && !m.busy { break }
+        if !m.loading && !m.busy && !m.reading { break }
         try? await Task.sleep(nanoseconds: 40_000_000)
       }
       try? await Task.sleep(nanoseconds: 110_000_000)
@@ -262,8 +262,11 @@
         "down": 125, "up": 126, "left": 123, "right": 124, "return": 36, "escape": 53, "tab": 48,
       ]
       let chars = String(key.split(separator: "-").last ?? "")
+      var modifiers: NSEvent.ModifierFlags = []
+      if key.contains("cmd-") { modifiers.insert(.command) }
+      if key.contains("shift-") { modifiers.insert(.shift) }
       if let event = NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: key.contains("cmd-") ? [.command] : [],
+        with: .keyDown, location: .zero, modifierFlags: modifiers,
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil,
         characters: chars, charactersIgnoringModifiers: chars, isARepeat: false,
         keyCode: code[key] ?? 0)

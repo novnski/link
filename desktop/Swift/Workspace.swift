@@ -177,6 +177,8 @@ final class Workspace: ObservableObject {
   private var epoch = 0
   private var revision = 0
   private var checking = false
+  private var reads: [String: Task<Void, Never>] = [:]
+  var reading: Bool { !reads.isEmpty }
   private var updates: [Record] = []
   private var awaiting: String?
   var searchIndex: [(String, SearchHit)] = []
@@ -277,7 +279,18 @@ final class Workspace: ObservableObject {
     selection = previous.selection
     focusSearch = searching
   }
+  func filterConnections() {
+    if inspecting != nil {
+      let issues = onlyIssues
+      history.removeAll()
+      show(.page(.connections))
+      onlyIssues = issues
+    }
+    expanded = nil
+    selection = visible.first?.id ?? ""
+  }
   private func show(_ next: Route) {
+    cancelReads()
     if route == .panel(.pair) || next == .panel(.pair) { pairing = PairingInput() }
     if case .panel(.together) = next {} else { pairedCatalog = Record() }
     if case .panel(.sharedCopy) = next {} else { copySource = Record() }
@@ -298,15 +311,19 @@ final class Workspace: ObservableObject {
     case .service(let address): selection = address
     case .skill(let key):
       guard let skill = skills.first(where: { $0.id == key }) else { return }
-      perform("skills", ["key": key, "revision": skill.text("revision")], reload: false) {
-        [weak self] v in
-        guard self?.route == next else { return }
-        self?.detail = v
+      read("skills", ["key": key, "revision": skill.text("revision")]) { [weak self] v in
+        guard let self,
+          skills.contains(where: {
+            $0.id == key && $0.text("revision") == skill.text("revision")
+          })
+        else { return }
+        detail = v
       }
     default: break
     }
   }
   func clear() {
+    cancelReads()
     snapshot = Record()
     admin = Record()
     result = Record()
@@ -356,7 +373,7 @@ final class Workspace: ObservableObject {
   func browse(_ alias: String) {
     guard online, !paired, !library["shared"].flag else { return }
     let current = route
-    perform("browse", ["remote": alias], reload: false) { [weak self] catalog in
+    read("browse", ["remote": alias]) { [weak self] catalog in
       guard let self, route == current, online, !paired, !library["shared"].flag,
         catalog.text("remote") == alias
       else { return }
@@ -486,6 +503,35 @@ final class Workspace: ObservableObject {
     }
     if case .review(let id) = route, !pending.contains(where: { $0.id == id }) { decision = nil }
   }
+  private func cancelReads() {
+    for task in reads.values { task.cancel() }
+    reads.removeAll()
+  }
+
+  // Reads can overlap a home refresh or a write. Only the latest request
+  // for an operation on the current screen may update its details.
+  func read(
+    _ op: String, _ body: [String: Any] = [:], done: @escaping (Record) -> Void
+  ) {
+    let context = epoch
+    let screen = route
+    let workspace = target
+    reads[op]?.cancel()
+    reads[op] = Task { [weak self] in
+      defer {
+        if !Task.isCancelled { self?.reads[op] = nil }
+      }
+      do {
+        let reply = try await Gateway(target: workspace).send(op, body)
+        guard let self, !Task.isCancelled, context == epoch, route == screen else { return }
+        done(reply)
+      } catch {
+        guard let self, !Task.isCancelled, context == epoch, route == screen else { return }
+        self.error = error.localizedDescription
+      }
+    }
+  }
+
   func perform(
     _ op: String, _ body: [String: Any] = [:], reload: Bool = true,
     done: @escaping (Record) -> Void = { _ in }

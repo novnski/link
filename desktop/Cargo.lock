@@ -2814,6 +2814,7 @@ dependencies = [
  "futures-channel",
  "gpui",
  "gpui_platform",
+ "libc",
  "raw-window-handle",
  "serde",
  "serde_json",
