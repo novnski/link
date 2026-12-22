@@ -493,7 +493,11 @@ impl LinkEngine {
                         json!({"saved":true,"address":res["address"],"needsSignIn":res["needsSignIn"],"location":res["authUrl"]}),
                     );
                 }
-                self.propose_reviewed(json!({"action":"add","slug":v["slug"],"url":v["url"],"register":v["register"]==true}),v["reviewed"].as_str())
+                let mut proposal = json!({"action":"add","slug":v["slug"],"url":v["url"],"register":v["register"]==true});
+                if let Some(label) = v["label"].as_str().filter(|value| !value.trim().is_empty()) {
+                    proposal["label"] = json!(label);
+                }
+                self.propose_reviewed(proposal, v["reviewed"].as_str())
                     .await?;
                 Ok(json!({"pending":true}))
             }

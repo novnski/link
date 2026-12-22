@@ -189,7 +189,10 @@ async function skills() {
       view.append(
         actions(
           primary("Edit instructions", () => go("Edit", { key: name, head })),
-          button("Request retirement", () => go("Retire", { key: name, head })),
+          button(
+            data.library.shared ? "Request retirement" : "Retire skill",
+            () => go("Retire", { key: name, head }),
+          ),
           !data.library.shared
             ? button("Share a copy", () =>
                 go("Share a copy", { key: name, head }),
@@ -218,9 +221,13 @@ async function skills() {
   const head = page.head;
   if (page.name === "Retire") {
     view.append(
-      h1("Request retirement?"),
+      h1(data.library.shared ? "Request retirement?" : "Retire skill?"),
       p(
-        "Remove " + name + " from the shared catalog after independent review?",
+        data.library.shared
+          ? "Remove " +
+              name +
+              " from the shared catalog after independent review?"
+          : "Remove " + name + " from this personal gateway immediately?",
       ),
       facts(["Current version", head.version], ["Files", head.files]),
       note(
@@ -228,7 +235,7 @@ async function skills() {
       ),
       actions(
         button(
-          "Submit retirement",
+          data.library.shared ? "Submit retirement" : "Retire skill",
           () => propose("retire", { name, expected: head.etag }),
           "action danger",
         ),
@@ -242,25 +249,30 @@ async function skills() {
     view.append(
       h1("Review " + name),
       p(
-        "The current instructions stay in place until someone else approves this update.",
+        data.library.shared
+          ? "The current instructions stay in place until someone else approves this update."
+          : "Saving replaces the current instructions immediately.",
       ),
     );
     compare(draft.base, { ...draft.base, text: draft.text }, true);
     view.append(
       actions(
-        primary("Submit for review", async () => {
-          try {
-            await propose("edit", {
-              name,
-              expected: draft.base.etag,
-              text: draft.text,
-            });
-          } catch (e) {
-            if (e.message !== "conflict" || page.name !== "Compare") throw e;
-            const latest = await api("skill", { name });
-            return show({ ...page.parent, head: latest });
-          }
-        }),
+        primary(
+          data.library.shared ? "Submit for review" : "Save changes",
+          async () => {
+            try {
+              await propose("edit", {
+                name,
+                expected: draft.base.etag,
+                text: draft.text,
+              });
+            } catch (e) {
+              if (e.message !== "conflict" || page.name !== "Compare") throw e;
+              const latest = await api("skill", { name });
+              return show({ ...page.parent, head: latest });
+            }
+          },
+        ),
         button("Go back", back),
       ),
     );
@@ -317,7 +329,7 @@ async function skills() {
       actions(
         primary("Review changes", () => {
           if (editor.value === head.text)
-            throw Error("Edit the instructions before requesting a review.");
+            throw Error("Make a change to the instructions before continuing.");
           drafts.set(name, { base: head, text: editor.value });
           return go("Compare", { key: name, head });
         }),
