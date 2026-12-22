@@ -127,12 +127,13 @@ pub fn extract_openapi_operations(spec_json: &str) -> Result<Vec<OpenApiOperatio
         return Ok(Vec::new());
     };
 
+    let mut expansion_budget = 1_000_000usize;
     let mut ops = Vec::new();
     let mut used_names: HashMap<String, usize> = HashMap::new();
     let methods = ["get", "post", "put", "patch", "delete", "head"];
 
     for (path_tpl, path_item) in paths {
-        let Some(item_obj) = path_item.as_object() else {
+        let Some(item_obj) = resolve_ref(&spec, path_item)?.as_object() else {
             continue;
         };
         let path_level_params = item_obj
@@ -191,7 +192,7 @@ pub fn extract_openapi_operations(spec_json: &str) -> Result<Vec<OpenApiOperatio
             let mut header_req = Vec::new();
 
             for raw_param in &all_params {
-                let param = resolve_ref(&spec, raw_param);
+                let param = resolve_ref(&spec, raw_param)?;
                 let Some(p_name) = param.get("name").and_then(|v| v.as_str()) else {
                     continue;
                 };
@@ -202,7 +203,8 @@ pub fn extract_openapi_operations(spec_json: &str) -> Result<Vec<OpenApiOperatio
                     .unwrap_or(false);
                 let mut schema = param
                     .get("schema")
-                    .map(|s| inline_refs(&spec, s, 0))
+                    .map(|s| inline_refs(&spec, s, &mut Vec::new(), &mut expansion_budget, 0))
+                    .transpose()?
                     .unwrap_or_else(|| json!({ "type": "string" }));
                 if let Some(d) = param.get("description").and_then(|v| v.as_str())
                     && let Some(m) = schema.as_object_mut()
@@ -260,6 +262,7 @@ pub fn extract_openapi_operations(spec_json: &str) -> Result<Vec<OpenApiOperatio
                 let mut h_obj = json!({
                     "type": "object",
                     "properties": header_props,
+                    "additionalProperties": false,
                 });
                 if !header_req.is_empty() {
                     h_obj["required"] = Value::Array(header_req.clone());
@@ -269,7 +272,7 @@ pub fn extract_openapi_operations(spec_json: &str) -> Result<Vec<OpenApiOperatio
             }
 
             if let Some(req_body) = op_obj.get("requestBody") {
-                let rb = resolve_ref(&spec, req_body);
+                let rb = resolve_ref(&spec, req_body)?;
                 if let Some(content) = rb.get("content").and_then(|c| c.as_object()) {
                     let json_media = content.get("application/json").or_else(|| {
                         content
@@ -278,7 +281,10 @@ pub fn extract_openapi_operations(spec_json: &str) -> Result<Vec<OpenApiOperatio
                             .map(|(_, v)| v)
                     });
                     if let Some(schema) = json_media.and_then(|j| j.get("schema")) {
-                        root_props.insert("body".to_string(), inline_refs(&spec, schema, 0));
+                        root_props.insert(
+                            "body".to_string(),
+                            inline_refs(&spec, schema, &mut Vec::new(), &mut expansion_budget, 0)?,
+                        );
                         if rb
                             .get("required")
                             .and_then(|v| v.as_bool())
@@ -340,9 +346,18 @@ pub async fn call_openapi_tool(
         .ok_or_else(|| format!("UnknownTool: OpenAPI operation '{tool_name}' not found"))?;
 
     let mut path_str = op.path_template.clone();
+    if !path_str.starts_with('/')
+        || path_str.contains(['?', '#', '\\'])
+        || path_str.chars().any(char::is_control)
+    {
+        return Err("Invalid OpenAPI path template".into());
+    }
     if let Some(path_obj) = input.get("path").and_then(|v| v.as_object()) {
         for (k, v) in path_obj {
             let val = value_to_param_str(v);
+            if matches!(val.as_str(), "." | "..") || k.contains(['{', '}', '/']) {
+                return Err("InvalidToolInput: invalid path segment".into());
+            }
             let encoded = encode_path_segment(&val);
             path_str = path_str.replace(&format!("{{{k}}}"), &encoded);
         }
@@ -376,6 +391,15 @@ pub async fn call_openapi_tool(
 
     let origin = url::Url::parse(&cfg.base_url).map_err(|_| "Invalid OpenAPI base URL")?;
     let resolved = url::Url::parse(&full_url).map_err(|_| "Invalid OpenAPI operation URL")?;
+    let prefix = format!("{}/", origin.path().trim_end_matches('/'));
+    if origin.query().is_some()
+        || origin.fragment().is_some()
+        || !resolved.path().starts_with(&prefix)
+        || resolved.path().matches('/').count()
+            != prefix.matches('/').count() - 1 + path_str.matches('/').count()
+    {
+        return Err("InvalidToolInput: operation changed the configured path".into());
+    }
     if resolved.origin() != origin.origin()
         || !resolved.username().is_empty()
         || resolved.password().is_some()
@@ -386,8 +410,17 @@ pub async fn call_openapi_tool(
     let mut req = http.request(method, &full_url);
 
     let mut headers = reqwest::header::HeaderMap::new();
-    if let Some(values) = input.get("headers").and_then(Value::as_object) {
+    if let Some(raw) = input.get("headers") {
+        let values = raw
+            .as_object()
+            .ok_or("InvalidToolInput: expected a headers object")?;
+        let declared = op.tool.input_schema["properties"]["headers"]["properties"].as_object();
         for (name, value) in values {
+            if !declared.is_some_and(|props| props.keys().any(|k| k.eq_ignore_ascii_case(name)))
+                || headers.contains_key(name)
+            {
+                return Err("InvalidToolInput: undeclared or duplicate operation header".into());
+            }
             crate::gateway::sessions::safe_header(&mut headers, name, &value_to_param_str(value))?;
         }
     }
@@ -428,7 +461,8 @@ pub async fn call_openapi_tool(
         return Err(reason);
     }
     let status = resp.status().as_u16();
-    let text = resp.text().await.map_err(|e| e.to_string())?;
+    let bytes = crate::outbound::read_body(resp, 16 * 1024 * 1024).await?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     let body_val = serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text));
 
     if status >= 400 {
@@ -437,39 +471,66 @@ pub async fn call_openapi_tool(
     Ok(body_val)
 }
 
-fn resolve_ref<'a>(spec: &'a Value, node: &'a Value) -> &'a Value {
-    if let Some(r) = node.get("$ref").and_then(|v| v.as_str())
-        && let Some(ptr) = r.strip_prefix('#')
-        && let Some(found) = spec.pointer(ptr)
-    {
-        return found;
+// Resolve URI fragments before applying JSON Pointer's ~0 / ~1 escapes.
+fn follow_refs<'a>(
+    spec: &'a Value,
+    mut node: &'a Value,
+    stack: &mut Vec<&'a Value>,
+) -> Result<Option<&'a Value>, String> {
+    while let Some(reference) = node.get("$ref").and_then(Value::as_str) {
+        let fragment = reference
+            .strip_prefix('#')
+            .ok_or("External OpenAPI reference unsupported")?;
+        let pointer = percent_encoding::percent_decode_str(fragment)
+            .decode_utf8()
+            .map_err(|_| "Invalid OpenAPI reference")?;
+        node = spec
+            .pointer(&pointer)
+            .ok_or("Unresolved OpenAPI reference")?;
+        if stack.iter().any(|prior| std::ptr::eq(*prior, node)) {
+            return Ok(None);
+        }
+        if stack.len() >= 64 {
+            return Err("Too many OpenAPI reference hops".into());
+        }
+        stack.push(node);
     }
-    node
+    Ok(Some(node))
 }
-
-fn inline_refs(spec: &Value, node: &Value, depth: usize) -> Value {
-    if depth > 5 {
-        return json!({});
+fn resolve_ref<'a>(spec: &'a Value, node: &'a Value) -> Result<&'a Value, String> {
+    follow_refs(spec, node, &mut Vec::new())?.ok_or_else(|| "Circular OpenAPI reference".into())
+}
+fn inline_refs<'a>(
+    spec: &'a Value,
+    node: &'a Value,
+    stack: &mut Vec<&'a Value>,
+    budget: &mut usize,
+    depth: usize,
+) -> Result<Value, String> {
+    if depth > 120 || *budget == 0 {
+        return Err("Expanded OpenAPI schema too large".into());
     }
-    let resolved = resolve_ref(spec, node);
-    match resolved {
-        Value::Object(map) => {
+    *budget -= 1;
+    let prior = stack.len();
+    let value = match follow_refs(spec, node, stack)? {
+        None => json!({}), // Recursive edge: leave the finite prefix usable.
+        Some(Value::Object(map)) => {
             let mut out = Map::new();
             for (k, v) in map {
-                if k == "$ref" {
-                    continue;
-                }
-                out.insert(k.clone(), inline_refs(spec, v, depth + 1));
+                out.insert(k.clone(), inline_refs(spec, v, stack, budget, depth + 1)?);
             }
             Value::Object(out)
         }
-        Value::Array(arr) => Value::Array(
-            arr.iter()
-                .map(|v| inline_refs(spec, v, depth + 1))
-                .collect(),
+        Some(Value::Array(items)) => Value::Array(
+            items
+                .iter()
+                .map(|v| inline_refs(spec, v, stack, budget, depth + 1))
+                .collect::<Result<_, _>>()?,
         ),
-        other => other.clone(),
-    }
+        Some(v) => v.clone(),
+    };
+    stack.truncate(prior);
+    Ok(value)
 }
 
 fn sanitize_op_name(s: &str) -> String {
@@ -521,4 +582,23 @@ fn encode_path_segment(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn follows_local_chains_and_keeps_deep_properties() {
+        let spec = json!({"paths":{"/thing":{"get":{"parameters":[{"$ref":"#/p"}]}}},
+            "p":{"$ref":"#/a%20b"}, "a b":{"in":"header","name":"X-Label", "schema":{"$ref":"#/row"}},
+            "row":{"type":"array","items":{"properties":{"child":{"items":{"properties":{"leaf":{"type":"string"}, "parent":{"$ref":"#/row"}}}}}}}});
+        let ops = extract_openapi_operations(&spec.to_string()).unwrap();
+        let headers = &ops[0].tool.input_schema["properties"]["headers"];
+        assert_eq!(headers["additionalProperties"], false);
+        assert_eq!(
+            headers["properties"]["X-Label"]["items"]["properties"]["child"]["items"]["properties"]
+                ["leaf"]["type"],
+            "string"
+        );
+    }
 }

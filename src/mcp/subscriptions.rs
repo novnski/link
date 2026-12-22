@@ -59,7 +59,7 @@ fn epoch(e: &LinkEngine) -> Result<i64> {
         })
         .map_err(|_| "Catalog unavailable".into())
 }
-fn identity(e: &LinkEngine) -> Result<String> {
+pub(super) fn identity(e: &LinkEngine) -> Result<String> {
     e.revalidate()?;
     let mut binding = e.scope_id().to_owned();
     if e.actor.is_none()
@@ -76,7 +76,8 @@ fn identity(e: &LinkEngine) -> Result<String> {
         if serde_json::from_str::<Value>(&settings).ok() != Some(json!(scope)) {
             return Err("Changed profile".into());
         }
-        binding.push_str(&version)
+        binding.push_str(&version);
+        binding.push_str(&settings)
     }
     Ok(sha256_hex(binding.as_bytes()))
 }

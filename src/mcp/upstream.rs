@@ -1,7 +1,6 @@
 //! Read-only translation of explicitly authorized MCP content. A manifest is
 //! a lookup table, never permission to fetch an arbitrary URI or execute text.
 use crate::{
-    connectors::{McpConnectorConfig, mcp_proxy::resource_rpc},
     db::AppRecord,
     engine::LinkEngine,
     gateway::Connection,
@@ -118,16 +117,7 @@ impl Source {
         let value = if let Some(saved) = &self.saved {
             e.saved_rpc(saved, method, params).await
         } else {
-            let cfg: McpConnectorConfig = e.connector_config(&self.app)?;
-            let http = e.mcp_http(&cfg).await?;
-            let mut registry = crate::crypto::SecretHandleRegistry::new();
-            let headers = match &cfg {
-                McpConnectorConfig::Http { url, .. } => {
-                    e.connector_auth_headers(&self.app.id, url, &mut registry)?
-                }
-                _ => Default::default(),
-            };
-            resource_rpc(&http, &cfg, &e.config.data_dir, &headers, method, params).await
+            e.connector_rpc(&self.app, method, params).await
         }
         .map_err(|_| HIDDEN)?;
         self.active(e)?;
@@ -184,7 +174,9 @@ impl Source {
             let (method, field) = kind.method();
             for raw in self.page(e, method, field).await? {
                 if super::extensions::app_only(&raw)
-                    || raw["uri"].as_str().is_some_and(|v| v.starts_with("ui://"))
+                    || ["uri", "uriTemplate"]
+                        .iter()
+                        .any(|key| raw[*key].as_str().is_some_and(|v| v.starts_with("ui://")))
                 {
                     continue;
                 }

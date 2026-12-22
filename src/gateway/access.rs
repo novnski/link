@@ -114,21 +114,15 @@ pub async fn client(config: &Config, url: &str) -> Result<reqwest::Client> {
 
 pub async fn guard(State(engine): State<LinkEngine>, mut req: Request, next: Next) -> Response {
     // Health remains available while a consistent backup excludes writers.
-    let _activity = if matches!(
-        req.uri().path(),
-        "/health"
-            | "/api/service"
-            | "/api/gateway/auth/status"
-            | "/client/api/gateway/auth/status"
-            | "/v1/skills/manifest"
-    ) {
-        None
-    } else {
-        let Ok(lock) = crate::backup::activity(&engine.config.data_dir) else {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    let _activity =
+        if req.method() == "GET" && matches!(req.uri().path(), "/health" | "/api/service") {
+            None
+        } else {
+            let Ok(lock) = crate::backup::activity(&engine.config.data_dir) else {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            };
+            Some(lock)
         };
-        Some(lock)
-    };
     let external = match &engine.config.public_origin {
         Some(public) => match public.external(&req, engine.config.port) {
             Ok(external) => external,

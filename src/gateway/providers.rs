@@ -61,16 +61,17 @@ impl LinkEngine {
         let issuer = text(&options, "issuer")?.to_owned();
         if let Some(meta) = options.get("metadataUrl").and_then(Value::as_str) {
             same_origin(&issuer, meta)?;
-            let m: Value = self
+            let response = self
                 .checked_http(meta)
                 .await?
                 .get(meta)
+                .timeout(std::time::Duration::from_secs(10))
                 .send()
                 .await
                 .map_err(|_| "metadata_unavailable")?
                 .error_for_status()
-                .map_err(|_| "metadata_refused")?
-                .json()
+                .map_err(|_| "metadata_refused")?;
+            let m = crate::outbound::read_json(response, 1024 * 1024)
                 .await
                 .map_err(|_| "invalid_oauth_metadata")?;
             if m["issuer"] != issuer {
@@ -90,7 +91,24 @@ impl LinkEngine {
                     options["client"] = json!(url.as_str());
                 } else if let Some(reg) = m["registration_endpoint"].as_str() {
                     same_origin(&issuer, reg)?;
-                    let data:Value=self.checked_http(reg).await?.post(reg).json(&json!({"client_name":"Link","redirect_uris":[options["redirect"]],"token_endpoint_auth_method":"none"})).send().await.map_err(|_|"registration_unavailable")?.error_for_status().map_err(|_|"registration_refused")?.json().await.map_err(|_|"invalid_registration")?;
+                    let response = self
+                        .checked_http(reg)
+                        .await?
+                        .post(reg)
+                        .timeout(std::time::Duration::from_secs(10))
+                        .json(&json!({
+                            "client_name":"Link",
+                            "redirect_uris":[options["redirect"]],
+                            "token_endpoint_auth_method":"none"
+                        }))
+                        .send()
+                        .await
+                        .map_err(|_| "registration_unavailable")?
+                        .error_for_status()
+                        .map_err(|_| "registration_refused")?;
+                    let data = crate::outbound::read_json(response, 1024 * 1024)
+                        .await
+                        .map_err(|_| "invalid_registration")?;
                     options["client"] = json!(text(&data, "client_id")?);
                 } else {
                     return Err("register_a_public_client_with_the_loopback_redirect".into());
@@ -152,7 +170,9 @@ impl LinkEngine {
             .await
             .map_err(|_| "refresh_failed")?;
         let success = resp.status().is_success();
-        let mut body: Value = resp.json().await.map_err(|_| "invalid_token_response")?;
+        let mut body = crate::outbound::read_json(resp, 1024 * 1024)
+            .await
+            .map_err(|_| "invalid_token_response")?;
         if !success || body["error"].is_string() {
             return Err(if body["error"] == "invalid_grant" {
                 "sign_in_required"

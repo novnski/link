@@ -190,7 +190,9 @@ pub async fn handle(engine: &LinkEngine, req: Value) -> Option<Value> {
         return Some(err);
     }
     let p = &req["params"];
-    let packet = if p.get("requestState").is_some() || p.get("inputResponses").is_some() {
+    let packet = if req["method"] != "tasks/update"
+        && (p.get("requestState").is_some() || p.get("inputResponses").is_some())
+    {
         match resume(engine, &req) {
             Ok(value) => value,
             Err(err) => return Some(err),

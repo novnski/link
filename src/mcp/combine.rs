@@ -606,7 +606,7 @@ impl Bridge {
                 p["uri"] = json!(uri);
                 side
             }
-            "tasks/get" | "tasks/result" | "tasks/cancel" => {
+            "tasks/get" | "tasks/result" | "tasks/cancel" | "tasks/update" => {
                 let handle = self.resolve(&p["taskId"], "task", None)?;
                 bound = Some(handle.binding.clone());
                 p["taskId"] = json!(handle.raw);
@@ -630,7 +630,9 @@ impl Bridge {
             _ => return Err("Unsupported operation on the combined endpoint".into()),
         };
         let signature = name_of(&p);
-        if p.get("requestState").is_some() || p.get("inputResponses").is_some() {
+        if method != "tasks/update"
+            && (p.get("requestState").is_some() || p.get("inputResponses").is_some())
+        {
             let h = self.resolve(&p["requestState"], "state", Some(source))?;
             if h.method != signature {
                 return Err(DENIED.into());

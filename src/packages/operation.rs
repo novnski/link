@@ -152,6 +152,7 @@ export default defineApp({{}},{{tools:router({{
         dispatch: Dispatch,
         memory: usize,
         timeout: u64,
+        parent: Option<Arc<dyn CodeModeBridge>>,
     ) -> Result<Value> {
         self.valid()?;
         let args = check_fields(&self.input, &input, true)?;
@@ -161,6 +162,8 @@ export default defineApp({{}},{{tools:router({{
         let bridge = Arc::new(Bridge {
             calls: self.calls.clone(),
             state: Mutex::new((0, None)),
+            prior_wait: parent.as_ref().map(|p| p.human_wait()).unwrap_or_default(),
+            parent,
             dispatch,
         });
         let raw = serde_json::to_string(&args.to_string()).map_err(err)?;
@@ -196,8 +199,19 @@ struct Bridge {
     calls: Vec<Step>,
     state: Mutex<(usize, Option<String>)>,
     dispatch: Dispatch,
+    parent: Option<Arc<dyn CodeModeBridge>>,
+    prior_wait: std::time::Duration,
 }
 impl CodeModeBridge for Bridge {
+    fn cancelled(&self) -> bool {
+        self.parent.as_ref().is_some_and(|p| p.cancelled())
+    }
+    fn human_wait(&self) -> std::time::Duration {
+        self.parent
+            .as_ref()
+            .map(|p| p.human_wait().saturating_sub(self.prior_wait))
+            .unwrap_or_default()
+    }
     fn search(&self, _: Value) -> Result<Value> {
         Err("Discovery unavailable inside an operation".into())
     }
@@ -489,6 +503,7 @@ impl LinkEngine {
             }),
             8 * 1024 * 1024,
             2000,
+            None,
         )?;
         if result != test["expected"] {
             return Err("Synthetic result does not match the approved projection".into());

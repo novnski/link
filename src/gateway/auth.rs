@@ -550,13 +550,16 @@ impl LinkEngine {
             let first = v.next()?;
             v.next().is_none().then_some(first)
         };
+        use subtle::ConstantTimeEq;
         let state = single("state").ok_or("invalid_callback")?;
+        let matches_state =
+            |expected: &str| bool::from(expected.as_bytes().ct_eq(state.as_bytes()));
         let address = {
             let flows = self.gateway.auth.flows.lock().unwrap();
             flows
                 .iter()
                 .find(|(_, f)| {
-                    f.challenge.as_ref().is_some_and(|p| p.0 == state)
+                    f.challenge.as_ref().is_some_and(|p| matches_state(&p.0))
                         && f.until > Utc::now().timestamp_millis()
                 })
                 .map(|(k, _)| k.clone())
@@ -573,7 +576,7 @@ impl LinkEngine {
         let (id, verifier) = {
             let mut flows = self.gateway.auth.flows.lock().unwrap();
             let f = flows.get_mut(&address).ok_or("invalid_callback")?;
-            if f.challenge.as_ref().is_none_or(|v| v.0 != state) {
+            if f.challenge.as_ref().is_none_or(|v| !matches_state(&v.0)) {
                 return Err("invalid_callback".into());
             }
             f.phase = "exchanging";
@@ -589,7 +592,9 @@ impl LinkEngine {
         else {
             return self.finish(&mut c, &id, Err("sign_in_declined".into()));
         };
-        if q.iter().any(|p| p.0 == "iss") && single("iss") != Some(g.issuer.as_str()) {
+        if (g.options.get("requireIssuer") == Some(&json!(true)) || q.iter().any(|p| p.0 == "iss"))
+            && single("iss") != Some(g.issuer.as_str())
+        {
             return self.finish(&mut c, &id, Err("wrong_issuer".into()));
         }
         match self.exchange(g, Some((code, verifier.secret()))).await {

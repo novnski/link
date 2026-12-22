@@ -109,6 +109,15 @@ export default defineApp({}, async () => ({
     assert_eq!(v["host"], "example.com");
     assert!(v["href"].as_str().unwrap().contains("q=hello%20world"));
 
+    let stale = engine
+        .mcp_skills(json!({"app":"adv","name":"dynamic-guide","revision":"obsolete"}))
+        .await;
+    assert!(stale.is_err());
+    let other = engine
+        .mcp_skills(json!({"app":"link","source":"app","name":"dynamic-guide"}))
+        .await;
+    assert!(other.is_err());
+
     // Both dynamic skill AND router instruction skill (`tools-admin`) are readable via `skills`!
     let dyn_skill = engine
         .mcp_skills(json!({ "app": "adv", "name": "dynamic-guide" }))
@@ -264,11 +273,19 @@ async fn test_secret_handle_blocks_redirects_and_host_confusion() {
 import {{ defineApp, defineProvider, secrets, object, string, query, router }} from "apps";
 const api = defineProvider({{
   name: "RedirAPI",
-  hosts: ["127.0.0.1"],
+  hosts: ["127.0.0.1", "plain.invalid"],
   auth: {{ key: secrets({{ label: "Key", fields: object({{ token: string() }}) }}) }},
 }});
 export default defineApp({{ user: {{ accounts: {{ api }} }} }}, {{
   tools: router({{
+    plain: query({{input:object({{}})}}, async (ctx) => {{
+      const secret = ctx.user.accounts.api.fields.token;
+      const errors = [];
+      for (const [url, init] of [["http://plain.invalid/", {{headers:{{Authorization:secret}}}}], ["http://plain.invalid/", {{method:"POST", body:secret}}], ["http://plain.invalid/?token="+secret, {{}}]]) {{
+        try {{ await ctx.fetch(url, init); }} catch (err) {{ errors.push(err.message); }}
+      }}
+      return errors;
+    }}),
     hitRedirect: query({{ description: "Hit 302", input: object({{}}) }}, async (ctx) => {{
       const res = await ctx.fetch("http://127.0.0.1:{port}/redirect", {{
         headers: {{ Authorization: `Bearer ${{ctx.user.accounts.api.fields.token}}` }},
@@ -319,6 +336,16 @@ export default defineApp({{ user: {{ accounts: {{ api }} }} }}, {{
         .await
         .unwrap();
 
+    let plain = engine
+        .mcp_call(json!({"calls":{"path":"tools.redir.plain","input":{}}}))
+        .await
+        .unwrap();
+    let errors = plain["execution"]["value"]["value"].as_array().unwrap();
+    assert_eq!(errors.len(), 3);
+    assert!(
+        errors.iter().all(|e| e.as_str().unwrap().contains("HTTPS")),
+        "{errors:?}"
+    );
     // 1. 302 redirect is NOT followed when credentials are carried (returns 302 directly, secret redacted!)
     let r = engine
         .mcp_call(json!({ "calls": { "path": "tools.redir.hitRedirect", "input": {} } }))
@@ -408,6 +435,22 @@ paths:
     assert!(paths.contains(&"tools.files.getFile"));
     assert!(paths.contains(&"tools.files.getFile_2"));
 
+    for input in [
+        json!({"path":{"name":".."}}),
+        json!({"path":{"name":"."}}),
+        json!({"path":{"name":"ok"}, "headers":{"X-HTTP-Method-Override":"DELETE"}}),
+    ] {
+        let denied = engine
+            .mcp_call(json!({"calls":{"path":"tools.files.getFile","input":input}}))
+            .await
+            .unwrap();
+        assert!(
+            denied["execution"]["value"]["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("InvalidToolInput")),
+            "{denied}"
+        );
+    }
     // Missing path param returns InvalidToolInput
     let missing = engine
         .mcp_call(json!({ "calls": { "path": "tools.files.getFile", "input": {} } }))
@@ -424,7 +467,9 @@ paths:
 
 #[tokio::test]
 async fn test_mcp_http_parse_error_session_echo_and_delete() {
-    let (_dir, engine) = temp_engine(ApprovalMode::Automatic);
+    // Unlike an offline engine, the HTTP service takes the lock per request.
+    let _dir = tempfile::tempdir().unwrap();
+    let engine = LinkEngine::open_in_memory(Config::load().with_data_dir(_dir.path())).unwrap();
     let router = build_router(engine);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -434,6 +479,40 @@ async fn test_mcp_http_parse_error_session_echo_and_delete() {
 
     let client = reqwest::Client::new();
     let url = format!("http://127.0.0.1:{port}/mcp");
+
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(_dir.path().join("snapshot.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    for path in [
+        "/api/gateway/auth/status",
+        "/client/api/gateway/auth/status",
+        "/v1/skills/manifest",
+    ] {
+        assert_eq!(
+            client
+                .get(format!("http://127.0.0.1:{port}{path}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+    assert_eq!(
+        client
+            .get(format!("http://127.0.0.1:{port}/health"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    drop(lock);
 
     // 1. Malformed JSON returns JSON-RPC -32700 Parse error
     let bad = client

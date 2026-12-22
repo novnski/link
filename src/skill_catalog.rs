@@ -134,6 +134,47 @@ impl Catalog {
     }
 }
 
+pub(crate) fn router_name(path: &str) -> String {
+    if path.is_empty() {
+        "tools".into()
+    } else {
+        format!("tools-{}", path.replace('.', "-"))
+    }
+}
+
+pub(crate) fn manifest_entries(
+    slug: &str,
+    manifest: &crate::runtime::AppManifest,
+) -> Result<Vec<(Entry, Value)>> {
+    let mut items = Vec::new();
+    for skill in &manifest.skills {
+        items.push(app_entry(
+            slug,
+            &skill.name,
+            &skill.description,
+            &skill.content,
+            &skill.files,
+        )?);
+    }
+    for router in &manifest.routers {
+        if let Some(text) = &router.instructions {
+            let name = router_name(&router.path);
+            items.push(app_entry(
+                slug,
+                &name,
+                router.description.as_deref().unwrap_or(&name),
+                text,
+                &Default::default(),
+            )?);
+        }
+    }
+    items.sort_by(|a, b| a.0.key.cmp(&b.0.key));
+    if items.windows(2).any(|p| p[0].0.key == p[1].0.key) {
+        return Err("Ambiguous app skill key".into());
+    }
+    Ok(items)
+}
+
 pub(crate) fn app_entry(
     app: &str,
     name: &str,
@@ -253,42 +294,19 @@ impl LinkEngine {
             if wanted.is_some_and(|w| !w.starts_with(&format!("app/{}/", app.slug))) {
                 continue;
             }
-            let m = self
-                .load_app_manifest(&app)
-                .await
-                .map_err(|_| "Skill source unavailable")?;
-            for skill in m.skills {
-                if !self.skill_allowed(&app.slug, &skill.name) {
-                    continue;
-                }
-                entries.push(app_entry(
-                    &app.slug,
-                    &skill.name,
-                    &skill.description,
-                    &skill.content,
-                    &skill.files,
-                )?);
-            }
-            for router in m.routers {
-                let Some(text) = router.instructions else {
-                    continue;
-                };
-                let name = if router.path.is_empty() {
-                    "tools".to_string()
-                } else {
-                    format!("tools-{}", router.path.replace('.', "-"))
-                };
-                if !self.skill_allowed(&app.slug, &name) {
-                    continue;
-                }
-                entries.push(app_entry(
-                    &app.slug,
-                    &name,
-                    router.description.as_deref().unwrap_or(&name),
-                    &text,
-                    &Default::default(),
-                )?);
-            }
+            // Invalid or unavailable legacy deployments must not break other
+            // apps, their subscriptions or their pinned skill downloads.
+            let Ok(manifest) = self.load_app_manifest(&app).await else {
+                continue;
+            };
+            let Ok(items) = manifest_entries(&app.slug, &manifest) else {
+                continue;
+            };
+            entries.extend(
+                items
+                    .into_iter()
+                    .filter(|(item, _)| self.skill_allowed(&app.slug, &item.name)),
+            );
         }
         Ok(entries)
     }

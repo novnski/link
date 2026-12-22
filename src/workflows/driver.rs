@@ -120,15 +120,32 @@ fn timers(e: &LinkEngine) -> Result<()> {
         .query_map([now()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?)))
         .map_err(db_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
     for (name, rev, prior) in due {
-        let binding = store::definition(e, &name, &rev)?;
-        let timer = binding.spec.schedule.as_ref().ok_or(BAD)?;
-        let next = timer.next().ok();
-        let valid = binding.authority(e).is_ok();
+        // Only permanent definition, input or authorization failures pause a
+        // schedule. Queue pressure and storage failures leave it due for retry.
+        let prepared = store::definition(e, &name, &rev).and_then(|binding| {
+            let timer = binding.spec.schedule.as_ref().ok_or(BAD)?;
+            let next = timer.next()?;
+            let input = project(&binding.spec.fields, &timer.input, true)?;
+            if serde_json::to_vec(&json!({"input":input}))
+                .map_err(|_| BAD)?
+                .len()
+                > 65536
+            {
+                return Err(BAD.into());
+            }
+            if binding.spec.steps.is_empty() {
+                return Err(BAD.into());
+            }
+            binding.authority(e)?;
+            Ok((binding, next))
+        });
         let mut db = e.db.lock();
         let tx = db.transaction().map_err(db_error)?;
+        let next = prepared.as_ref().ok().map(|(_, next)| *next);
         if tx.execute("UPDATE workflows SET next=?,active=? WHERE name=? AND revision=? AND next=? AND active=1",
-           params![next,valid && next.is_some(),name,rev,prior]).map_err(db_error)?!=1{continue}
-        if valid && next.is_some() {
+           params![next,next.is_some(),name,rev,prior]).map_err(db_error)?!=1{continue}
+        if let Ok((binding, _)) = prepared {
+            let timer = binding.spec.schedule.as_ref().ok_or(BAD)?;
             store::enqueue(e, &tx, &binding, &timer.input, 0, binding.spec.lifetime_ms)?;
         } else {
             crate::audit::change(&tx, None, "workflow", "schedule-paused")?
@@ -281,6 +298,7 @@ pub(crate) fn start(e: LinkEngine) -> Result<()> {
     tokio::spawn(async move {
         let mut running = tokio::task::JoinSet::new();
         let mut sweep = now();
+        let mut retry_timers = 0i64;
         loop {
             // Sleep until a due instant, a completed step, or new intake.
             // An idle gateway should not poll its storage for work every tick.
@@ -288,8 +306,8 @@ pub(crate) fn start(e: LinkEngine) -> Result<()> {
                 1000
             } else {
                 let at=e.db.lock().query_row(
-                    "SELECT min(t) FROM (SELECT min(due) AS t FROM workflow_runs UNION ALL SELECT min(next) FROM workflows WHERE active=1)",
-                    [], |r|r.get::<_,Option<i64>>(0)
+                    "SELECT min(t) FROM (SELECT min(due) AS t FROM workflow_runs UNION ALL SELECT max(min(next),?) FROM workflows WHERE active=1)",
+                    [retry_timers], |r|r.get::<_,Option<i64>>(0)
                 ).ok().flatten();
                 (at.unwrap_or(sweep).min(sweep) - now()).clamp(30, 60000) as u64
             };
@@ -310,7 +328,9 @@ pub(crate) fn start(e: LinkEngine) -> Result<()> {
                 let _ = store::prune(&e.db.lock());
                 sweep = now() + 60000;
             }
-            let _ = timers(&e);
+            if now() >= retry_timers && timers(&e).is_err() {
+                retry_timers = now() + 1000;
+            }
             let work = {
                 let db = e.db.lock();
                 let Ok(mut query) = db.prepare(

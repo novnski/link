@@ -10,7 +10,7 @@ fn link_bin() -> &'static str {
     env!("CARGO_BIN_EXE_mlink")
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[tokio::test]
 async fn service_stop_does_not_require_the_parent_to_reap_serve() {
     use link::cli::daemon;
@@ -22,11 +22,20 @@ async fn service_stop_does_not_require_the_parent_to_reap_serve() {
         .unwrap()
         .local_addr()
         .unwrap();
-    let mut child = tokio::process::Command::new(link_bin())
-        .env_clear()
-        .env("HOME", dir.path())
-        .env("LINK_DATA_DIR", dir.path())
-        .env("LINK_KEY_STORAGE", "file")
+    let isolated_cli = || {
+        let mut cmd = Command::new(link_bin());
+        cmd.env_clear()
+            .env("HOME", dir.path())
+            .env("LINK_DATA_DIR", dir.path())
+            .env("LINK_KEY_STORAGE", "file");
+        // Winsock loads its providers from %SystemRoot% in both processes.
+        #[cfg(windows)]
+        cmd.env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
+            .env("TEMP", dir.path())
+            .env("TMP", dir.path());
+        cmd
+    };
+    let mut child = tokio::process::Command::from(isolated_cli())
         .arg("serve")
         .arg("--port")
         .arg(addr.port().to_string())
@@ -41,14 +50,14 @@ async fn service_stop_does_not_require_the_parent_to_reap_serve() {
     .await
     .expect("foreground gateway did not start");
 
+    assert_eq!(daemon::daemon_status(&cfg).await["status"], "running");
+    assert!(daemon::read_service_url(&cfg).is_some());
+    assert_eq!(
+        daemon::start_daemon(&cfg).await.unwrap()["alreadyRunning"],
+        true
+    );
     // Do not poll child.wait() until the separate stop command has returned.
-    let stop = Command::new(link_bin())
-        .env_clear()
-        .env("HOME", dir.path())
-        .env("LINK_DATA_DIR", dir.path())
-        .args(["service", "stop"])
-        .output()
-        .unwrap();
+    let stop = isolated_cli().args(["service", "stop"]).output().unwrap();
     assert!(
         stop.status.success(),
         "{}",

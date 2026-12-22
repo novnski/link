@@ -8,7 +8,7 @@ use crate::config::{ApprovalMode, Config};
 use crate::connectors::{
     GraphQlConnectorConfig, McpConnectorConfig, OpenApiConnectorConfig,
     graphql::{call_graphql_tool, discover_graphql_tools},
-    mcp_proxy::{call_mcp_tool, discover_mcp_tools},
+    mcp_proxy::{discover_mcp_tools, resource_rpc},
     openapi::{call_openapi_tool, extract_openapi_operations, parse_openapi_spec},
 };
 use crate::crypto::{SecretHandleRegistry, Vault};
@@ -674,7 +674,10 @@ impl LinkEngine {
         let dep_id = new_deployment_id();
         let now = Utc::now().to_rfc3339();
 
-        let manifest = match eval_res {
+        let manifest = match eval_res.and_then(|m| {
+            crate::skill_catalog::manifest_entries(&app.slug, &m)?;
+            Ok(m)
+        }) {
             Ok(m) => m,
             Err(err_msg) => {
                 let _ = self.db.insert_deployment(&DeploymentRecord {
@@ -760,6 +763,7 @@ impl LinkEngine {
         let manifest = tokio::task::spawn_blocking(move || evaluate_app_source(&files, limit))
             .await
             .map_err(|e| format!("Rollback build failed: {e}"))??;
+        crate::skill_catalog::manifest_entries(&app.slug, &manifest)?;
         self.db
             .activate_deployment(&dep, &manifest, false)
             .map_err(|e| e.to_string())?;
@@ -1441,13 +1445,12 @@ impl LinkEngine {
     // ==================== MCP TOOL 1: SKILLS ====================
 
     pub(crate) async fn app_skill_data(&self, args: Value) -> Result<Value, String> {
-        let args = if args.get("name").and_then(Value::as_str) == Some("execute")
-            && args.get("app").is_none()
+        let mut args = args;
+        if args.get("name").and_then(Value::as_str) == Some("execute") && args.get("app").is_none()
         {
-            json!({"app":"link","name":"code-mode"})
-        } else {
-            args
-        };
+            args["app"] = json!("link");
+            args["name"] = json!("code-mode");
+        }
         let app_filter = args.get("app").and_then(|v| v.as_str());
         let name_filter = args.get("name").and_then(|v| v.as_str());
         let file_filter = args.get("file").and_then(|v| v.as_str());
@@ -1482,6 +1485,19 @@ impl LinkEngine {
                 .clone()
                 .unwrap_or_else(|| "dpl_builtin".to_string());
 
+            // Legacy app reads use a raw SHA-256; the combined catalog pins
+            // the whole bundle, including resources and frontmatter.
+            let check_revision = |legacy: &str| -> Result<(), String> {
+                if let Some(expected) = args["revision"].as_str()
+                    && expected != legacy
+                    && !crate::skill_catalog::manifest_entries(&app.slug, &manifest)?
+                        .iter()
+                        .any(|(entry, _)| entry.name == skill_name && entry.revision == expected)
+                {
+                    return Err("Stale skill revision. List skills again.".into());
+                }
+                Ok(())
+            };
             if let Some(skill) = manifest.skills.iter().find(|s| s.name == skill_name) {
                 let mut file_list: Vec<String> = skill.files.keys().cloned().collect();
                 file_list.sort();
@@ -1499,7 +1515,8 @@ impl LinkEngine {
                     ("SKILL.md".to_string(), skill.content.clone())
                 };
 
-                let revision = sha256_hex(content.as_bytes());
+                let revision = sha256_hex(skill.content.as_bytes());
+                check_revision(&revision)?;
                 return Ok(json!({
                     "app": { "id": app.id, "name": app.name, "slug": app.slug },
                     "name": skill.name,
@@ -1516,13 +1533,13 @@ impl LinkEngine {
             // Also resolve router instruction skills (`tools` or `tools-<path>`)
             for r in &manifest.routers {
                 if let Some(instr) = &r.instructions {
-                    let rname = if r.path.is_empty() {
-                        "tools".to_string()
-                    } else {
-                        format!("tools-{}", r.path.replace('.', "-"))
-                    };
+                    let rname = crate::skill_catalog::router_name(&r.path);
                     if rname == skill_name {
+                        if file_filter.is_some_and(|path| path != "SKILL.md") {
+                            return Err("Skill file not found".into());
+                        }
                         let revision = sha256_hex(instr.as_bytes());
+                        check_revision(&revision)?;
                         return Ok(json!({
                             "app": { "id": app.id, "name": app.name, "slug": app.slug },
                             "name": rname,
@@ -1575,11 +1592,7 @@ impl LinkEngine {
                     // Router instructions also surface as skills (matching Executor)
                     for r in &manifest.routers {
                         if let Some(instr) = &r.instructions {
-                            let rname = if r.path.is_empty() {
-                                "tools".to_string()
-                            } else {
-                                format!("tools-{}", r.path.replace('.', "-"))
-                            };
+                            let rname = crate::skill_catalog::router_name(&r.path);
                             if !self.skill_allowed(&app.slug, &rname) {
                                 continue;
                             }
@@ -2153,6 +2166,8 @@ impl LinkEngine {
             engine: engine.clone(),
             handle,
             step_tx: step_tx.clone(),
+            end: Instant::now() + Duration::from_millis(timeout_ms),
+            waited: Default::default(),
         });
 
         let permit = self
@@ -2227,7 +2242,7 @@ impl LinkEngine {
                         busy: false,
                     },
                 )?;
-                Ok(format_pause_payload(
+                let mut reply = format_pause_payload(
                     &status,
                     &request_id,
                     expires_at,
@@ -2236,9 +2251,16 @@ impl LinkEngine {
                     &message,
                     requested_schema,
                     input,
-                ))
+                );
+                if status == "approval-required"
+                    && let Some(actor) = &self.actor
+                {
+                    reply["invocation"]["owner"] = json!(actor.subject);
+                    reply["invocation"]["accounts"] = json!(self.aliases(&app));
+                }
+                Ok(reply)
             }
-            _ if resumed.is_some() => Ok(json!({
+            Ok(None) if resumed.is_some() => Ok(json!({
                 "status": "unavailable", "requestId": resumed, "reason":"ended",
                 "message": "Program ended before returning a result",
                 "pending": self.list_pending_approvals(),
@@ -2480,6 +2502,13 @@ impl LinkEngine {
         }
     }
 
+    // Only called with a server-generated pending id retained by the task.
+    pub(crate) fn discard_task_pause(&self, id: &str) {
+        let mut pending = self.pending.lock().unwrap();
+        if pending.contains_key(id) && self.claim_decision(id).is_ok() {
+            pending.remove(id);
+        }
+    }
     pub(crate) fn cancel_connection_requests(&self, app: &str, prefix: &str) {
         let mut pending = self.pending.lock().unwrap();
         pending.retain(|id, request| {
@@ -2667,6 +2696,34 @@ impl LinkEngine {
         outcome
     }
 
+    pub(crate) async fn connector_rpc(
+        &self,
+        app: &AppRecord,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
+        let cfg: McpConnectorConfig = self.connector_config(app)?;
+        let mut secrets = cfg.static_secrets();
+        let headers = match &cfg {
+            McpConnectorConfig::Http { url, .. } => {
+                self.connector_auth_headers(&app.id, url, &mut secrets)?
+            }
+            McpConnectorConfig::Stdio { .. } => HashMap::new(),
+        };
+        let mut result = resource_rpc(
+            &self.mcp_http(&cfg).await?,
+            &cfg,
+            &self.config.data_dir,
+            &headers,
+            method,
+            params,
+        )
+        .await
+        .map_err(|e| secrets.scrub_output(&e))?;
+        secrets.scrub_value(&mut result);
+        Ok(result)
+    }
+
     async fn invoke_connector(
         &self,
         app: &AppRecord,
@@ -2700,27 +2757,14 @@ impl LinkEngine {
         let mut secrets = SecretHandleRegistry::new();
         let mut result = match app.kind.as_str() {
             "mcp" => {
-                let cfg: McpConnectorConfig = self.connector_config(app)?;
-                let extra_headers = match &cfg {
-                    McpConnectorConfig::Http { url, headers, .. } => {
-                        secrets.protect_headers(headers);
-                        self.connector_auth_headers(&app.id, url, &mut secrets)?
-                    }
-                    McpConnectorConfig::Stdio { env, .. } => {
-                        secrets.protect_headers(env);
-                        HashMap::new()
-                    }
-                };
-                call_mcp_tool(
-                    &self.mcp_http(&cfg).await?,
-                    &cfg,
-                    &self.config.data_dir,
-                    &extra_headers,
-                    tool_name,
-                    input,
-                )
-                .await
-                .map(ToolExecOutcome::Completed)
+                return self
+                    .connector_rpc(
+                        app,
+                        "tools/call",
+                        json!({"name":tool_name,"arguments":input}),
+                    )
+                    .await
+                    .map(ToolExecOutcome::Completed);
             }
             "openapi" => {
                 let cfg: OpenApiConnectorConfig = self.connector_config(app)?;
@@ -2849,6 +2893,32 @@ impl LinkEngine {
 
         let (secrets, app_accounts_json, user_accounts_json) =
             self.build_account_context(app, &manifest.providers).await?;
+        // Static manifest decisions need no app execution. Dynamic callbacks
+        // still run in the read-only preparation phase in execute_app_tool.
+        if !approval_approved && let Some(decision) = &tool_def.approval_static {
+            let prompt = match decision {
+                Value::Bool(true) => Some(None),
+                Value::String(message) if !message.is_empty() => Some(Some(message.as_str())),
+                Value::Object(_)
+                    if decision["required"] != false && decision["approved"] != true =>
+                {
+                    Some(
+                        decision["message"]
+                            .as_str()
+                            .or_else(|| decision["reason"].as_str()),
+                    )
+                }
+                _ => None,
+            };
+            if let Some(message) = prompt {
+                let message = message
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("Approve call to {tool_name}?"));
+                return Ok(ToolExecOutcome::ApprovalRequired {
+                    message: secrets.scrub_output(&message),
+                });
+            }
+        }
 
         let files = self
             .db
@@ -3574,20 +3644,28 @@ struct EngineCodeModeBridge {
     engine: LinkEngine,
     handle: tokio::runtime::Handle,
     step_tx: mpsc::Sender<CodeModeStep>,
+    end: Instant,
+    waited: Arc<Mutex<Duration>>,
 }
 
 impl CodeModeBridge for EngineCodeModeBridge {
+    fn human_wait(&self) -> Duration {
+        *self.waited.lock().unwrap()
+    }
     fn cancelled(&self) -> bool {
-        self.engine
-            .cancelled
-            .load(std::sync::atomic::Ordering::Acquire)
+        self.step_tx.is_closed()
+            || Instant::now() >= self.end + self.human_wait()
+            || self
+                .engine
+                .cancelled
+                .load(std::sync::atomic::Ordering::Acquire)
     }
     fn search(&self, args: Value) -> Result<Value, String> {
-        self.handle.block_on(self.engine.mcp_search(args))
+        self.dispatch(self.engine.mcp_search(args))
     }
 
     fn describe(&self, paths: Vec<String>) -> Result<Value, String> {
-        self.handle.block_on(self.engine.mcp_describe(paths))
+        self.dispatch(self.engine.mcp_describe(paths))
     }
 
     fn call_tool(&self, path: &str, input: Value) -> Result<Value, String> {
@@ -3610,6 +3688,7 @@ impl CodeModeBridge for EngineCodeModeBridge {
                 }),
                 self.engine.config.js_memory_limit_bytes,
                 self.engine.config.timeout_ms,
+                Some(Arc::new(self.clone())),
             );
             self.engine.revalidate()?;
             self.engine.record(
@@ -3630,6 +3709,33 @@ impl CodeModeBridge for EngineCodeModeBridge {
 }
 
 impl EngineCodeModeBridge {
+    // The receiver lives in the pending request during human waits. Its drop
+    // cancels just this program, without setting the parent's shared flag.
+    fn bind_worker(&self, runner: &mut LinkEngine) -> Result<(), String> {
+        if self.cancelled() {
+            return Err("Execution interrupted".into());
+        }
+        let tx = self.step_tx.clone();
+        let parent = self.engine.cancelled.clone();
+        runner.deadline =
+            crate::limits::Deadline::worker(self.end + self.human_wait(), move || {
+                tx.is_closed() || parent.load(std::sync::atomic::Ordering::Acquire)
+            });
+        Ok(())
+    }
+    fn dispatch<T>(
+        &self,
+        call: impl std::future::Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        self.handle.block_on(async {
+            tokio::select! {
+                biased;
+                _ = self.step_tx.closed() => Err("Execution cancelled".into()),
+                _ = tokio::time::sleep_until((self.end + self.human_wait()).into()) => Err("Execution interrupted".into()),
+                result = call => result,
+            }
+        })
+    }
     fn trusted_call(
         &self,
         path: &str,
@@ -3640,6 +3746,7 @@ impl EngineCodeModeBridge {
         // Keep both the pin and the reviewer local to this call in the program.
         let (app, tool) = self.engine.resolve_target(path)?;
         let mut runner = self.engine.clone();
+        self.bind_worker(&mut runner)?;
         if runner.pinned_deployment.is_none() {
             runner.pinned_deployment = app.active_deployment.clone();
         }
@@ -3652,14 +3759,7 @@ impl EngineCodeModeBridge {
                 message: format!("Allow this reviewed operation to call {path} once?"),
             }
         } else {
-            self.handle.block_on(runner.invoke_resolved(
-                &app,
-                &tool,
-                input.clone(),
-                false,
-                None,
-                false,
-            ))?
+            self.dispatch(runner.invoke_resolved(&app, &tool, input.clone(), false, None, false))?
         };
         loop {
             let (request_id, status, message, requested_schema) = match outcome {
@@ -3698,6 +3798,7 @@ impl EngineCodeModeBridge {
                     answer_tx,
                 })
                 .map_err(|_| "Execution cancelled")?;
+            let waiting = Instant::now();
             let (answer, reviewer) = self
                 .handle
                 .block_on(async move {
@@ -3706,6 +3807,8 @@ impl EngineCodeModeBridge {
                 })
                 .map_err(|_| "Request expired")?
                 .map_err(|_| "Request cancelled")?;
+            *self.waited.lock().unwrap() += waiting.elapsed();
+            self.bind_worker(&mut runner)?;
             if status == "approval-required" {
                 if answer.action != "accept" {
                     return Err(format!("Tool call {}ed by user", answer.action));
@@ -3720,7 +3823,7 @@ impl EngineCodeModeBridge {
                 runner.check_operation_step(step)?;
             }
             // Re-resolve on every resume so check_profile compares the live deployment to the pin.
-            outcome = self.handle.block_on(runner.invoke_tool_path_inline(
+            outcome = self.dispatch(runner.invoke_tool_path_inline(
                 path,
                 input.clone(),
                 approved,

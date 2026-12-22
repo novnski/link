@@ -81,16 +81,12 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
             id,
             json!({"protocolVersion":SUPPORTED_PROTOCOL_VERSIONS[0],"protocolVersions":SUPPORTED_PROTOCOL_VERSIONS,"serverInfo":{"name":"Link","version":env!("CARGO_PKG_VERSION")},"capabilities":{"tools":{"listChanged":true},"resources":{"listChanged":true,"subscribe":true},"prompts":{"listChanged":true},"extensions":{"io.modelcontextprotocol/tasks":{},"io.modelcontextprotocol/ui":{},"io.modelcontextprotocol/skills":{}}},"ttlMs":60000}),
         )),
-        "tasks/get" | "tasks/result" | "tasks/cancel" | "tasks/update" => Some(
-            match engine
-                .gateway
-                .tasks
-                .action(engine.scope_id(), method, &params)
-            {
+        "tasks/get" | "tasks/result" | "tasks/cancel" | "tasks/update" => {
+            Some(match engine.gateway.tasks.action(engine, method, &params) {
                 Ok(v) => rpc_ok(id, v),
                 Err(e) => rpc_error(id, -32602, &e),
-            },
-        ),
+            })
+        }
         "initialize" => {
             let requested = params
                 .get("protocolVersion")
@@ -321,8 +317,12 @@ async fn dispatch_one(engine: &LinkEngine, req: Value) -> Option<Value> {
     }
 }
 
-pub(super) async fn dispatch_mcp_tool(engine: &LinkEngine, name: &str, args: Value) -> Value {
-    let res = match name {
+pub(super) async fn dispatch_action(
+    engine: &LinkEngine,
+    name: &str,
+    args: Value,
+) -> Result<Value, String> {
+    match name {
         "link_skill_proposal" if args["action"] == "import-upstream" => {
             upstream::propose(engine, &args).await
         }
@@ -346,34 +346,33 @@ pub(super) async fn dispatch_mcp_tool(engine: &LinkEngine, name: &str, args: Val
         "execute" => {
             let code = match args.get("code").and_then(|v| v.as_str()) {
                 Some(c) => c.to_string(),
-                None => return tool_error_result("Missing required 'code' string parameter"),
+                None => return Err("Missing required 'code' string parameter".into()),
             };
             engine.mcp_execute(code).await
         }
         "resume" => {
             let req_id = match args.get("requestId").and_then(|v| v.as_str()) {
                 Some(r) => r.to_string(),
-                None => return tool_error_result("Missing required 'requestId' parameter"),
+                None => return Err("Missing required 'requestId' parameter".into()),
             };
             if args.get("response").is_none()
                 && let Some(done) = engine.browser_result(&req_id)
             {
-                return format_mcp_tool_success(done, engine.config.max_result_bytes);
+                return Ok(done);
             }
             let Some(resp) = args
                 .get("response")
                 .and_then(|v| serde_json::from_value::<ResumeResponse>(v.clone()).ok())
             else {
-                return tool_error_result(
-                    "InvalidToolInput: an explicit resume response is required",
-                );
+                return Err("InvalidToolInput: an explicit resume response is required".into());
             };
             engine.mcp_resume(&req_id, resp).await
         }
         other => Err(format!("Unknown MCP tool '{other}'")),
-    };
-
-    match res {
+    }
+}
+async fn dispatch_mcp_tool(engine: &LinkEngine, name: &str, args: Value) -> Value {
+    match dispatch_action(engine, name, args).await {
         Ok(val) => format_mcp_tool_success(
             val,
             if matches!(name, "call" | "execute" | "resume") {
@@ -456,7 +455,7 @@ fn compact_result(value: &mut Value, limit: usize) {
 }
 
 /// Format an MCP tool result with native media/resource block extraction (1:1 Executor spec).
-fn format_mcp_tool_success(mut value: Value, limit: usize) -> Value {
+pub(super) fn format_mcp_tool_success(mut value: Value, limit: usize) -> Value {
     let mut media_blocks: Vec<Value> = Vec::new();
     let mut dedup: HashMap<String, usize> = HashMap::new();
     extract_media_blocks(&mut value, &mut media_blocks, &mut dedup);
@@ -474,7 +473,7 @@ fn format_mcp_tool_success(mut value: Value, limit: usize) -> Value {
     })
 }
 
-fn tool_error_result(msg: &str) -> Value {
+pub(super) fn tool_error_result(msg: &str) -> Value {
     json!({
         "content": [{ "type": "text", "text": msg }],
         "isError": true

@@ -48,7 +48,13 @@ impl Bridge {
             self.form = c["form"].is_object() || c.as_object().is_some_and(|o| o.is_empty());
             self.handoffs.clear();
             self.waiting.clear();
-        } else if v.get("method").is_none() {
+        } else if v["method"] == "notifications/cancelled" {
+            let id = &v["params"]["requestId"];
+            self.waiting
+                .retain(|key, (original, _)| original != id && id != key.as_str());
+            self.handoffs
+                .retain(|key, original| original != id && id != key.as_str());
+        } else if v.is_object() && v.get("method").is_none() {
             if let Some((original, request)) =
                 v["id"].as_str().and_then(|id| self.waiting.remove(id))
             {
@@ -64,12 +70,13 @@ impl Bridge {
         }
         v
     }
-    pub fn output(&mut self, mut v: Value) -> Value {
+    pub fn output(&mut self, mut v: Value, local: bool) -> Value {
         if !self.enabled || !self.capable {
             return v;
         }
-        if let Some(list) = v["result"]["tools"].as_array_mut() {
-            list.retain(|t| t["name"] != "resume")
+        hide_resume(&mut v);
+        if v.is_array() {
+            return v;
         }
         let hint = &v["result"]["_meta"]["link/consent"];
         if self.url && hint["url"].is_string() && self.handoffs.len() < 128 {
@@ -81,6 +88,15 @@ impl Bridge {
             return v;
         }
         let pending = &v["result"]["structuredContent"];
+        if self.waiting.len() >= 128
+            || (pending["status"] == "approval-required"
+                && (!local
+                    || pending["invocation"]["owner"]
+                        .as_str()
+                        .is_some_and(|owner| owner != "local")))
+        {
+            return v;
+        }
         if let Some(request) = pending["requestId"]
             .as_str()
             .filter(|_| pending["elicitation"].is_object())
@@ -94,7 +110,22 @@ impl Bridge {
     }
 }
 
-type Pending = HashMap<(String, String), oneshot::Sender<Value>>;
+fn hide_resume(packet: &mut Value) {
+    let replies = match packet {
+        Value::Array(items) => items.as_mut_slice(),
+        _ => std::slice::from_mut(packet),
+    };
+    for reply in replies {
+        if let Some(list) = reply
+            .pointer_mut("/result/tools")
+            .and_then(Value::as_array_mut)
+        {
+            list.retain(|t| t["name"] != "resume")
+        }
+    }
+}
+
+type Pending = HashMap<(String, String), (Value, oneshot::Sender<Value>)>;
 struct Session {
     created: Instant,
     url: bool,
@@ -143,9 +174,6 @@ pub async fn native_http(
             )
                 .into_response();
         }
-        let Ok(id) = super::subscriptions::register(&engine, route) else {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        };
         let caps = &payload["params"]["capabilities"]["elicitation"];
         let details = Session {
             created: Instant::now(),
@@ -153,11 +181,23 @@ pub async fn native_http(
             form: caps["form"].is_object() || caps.as_object().is_some_and(|v| v.is_empty()),
         };
         let result = super::protocol::handle_mcp_payload(&engine, payload).await;
+        if !result
+            .as_ref()
+            .is_some_and(|v| v["result"]["protocolVersion"].is_string())
+        {
+            return match result {
+                Some(v) => axum::Json(v).into_response(),
+                None => StatusCode::BAD_REQUEST.into_response(),
+            };
+        }
         let mut sessions = interactive.sessions.lock().unwrap();
         sessions.retain(|_, when| when.created.elapsed() < Duration::from_secs(3600));
         if sessions.len() >= 256 {
             return StatusCode::TOO_MANY_REQUESTS.into_response();
         }
+        let Ok(id) = super::subscriptions::register(&engine, route) else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
         sessions.insert((profile, id.clone()), details);
         return ([("mcp-session-id", id)], axum::Json(result)).into_response();
     }
@@ -174,9 +214,20 @@ pub async fn native_http(
     else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    if payload.get("method").is_none() {
+    if payload["method"] == "notifications/cancelled" {
+        let id = &payload["params"]["requestId"];
+        interactive
+            .answers
+            .lock()
+            .unwrap()
+            .retain(|(sid, key), (original, _)| {
+                *sid != session || (original != id && id != key.as_str())
+            });
+        return StatusCode::ACCEPTED.into_response();
+    }
+    if payload.is_object() && payload.get("method").is_none() {
         let k = (session, payload["id"].as_str().unwrap_or("").to_owned());
-        if let Some(tx) = interactive.answers.lock().unwrap().remove(&k) {
+        if let Some((_, tx)) = interactive.answers.lock().unwrap().remove(&k) {
             let _ = tx.send(payload);
             return StatusCode::ACCEPTED.into_response();
         }
@@ -186,9 +237,7 @@ pub async fn native_http(
         let Some(mut result) = super::protocol::handle_mcp_payload(&engine, payload).await else {
             return StatusCode::ACCEPTED.into_response();
         };
-        if let Some(list) = result["result"]["tools"].as_array_mut() {
-            list.retain(|t| t["name"] != "resume")
-        }
+        hide_resume(&mut result);
         return axum::Json(result).into_response();
     }
     if !headers
@@ -220,9 +269,10 @@ pub async fn native_http(
             form,
             ..Default::default()
         };
+        let original = payload["id"].clone();
         let mut packet = payload;
         while let Some(result) = super::protocol::handle_mcp_payload(&engine, packet).await {
-            let next = bridge.output(result);
+            let next = bridge.output(result, engine.actor.is_none());
             let frame = format!("event: message\ndata: {next}\n\n");
             if next["method"] != "elicitation/create" {
                 let _ = tx.send(frame).await;
@@ -239,7 +289,7 @@ pub async fn native_http(
                 .answers
                 .lock()
                 .unwrap()
-                .insert(k.clone(), reply);
+                .insert(k.clone(), (original.clone(), reply));
             let answer = if tx.send(frame).await.is_ok() {
                 tokio::select! {
                     value=receive=>value.ok(),
@@ -281,4 +331,26 @@ pub async fn native_http(
         axum::body::Body::from_stream(stream),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn form_waits_are_bounded_cancellable_and_not_actor_approvals() {
+        let mut bridge = Bridge {
+            enabled: true,
+            capable: true,
+            form: true,
+            ..Default::default()
+        };
+        let pause = json!({"id":7,"result":{"structuredContent":{"requestId":"apr_123","status":"approval-required","elicitation":{"mode":"form"}}}});
+        assert_eq!(bridge.output(pause.clone(), false), pause);
+        for _ in 0..130 {
+            bridge.output(pause.clone(), true);
+        }
+        assert_eq!(bridge.waiting.len(), 128);
+        bridge.input(json!({"method":"notifications/cancelled","params":{"requestId":7}}));
+        assert!(bridge.waiting.is_empty());
+    }
 }

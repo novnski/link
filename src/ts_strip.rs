@@ -30,8 +30,8 @@ pub fn bundle_app_source(files: &[SourceFile]) -> Result<String, String> {
 
     let mut out = String::with_capacity(4096);
     out.push_str("(function(__apps_sdk) {\n");
-    out.push_str("  const __modules = {};\n");
-    out.push_str("  const __cache = {};\n");
+    out.push_str("  const __modules = Object.create(null);\n");
+    out.push_str("  const __cache = Object.create(null);\n");
     out.push_str("  function __require(id) {\n");
     out.push_str("    if (id === 'apps' || id === 'link' || id === '@executor-js/apps') return __apps_sdk;\n");
     out.push_str("    if (__cache[id]) return __cache[id].exports;\n");
@@ -48,9 +48,9 @@ pub fn bundle_app_source(files: &[SourceFile]) -> Result<String, String> {
             .ok_or_else(|| format!("Missing source file: {mod_path}"))?;
         let js = transform_esm_to_cjs(&strip_typescript(src), mod_path, &map);
         out.push_str(&format!(
-            "  __modules[{}] = function(module, exports, require) {{\n{}\n  }};\n",
+            "  __modules[{}] = new Function('module', 'exports', 'require', {});\n",
             serde_json::to_string(mod_path).unwrap(),
-            js
+            serde_json::to_string(&js).unwrap()
         ));
     }
 
@@ -198,7 +198,29 @@ pub fn strip_typescript(src: &str) -> String {
 
         if tok.text == "!"
             && prev_sig(&tokens, i).is_some_and(|p| {
-                tokens[p].kind == TokKind::Ident || matches!(tokens[p].text.as_str(), "]" | ")")
+                !tokens[p + 1..i]
+                    .iter()
+                    .any(|t| t.text.contains(['\n', '\r', '\u{2028}', '\u{2029}']))
+                    && ((tokens[p].kind == TokKind::Ident
+                        && !matches!(
+                            tokens[p].text.as_str(),
+                            "return"
+                                | "await"
+                                | "yield"
+                                | "throw"
+                                | "typeof"
+                                | "void"
+                                | "delete"
+                                | "new"
+                                | "case"
+                                | "in"
+                                | "of"
+                                | "else"
+                                | "do"
+                                | "instanceof"
+                                | "default"
+                        ))
+                        || matches!(tokens[p].text.as_str(), "]" | ")"))
             })
             && next_sig(&tokens, i + 1).is_none_or(|n| {
                 matches!(
@@ -378,28 +400,23 @@ pub fn strip_typescript(src: &str) -> String {
             }
         }
 
-        // 10. Strip generic type arguments on calls like `router<Ctx, Mut>({ ... })` or `fn<T>(...)`
-        //     and generic parameter lists on functions `function foo<T>(...)`
+        // Type parameter declarations can contain defaults (`<T = string>`).
+        // At call sites, `=` and binary operators still signal JS expressions.
         if tok.text == "<"
-            && let Some(end_i) = match_generic_angle(&tokens, i)
+            && let Some(end) = match_generic_angle(&tokens, i)
+            && let Some(paren) = next_sig(&tokens, end)
+            && tokens[paren].text == "("
         {
-            // Only strip if followed by `(` (generic call or generic function declaration)
-            if let Some(after) = next_sig(&tokens, end_i)
-                && tokens[after].text == "("
-            {
-                // Make sure preceding token is an identifier (not a comparison like `a < (b)`)
-                if let Some(prev_i) = prev_sig(&tokens, i) {
-                    let prev = &tokens[prev_i];
-                    if prev.kind == TokKind::Ident
-                        && prev.text != "return"
-                        && prev.text != "if"
-                        && prev.text != "while"
-                        && looks_like_type_list(&tokens[i + 1..end_i - 1])
-                    {
-                        i = end_i;
-                        continue;
-                    }
-                }
+            let types = &tokens[i + 1..end - 1];
+            let declaration = starts_type_parameters(types) && is_paren_param_list(&tokens, paren);
+            let call = prev_sig(&tokens, i).is_some_and(|prev| {
+                tokens[prev].kind == TokKind::Ident
+                    && !matches!(tokens[prev].text.as_str(), "return" | "if" | "while")
+                    && looks_like_type_list(types, prev + 1 == i || end == paren)
+            });
+            if declaration || call {
+                i = end;
+                continue;
             }
         }
 
@@ -591,10 +608,11 @@ fn tokenize(src: &str) -> Vec<Token> {
             continue;
         }
 
-        // Multi-char punctuators
+        // Keep adjacent `>` tokens separate: nested generics can close three
+        // or more levels at once. JS shifts are emitted verbatim.
         if i + 2 < n {
             let tri = src.get(i..i + 3).unwrap_or_default();
-            if matches!(tri, "===" | "!==" | "..." | ">>>" | "??=" | "&&=" | "||=") {
+            if matches!(tri, "===" | "!==" | "..." | "??=" | "&&=" | "||=") {
                 tokens.push(Token {
                     kind: TokKind::Punct,
                     text: tri.to_string(),
@@ -968,35 +986,79 @@ fn skip_type_expr(tokens: &[Token], start: usize, allow_stop_at_eq: bool) -> usi
 }
 
 fn match_generic_angle(tokens: &[Token], open_lt: usize) -> Option<usize> {
-    let mut depth = 0i32;
-    let mut i = open_lt;
-    while i < tokens.len() {
-        let t = tokens[i].text.as_str();
-        if t == "<" {
-            depth += 1;
-        } else if t == ">" {
-            depth -= 1;
-            if depth == 0 {
-                return Some(i + 1);
+    let mut closing = Vec::new();
+    for (i, token) in tokens.iter().enumerate().skip(open_lt) {
+        match token.text.as_str() {
+            "<" => closing.push(">"),
+            "{" => closing.push("}"),
+            "[" => closing.push("]"),
+            "(" => closing.push(")"),
+            // Semicolons can separate object type members, not statements.
+            ";" if closing.last() != Some(&"}") => return None,
+            end @ (">" | "}" | "]" | ")") => {
+                if closing.pop()? != end {
+                    return None;
+                }
+                if closing.is_empty() {
+                    return Some(i + 1);
+                }
             }
-        } else if t == ";" || t == "{" && depth == 0 {
-            return None;
+            _ => {}
         }
-        i += 1;
     }
     None
 }
 
-fn looks_like_type_list(slice: &[Token]) -> bool {
-    if slice.is_empty() {
-        return false;
+fn starts_type_parameters(slice: &[Token]) -> bool {
+    let mut tokens = slice.iter().filter(|t| !is_trivia(t)).peekable();
+    if tokens.peek().is_some_and(|t| t.text == "const") {
+        tokens.next();
     }
-    for tok in slice {
-        if tok.text == ";" || tok.text == "==" || tok.text == "===" {
-            return false;
+    tokens.next().is_some_and(|t| t.kind == TokKind::Ident)
+        && tokens
+            .next()
+            .is_none_or(|t| matches!(t.text.as_str(), "extends" | "=" | ","))
+}
+
+fn looks_like_type_list(slice: &[Token], attached: bool) -> bool {
+    let mut has_type = false;
+    let mut significant = slice.iter().filter(|t| !is_trivia(t)).peekable();
+    let mut recent = [""; 3];
+    let mut braces = 0;
+    while let Some(token) = significant.next() {
+        let [leader, bracket, previous] = recent;
+        let text = token.text.as_str();
+        let next = significant.peek().map(|t| t.text.as_str());
+        // Standalone literals also occur in spaced comparisons: x < 10 > (0).
+        has_type |= token.kind == TokKind::Ident
+            || (attached
+                && (matches!(token.kind, TokKind::String | TokKind::Number)
+                    || matches!(text, "{" | "[")));
+        match text {
+            "{" => braces += 1,
+            "}" => braces -= 1,
+            // `[K in ...]` belongs to an object type. `key in obj` in an
+            // expression or ordinary index is still a JS operator.
+            "in" if braces > 0 && bracket == "[" && matches!(leader, "{" | "readonly") => {}
+            "in" | "instanceof"
+                if previous == "." || (braces > 0 && matches!(next, Some(":" | "?"))) => {}
+            // Mapped types can add/remove readonly and optional modifiers.
+            "+" | "-"
+                if braces > 0
+                    && matches!((previous, next), ("{", Some("readonly")) | ("]", Some("?"))) => {}
+            "-" if matches!(
+                previous,
+                "" | "," | "|" | "&" | "(" | "[" | "<" | ":" | "?" | "=>" | "extends"
+            ) && significant
+                .peek()
+                .is_some_and(|t| t.kind == TokKind::Number) => {}
+            "==" | "===" | "&&" | "||" | "??" | "!=" | "!==" | "<=" | ">=" | "+" | "-" | "*"
+            | "/" | "%" | "=" | "++" | "--" | "!" | "in" | "instanceof" => return false,
+            _ => {}
         }
+        recent = [bracket, previous, text];
     }
-    true
+    has_type
 }
 
 /// Convert ESM `import` / `export` statements into CommonJS `require(...)` / `module.exports`.
@@ -1175,6 +1237,99 @@ fn resolve_spec_path(current_file: &str, spec: &str, files: &HashMap<String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_js_operators_and_strips_ts_assertions() {
+        for source in [
+            "return !(a && b)",
+            "await !(x)",
+            "x\n!(y)",
+            "throw !(a)",
+            "if (x < 10 && y > (0)) {}",
+            "const ok = a < b && c > (d)",
+            "a < b + c > (d)",
+        ] {
+            assert_eq!(strip_typescript(source), source);
+        }
+        assert_eq!(strip_typescript("fn<T, U>(obj!.value)"), "fn(obj.value)");
+        for (source, expected) in [
+            ("identity<42>(42)", "identity(42)"),
+            (r#"identity<"ok">("ok")"#, r#"identity("ok")"#),
+            ("choose<'a' | 'b', 0>('a', 0)", "choose('a', 0)"),
+            ("x < 10 > (0)", "x < 10 > (0)"),
+        ] {
+            assert_eq!(strip_typescript(source), expected);
+        }
+    }
+
+    #[test]
+    fn distinguishes_nested_type_syntax_from_comparisons() {
+        for call in [
+            "fn<{ [K in keyof T]: T[K] }>(obj)",
+            "fn<{ -readonly [K /* key */ in keyof T as K]-?: T[K]; }>(obj)",
+            "fn<Partial<Record<string, { [K in keyof T]: T[K] }>>>(obj)",
+            "fn<{ in: string; instanceof?: number }>(obj)",
+            "fn<-1 | 0>(obj)",
+            "fn<{}>(obj)",
+        ] {
+            assert_eq!(strip_typescript(call), "fn(obj)", "{call}");
+        }
+        for js in [
+            "a < key in obj > (x)",
+            "a < (key in obj) > (x)",
+            "a < arr[key in obj] > (x)",
+            "a < n - 1 > (x)",
+            "a < (b && c) > (d)",
+            "a < b instanceof C > (d)",
+            "bits >>> 2",
+        ] {
+            assert_eq!(strip_typescript(js), js);
+        }
+    }
+
+    #[test]
+    fn strips_defaulted_generic_declarations_not_assignments() {
+        for (source, expected) in [
+            (
+                "function id<T = string>(x: T) { return x }",
+                "function id(x) { return x }",
+            ),
+            (
+                "async function id<T extends string = 'ok', U = T>(x: U) { return x }",
+                "async function id(x) { return x }",
+            ),
+            (
+                "const obj = { id<T = number>(x: T) { return x } };",
+                "const obj = { id(x) { return x } };",
+            ),
+            (
+                "const id = <T = string>(x: T) => x;",
+                "const id = (x) => x;",
+            ),
+        ] {
+            assert_eq!(strip_typescript(source), expected);
+        }
+        let js = "const less = a < b, more = c > (d);";
+        assert_eq!(strip_typescript(js), js);
+    }
+
+    #[test]
+    fn modules_compile_as_independent_function_bodies() {
+        let bundle = bundle_app_source(&[SourceFile {
+            path: "index.ts".into(),
+            content: "export default 42".into(),
+        }])
+        .unwrap();
+        assert!(bundle.contains("new Function("));
+        let rt = rquickjs::Runtime::new().unwrap();
+        let ctx = rquickjs::Context::full(&rt).unwrap();
+        ctx.with(|ctx| {
+            let result: i32 = ctx
+                .eval(format!("const __apps_sdk={{}}; {bundle}"))
+                .unwrap();
+            assert_eq!(result, 42);
+        });
+    }
 
     #[test]
     fn strips_executor_ts_app() {

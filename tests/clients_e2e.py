@@ -428,6 +428,24 @@ with tempfile.TemporaryDirectory() as temp:
             and not paths["antigravity"].exists()
             and "old" in legacy.read_text(),
         )
+        for style in ("link", "copy"):
+            root = home / f"custom-{style}"
+            for client in ("cursor", "codex"):
+                operator("connect", "--remote", "work", "--client", client,
+                         "--sync-skills", root, "--placement", style)
+            if style == "copy":
+                source = h.root / "runbook"
+                with (source / "SKILL.md").open("a") as doc:
+                    doc.write("Second revision\n")
+                etag = h.cli("skills", "show", "runbook")["etag"]
+                revision = h.cli("skills", "import", source, "--if-match", etag)["revision"]
+                operator("connect", "--remote", "work", "--client", "cursor",
+                         "--sync-skills", root, "--placement", style)
+                assert "Second revision" in installed.read_text()
+            operator("disconnect", "cursor")
+            assert installed.read_bytes() == (root / "runbook/SKILL.md").read_bytes()
+            operator("disconnect", "codex")
+            h.check("last owner retires shared " + style, not installed.parent.exists())
         operator(
             "connect",
             "--remote",

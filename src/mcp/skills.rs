@@ -165,6 +165,12 @@ impl LinkEngine {
             return self.app_skill_data(args).await;
         }
         let mut catalog = self.skill_catalog().await?;
+        if let Some(app) = args["app"].as_str() {
+            let slug = if app == "executor" { "link" } else { app };
+            let prefix = format!("app/{slug}/");
+            catalog.skills.retain(|s| s.key.starts_with(&prefix));
+            catalog.digest = sha256_hex(json!([catalog.digest, slug]).to_string().as_bytes());
+        }
         if let Some(q) = args["query"].as_str() {
             let needle = q.to_lowercase();
             catalog.skills.retain(|s| {

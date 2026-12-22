@@ -445,10 +445,37 @@ impl LinkEngine {
             let private = self.secret_for(&live)?;
             (live, private)
         };
-        self.gateway
+        // Saved connections use the pooled transport instead of connector_rpc.
+        // Protect both linked credentials and static transport values when a
+        // provider echoes them in resource, prompt, skill or catalog content.
+        let mut secrets = crate::crypto::SecretHandleRegistry::new();
+        if method != "tools/call" {
+            for value in private.values.values() {
+                secrets.protect_header(value);
+            }
+            for key in ["headers", "env", "queryParams"] {
+                if let Some(fields) = private.config[key].as_object() {
+                    for (name, field) in fields {
+                        if let Some(value) = field.as_str() {
+                            crate::connectors::mcp_proxy::protect_setting(
+                                &mut secrets,
+                                key,
+                                name,
+                                value,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let mut result = self
+            .gateway
             .sessions
             .request(self, &live, Arc::new(private), method, params)
             .await
+            .map_err(|msg| secrets.scrub_output(&msg))?;
+        secrets.scrub_value(&mut result);
+        Ok(result)
     }
     pub async fn refresh_catalog(&self, c: &Connection) -> Result<Value> {
         let start = std::time::Instant::now();

@@ -694,7 +694,7 @@ pub async fn run(config: &Config, plan: Plan<'_>) -> Result<Value, String> {
         return Err("No selected clients were detected".into());
     }
     let mut placement =
-        placements::Plan::preview(config, &plan, &changes, &home, root.clone()).await?;
+        placements::Plan::preview(config, &plan, &changes, &home, root.clone(), &state).await?;
     if !write {
         return Ok(
             json!({"clients":changes.into_iter().map(|c|c.report).collect::<Vec<_>>(),"skills":placement.summary()}),

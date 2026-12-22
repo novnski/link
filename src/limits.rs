@@ -224,10 +224,23 @@ impl Runtime {
 pub(crate) struct Deadline {
     end: Option<Instant>,
     closed: Arc<std::sync::atomic::AtomicBool>,
+    cancelled: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 impl Deadline {
+    pub(crate) fn worker(
+        end: Instant,
+        cancelled: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            end: Some(end),
+            cancelled: Some(Arc::new(cancelled)),
+            ..Default::default()
+        }
+    }
     pub(crate) fn expired(&self) -> bool {
-        self.closed.load(Ordering::Acquire) || self.end.is_some_and(|end| Instant::now() >= end)
+        self.cancelled.as_ref().is_some_and(|f| f())
+            || self.closed.load(Ordering::Acquire)
+            || self.end.is_some_and(|end| Instant::now() >= end)
     }
     pub(crate) fn remaining(&self) -> Option<Duration> {
         self.end
@@ -489,7 +502,10 @@ impl LinkEngine {
             }
         }
         let cost = 1 + input.to_string().len() as u64 / 4096;
-        let mut timeout = None;
+        let mut timeout = self.deadline.remaining().map(|d| d.as_millis() as u64);
+        if self.deadline.expired() {
+            return Err(UNKNOWN.into());
+        }
         for (i, setting) in rules.into_iter().enumerate() {
             let cfg = setting.effective(
                 self.actor.is_some() || self.scope.is_some() && self.config.public_origin.is_some(),
@@ -540,6 +556,7 @@ impl LinkEngine {
         Ok(Permit {
             deadline: Deadline {
                 end: timeout.map(|ms| Instant::now() + Duration::from_millis(ms)),
+                cancelled: self.deadline.cancelled.clone(),
                 ..Default::default()
             },
             pool,

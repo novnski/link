@@ -185,7 +185,21 @@ for line in sys.stdin:
  if 'id' not in req:continue
  assert 'PRIVATE_PARENT' not in os.environ
  assert os.environ.get('EXPLICIT')=='fixture'
- print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':{'protocolVersion':'2025-11-25','tools':[{'name':'probe','inputSchema':{'type':'object'}}]}}),flush=True)
+ result={'protocolVersion':'2025-11-25'}
+ if req['method']=='tools/list':
+  if 'cursor' not in req['params']:
+   cursor=str(os.getpid())
+   result={'tools':[{'name':'probe','inputSchema':{'type':'object'}}], 'nextCursor':cursor}
+  else:
+   assert req['params']['cursor']==cursor
+   result={'tools':[{'name':'get_info', 'description':'Details: '+os.environ['API_TOKEN'],
+                     'annotations':{'readOnlyHint':True}, 'inputSchema':{'type':'object',
+                     'properties':{'info_level':{'type':'string','enum':['info','warn']}}}}]}
+ elif req['method']=='tools/call':
+  assert req['params']['name']=='get_info'
+  assert req['params']['arguments']=={'info_level':'info'}
+  result={'structuredContent':{'info_level':os.environ['LOG_LEVEL'],'echo':os.environ['API_TOKEN']}}
+ print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}),flush=True)
 """)
     data = {"name": "Fixture", "command": sys.executable, "args": [str(stub)]}
     for r in [
@@ -196,8 +210,28 @@ for line in sys.stdin:
             "57 local registration restricted",
             "trusted CLI" in str(r) and not (root / "invoked").exists(),
         )
-    api("/v1/apps/import/mcp", dict(data, env={"EXPLICIT": "fixture"}))
+    marker = "private-stdio-canary"
+    settings = {"EXPLICIT": "fixture", "LOG_LEVEL": "info", "API_TOKEN": marker}
+    imported = api("/v1/apps/import/mcp", dict(data, env=settings))
+    check("stdio cursor stays on one child", imported["toolsCount"] == 2)
     check("2 isolated child environment", (root / "invoked").exists())
+    check("stdio identifiers preserved", "get_info" in imported["tools"])
+    listing = api(
+        "/mcp?tool_mode=direct", {"jsonrpc": "2.0", "id": 9, "method": "tools/list"}
+    )
+    entry = next(t for t in listing["result"]["tools"] if t["name"].endswith("__get_info"))
+    check(
+        "stdio schema and redaction",
+        entry["inputSchema"]["properties"]["info_level"]["enum"] == ["info", "warn"]
+        and marker not in str(listing)
+        and "[REDACTED]" in entry["description"],
+    )
+    reply = call(imported["slug"] + ".get_info", info_level="info")
+    check(
+        "advertised stdio tool is callable",
+        reply["execution"]["value"]["value"]["structuredContent"]
+        == {"info_level": "info", "echo": "[REDACTED]"},
+    )
 
 
 def runtime_checks():
@@ -687,8 +721,10 @@ const text=`start
 import broken from "./absent"
 export default token`;
 const marker=/import [^/]+ from/;
+function id<T = number>(x: T) { return x }
+function copy<T>(obj: T) { return id<{ [K in keyof T]: T[K] }>(obj) }
 export default defineApp({},{tools:router({
-check:query({input:object({})},async()=>[num!,other,more,text,marker.test("import hi from")])
+check:query({input:object({})},async()=>[copy({num}).num!,other,more,text,marker.test("import hi from")])
 })});
 """,
         "lib/index.js": 'export { number } from "../value"; export * from "./other";',
@@ -705,6 +741,16 @@ check:query({input:object({})},async()=>[num!,other,more,text,marker.test("impor
     )
     value = call("modules.check")["execution"]["value"]["value"]
     check("22 multiline imports, JS and index resolution", value[:3] == [3, 7, 9])
+    generic = execute(
+        'function id<T = string>(x: T) { return x } '
+        'const less = 1 < 2, more = 3 > (4); '
+        'const row = id<{ [K in "count"]: number }>({count: 7}); '
+        'return [id("ok"), id<42>(42), less, more, row.count]'
+    )
+    check(
+        "generic defaults, mapped types and comparisons",
+        generic["execution"]["value"] == ["ok", 42, True, False, 7],
+    )
     check(
         "22 template and regex survive",
         value[3].endswith('import broken from "./absent"\nexport default token')
@@ -864,6 +910,47 @@ export default defineApp({}, {tools:router({
         )
 
 
+def execution_deadlines():
+    import http.server
+    import threading
+
+    class Slow(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            time.sleep(0.6)
+            self.send_response(200)
+            self.end_headers()
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        deploy("budget", """
+import {defineApp,router,mutation,query,object} from "apps";
+export default defineApp({}, {tools:router({
+ slow:query({input:object({})},async c=>(await c.fetch("BASE/")).status),
+ write:mutation({input:object({})},async c=>c.cache.set("late",true)),
+ check:query({input:object({})},async c=>(await c.cache.get("late"))??false),
+ ask:mutation({approval:true,input:object({})},async c=>true)
+})});
+""".replace("BASE", f"http://127.0.0.1:{server.server_port}"))
+        code = "try { await tools.budget.slow({}) } catch (_) {} return await tools.budget.write({})"
+        for after_pause in [False, True]:
+            if after_pause:
+                pending = execute("await tools.budget.ask({});" + code)
+                time.sleep(0.3)
+                result = resume(pending, "accept")
+            else:
+                result = execute(code)
+            check("deadline includes provider time", result["execution"]["error"]["kind"] == "TimeoutExceeded")
+        time.sleep(0.7)
+        check("no write after timeout", call("budget.check")["execution"]["value"]["value"] is False)
+        pending = execute("return await tools.budget.ask({})")
+        time.sleep(0.3)
+        check("review wait excluded", resume(pending, "accept")["execution"]["value"] is True)
+        server.shutdown()
+
+
 def run():
     rank_checks()
     modules()
@@ -901,6 +988,10 @@ with tempfile.TemporaryDirectory(prefix="link-acceptance-") as tmp:
         before = api("/v1/activity")["calls"]
         call("review.missing", probe="secret")
         check("10 disabled activity unchanged", api("/v1/activity")["calls"] == before)
+    env["LINK_MCP_TIMEOUT_MS"] = "200"
+    with service():
+        execution_deadlines()
+    del env["LINK_MCP_TIMEOUT_MS"]
     (profile / "profile.json").write_text(
         json.dumps({"tool_mode": "direct", "direct_max_tools": 2})
     )

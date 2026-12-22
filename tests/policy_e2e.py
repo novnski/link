@@ -34,6 +34,7 @@ import {defineApp,router,query,mutation,object} from "apps";
 export default defineApp({}, {skills:[{name:"billing",description:"manual",content:"instruction-712"},{name:"private",description:"hidden-913",content:"hidden-913"}],
 tools:router({
  read:query({input:object({})},async c=>(await c.fetch("BASE/read")).status),
+ prompt:query({input:object({})},async c=>c.elicit({message:"Enter a name",requestedSchema:{type:"object",properties:{name:{type:"string"}}}})),
  delay:query({input:object({})},async c=>(await c.fetch("BASE/delay")).status),
  write:mutation({input:object({}),approval:false},async c=>(await c.fetch("BASE/write")).status),
  approve:mutation({input:object({}),approval:"Approve external side effect"},async c=>(await c.fetch("BASE/approve")).status)
@@ -102,7 +103,7 @@ with (
         h.check(
             "same endpoint independently scoped",
             set(paths(a))
-            == {"tools.sample.read", "tools.sample.approve", "tools.sample.delay"}
+            == {"tools.sample.read", "tools.sample.approve", "tools.sample.delay", "tools.sample.prompt"}
             and paths(b) == ["tools.sample.read"],
         )
         h.check("read-only hides write", "tools.sample.write" not in paths(r))
@@ -244,6 +245,16 @@ with (
             ),
             hdr,
         )
+        stream = conn.getresponse()
+        assert stream.status == 200 and stream.readline().startswith(b"event:")
+        packet = json.loads(stream.readline().removeprefix(b"data: "))
+        pause = packet["result"]["structuredContent"]
+        h.check("actor approval stays available for review",
+                pause["status"] == "approval-required" and pause["requestId"].startswith("apr_"))
+        stream.read()
+        conn.request("POST", endpoint, json.dumps(message(
+            "tools/call", invoke("call", calls={"path": "tools.sample.prompt", "input": {}})
+        )), hdr)
         stream = conn.getresponse()
         assert stream.status == 200 and stream.readline().startswith(b"event:")
         assert b"elicitation/create" in stream.readline()

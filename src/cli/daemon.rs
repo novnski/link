@@ -86,6 +86,11 @@ pub async fn start_daemon(config: &Config) -> Result<Value, String> {
         }
     }
 
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
     let child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn background daemon: {e}"))?;
@@ -173,7 +178,12 @@ pub async fn stop_daemon(config: &Config) -> Result<Value, String> {
         return Ok(json!({ "status": "stopped", "pid": pid, "wasRunning": false }));
     }
 
+    // Retain the same process object across verification and termination;
+    // a recycled PID must never target the replacement process.
+    #[cfg(windows)]
+    let process = win::open(pid, true).map_err(|_| "Cannot open Link for shutdown")?;
     if pid <= 1
+        || pid == std::process::id()
         || probe_running_daemon(config)
             .await
             .as_ref()
@@ -182,6 +192,8 @@ pub async fn stop_daemon(config: &Config) -> Result<Value, String> {
     {
         return Err("Refusing to stop an unverified process".into());
     }
+    #[cfg(windows)]
+    win::stop(process).await?;
     // Even SIGKILL is asynchronous. Don't unregister or restart while the
     // previous process may still hold the profile lock and listener.
     #[cfg(unix)]
@@ -280,7 +292,7 @@ fn read_pid(config: &Config) -> Option<u32> {
 }
 
 pub(super) fn process_alive(pid: u32) -> bool {
-    if pid <= 1 || pid > i32::MAX as u32 {
+    if pid <= 1 || (cfg!(unix) && pid > i32::MAX as u32) {
         return false;
     }
     #[cfg(unix)]
@@ -317,6 +329,53 @@ pub(super) fn process_alive(pid: u32) -> bool {
         }
         true
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        match win::open(pid, false) {
+            Ok(process) => win::running(&process),
+            // Access denied isn't proof of exit. Keep the registration and
+            // require a successful health probe before trusting it.
+            Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     false
+}
+
+#[cfg(windows)]
+mod win {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::WAIT_TIMEOUT,
+        System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
+            WaitForSingleObject,
+        },
+    };
+    pub(super) fn open(pid: u32, terminate: bool) -> std::io::Result<OwnedHandle> {
+        let rights = PROCESS_SYNCHRONIZE | if terminate { PROCESS_TERMINATE } else { 0 };
+        // SAFETY: a successful OpenProcess returns an owned handle, closed by Drop.
+        let raw = unsafe { OpenProcess(rights, 0, pid) };
+        if raw.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+    }
+    pub(super) fn running(handle: &OwnedHandle) -> bool {
+        // SAFETY: the borrowed handle has SYNCHRONIZE access and stays open.
+        unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_TIMEOUT }
+    }
+    pub(super) async fn stop(handle: OwnedHandle) -> Result<(), String> {
+        // SAFETY: this handle was opened before verifying Link's health and PID.
+        if unsafe { TerminateProcess(handle.as_raw_handle(), 0) } == 0 && running(&handle) {
+            return Err("Could not stop the verified Link process".into());
+        }
+        for _ in 0..50 {
+            if !running(&handle) {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        Err("Link did not stop in time".into())
+    }
 }

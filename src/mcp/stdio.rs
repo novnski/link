@@ -61,7 +61,11 @@ pub async fn run_stdio_server(engine: LinkEngine) -> Result<(), String> {
             if !installer && let Some(event) = observation {
                 event.finish_stdio(&engine, &mut reported);
             }
-            let resp = if modern { resp } else { prompts.output(resp) };
+            let resp = if modern {
+                resp
+            } else {
+                prompts.output(resp, engine.actor.is_none())
+            };
             let out = format!("{resp}\n");
             stdout
                 .write_all(out.as_bytes())
@@ -259,7 +263,7 @@ pub async fn run_stdio_proxy(
         let packet = if modern {
             packet
         } else {
-            prompts.output(packet)
+            prompts.output(packet, config.remote.is_none())
         };
         stdout
             .write_all(format!("{packet}\n").as_bytes())
