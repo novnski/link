@@ -277,8 +277,7 @@ struct TeamAdministration: View {
           changes = [:]
           label = ""
           summary = Record()
-          m.openAdmin()
-          m.status = "Changes saved"
+          m.openAdmin(afterSave: true)
         }
       }
     }

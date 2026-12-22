@@ -809,11 +809,34 @@ impl LinkEngine {
         self.db.delete_app(&app.id).map_err(|e| e.to_string())?;
         self.gateway.auth.changed();
         self.invalidate_app_cache(&app.id).await;
-        // Remove app-specific sqlite DB if any
-        let app_db = self.config.app_db_dir().join(format!("{}.db", app.id));
-        let _ = std::fs::remove_file(&app_db);
-        let _ = std::fs::remove_file(format!("{}-wal", app_db.display()));
-        let _ = std::fs::remove_file(format!("{}-shm", app_db.display()));
+        // Each member or collection has a separate SHA-256 state ID. Match
+        // only SQLite files for this app, including sidecars left after a crash.
+        let prefix = format!("{}.", app.id);
+        let entries = std::fs::read_dir(self.config.app_db_dir())
+            .map_err(|e| format!("App deleted, cannot list its databases: {e}"))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("App deleted, database cleanup failed: {e}"))?;
+            let name = entry.file_name();
+            let Some(rest) = name.to_str().and_then(|s| s.strip_prefix(&prefix)) else {
+                continue;
+            };
+            let db = rest
+                .strip_suffix("-wal")
+                .or_else(|| rest.strip_suffix("-shm"))
+                .unwrap_or(rest);
+            if db == "db"
+                || db.strip_suffix(".db").is_some_and(|hash| {
+                    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+            {
+                match std::fs::remove_file(entry.path()) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(format!("App deleted, database cleanup failed: {e}"));
+                    }
+                    _ => {}
+                }
+            }
+        }
         Ok(json!({ "deleted": app.id, "slug": app.slug }))
     }
 

@@ -68,6 +68,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         )
         if path.path == "/health":
             data = {"name": "link", "status": "ready", "pid": os.getpid() + 100}
+        elif path.path.endswith("/unsafe/source"):
+            data = {"files": [{"path": self.source_path, "content": "example"}]}
         elif path.path.endswith("/source"):
             self.send_error(403)
             return
@@ -225,6 +227,38 @@ def transport():
             "24 source HTTP error prevents export",
             "403" in err and not (root / "export").exists(),
         )
+        for bad in ["", "..", "C:outside", "\\outside", "a/../outside", "a\x00b"]:
+            Fixture.source_path = bad
+            err = run(
+                *remote,
+                "apps",
+                "source",
+                "--app",
+                "unsafe",
+                "--out",
+                "export",
+                fail=True,
+            )
+            assert "Unsafe source file path" in err
+        check(
+            "portable source exports reject invalid names",
+            not (root / "export").exists(),
+        )
+        if os.name != "nt":
+            folder = root / "source"
+            folder.mkdir()
+            (folder / "cycle").symlink_to(folder)
+            err = run(
+                *remote,
+                "apps",
+                "create",
+                "--name",
+                "cycle",
+                "--files",
+                folder,
+                fail=True,
+            )
+            check("source collection refuses symlink cycles", "symlink" in err)
         before = len(seen)
         replies = run(
             *remote,

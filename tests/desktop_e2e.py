@@ -10,6 +10,7 @@ import hashlib
 import http.server
 import json
 import os
+import plistlib
 import secrets
 import subprocess
 import tempfile
@@ -28,6 +29,13 @@ opts = parser.parse_args()
 binary = opts.binary.resolve(strict=True)
 app = opts.app.resolve(strict=True)
 output = opts.receipt.resolve()
+with (app.parents[1] / "Info.plist").open("rb") as plist:
+    bundle = plistlib.load(plist)
+journey_id = "io.github.novnski.link.journey"
+if bundle.get("CFBundleIdentifier") != journey_id or not bundle.get("LSUIElement"):
+    raise SystemExit(
+        "Build the background test app with desktop/build-macos.sh --journey"
+    )
 captures = output.with_suffix(".screens")
 os.umask(0o077)
 captures.mkdir(parents=True, exist_ok=True)
@@ -168,6 +176,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
 
 
 class App:
+    background_checks = 0
+
     def __init__(self, home, *flags, remote=None):
         self.dir = home / "drive"
         self.dir.mkdir(exist_ok=True)
@@ -219,6 +229,9 @@ class App:
                     check_text(raw)
                     if data.get("error"):
                         raise AssertionError(data["error"])
+                    if data.get("background") is not True:
+                        raise AssertionError("Link test window left background mode")
+                    App.background_checks += 1
                     return data
             except FileNotFoundError:
                 pass
@@ -693,9 +706,14 @@ def local(h, base):
             view.act(press="expand-tools.github.user.default")["expanded"]
             == "tools.github.user.default",
         )
+        before_copy = view.act()["clipboard"]
+        require(
+            "standard copy does not replace selected text with a path",
+            view.act(key="cmd-c")["clipboard"] == before_copy,
+        )
         require(
             "copy through a private pasteboard",
-            view.act(key="cmd-c")["clipboard"] == "tools.github.user.default",
+            view.act(key="cmd-shift-c")["clipboard"] == "tools.github.user.default",
         )
         view.act(press="expand-tools.github.user.default")
         view.act(press="service-tools.github.user.default")
@@ -706,7 +724,8 @@ def local(h, base):
         )
         require("Return opens actual tool schema", view.act(key="return")["details"])
         require(
-            "copy displayed schema", "inputSchema" in view.act(key="cmd-c")["clipboard"]
+            "copy displayed schema",
+            "inputSchema" in view.act(key="cmd-shift-c")["clipboard"],
         )
         require("Escape closes inspector", not view.act(key="escape")["details"])
         view.act(key="cmd-k")
@@ -1111,10 +1130,15 @@ with (
                 )
                 view.close()
     provider.shutdown()
+require(
+    "test windows stayed in the background through launch, interaction and close",
+    App.background_checks > 0,
+)
 output.write_text(
     json.dumps(
         {
             "passed": signals,
+            "backgroundChecks": App.background_checks,
             "accessibility": accessibility,
             "captures": proof,
             "providerWrites": calls.count("tools/call"),

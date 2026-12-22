@@ -21,6 +21,16 @@ pub fn selected(packet: &Value) -> bool {
     let meta = &packet["params"]["_meta"];
     meta.get(REV).is_some() || meta.get(CAPS).is_some()
 }
+/// Reject the entire envelope before any legacy sibling can run.
+pub(crate) fn batch_error(packet: &Value) -> Option<Value> {
+    packet.as_array()?.iter().any(selected).then(|| {
+        problem(
+            &Value::Null,
+            -32600,
+            "Modern MCP requests cannot be batched",
+        )
+    })
+}
 fn name(req: &Value) -> Option<&str> {
     let p = &req["params"];
     match req["method"].as_str()? {

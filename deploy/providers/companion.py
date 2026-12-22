@@ -184,14 +184,18 @@ async def serve_provider(reader, writer, scope, folder):
             writer.close()
             # Removing the namespace terminates the full tree even if the
             # provider keeps the pipe open through a grandchild.
-            with contextlib.suppress(RuntimeError):
-                await execute("rm", "-f", cid)
-            if proc is not None:
-                try:
-                    await asyncio.wait_for(proc.wait(), 2)
-                except TimeoutError:
-                    proc.kill()
-                    await proc.wait()
+            try:
+                with contextlib.suppress(RuntimeError, TimeoutError, OSError):
+                    await execute("rm", "-f", cid)
+            finally:
+                if proc is not None:
+                    try:
+                        await asyncio.wait_for(proc.wait(), 2)
+                    finally:
+                        if proc.returncode is None:
+                            with contextlib.suppress(ProcessLookupError):
+                                proc.kill()
+                            await proc.wait()
     except (
         ValueError,
         KeyError,
@@ -208,13 +212,17 @@ async def serve_provider(reader, writer, scope, folder):
 
 
 async def main(args):
-    private(args.socket.parent)
+    socket_dir = args.socket.parent.resolve(strict=True)
     profile = args.profile.resolve(strict=True)
-    scope = read_scope(args.manifest, profile)
-    if args.socket.parent.resolve().is_relative_to(profile) or "," in str(
-        args.socket.parent
+    if (
+        not args.socket.is_absolute()
+        or socket_dir != args.socket.parent
+        or socket_dir.is_relative_to(profile)
+        or any(c in str(socket_dir) for c in ',"\r\n')
     ):
         raise ValueError("Use a dedicated private socket directory")
+    private(socket_dir)
+    scope = read_scope(args.manifest, profile)
     stopping = asyncio.Event()
     active = set()
     for sig in [signal.SIGINT, signal.SIGTERM]:
@@ -226,7 +234,7 @@ async def main(args):
             return
         active.add(writer)
         try:
-            with tempfile.TemporaryDirectory(dir=args.socket.parent) as td:
+            with tempfile.TemporaryDirectory(dir=socket_dir) as td:
                 await serve_provider(reader, writer, scope, Path(td))
         finally:
             active.discard(writer)

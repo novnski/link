@@ -181,9 +181,12 @@ impl TuiState {
             match code {
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => return Ok(Some(Action::Back)),
                 KeyCode::Char('y' | 'Y') => return Ok(Some(Action::Apply)),
-                KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::Enter => {}
-                _ => return Ok(None),
+                KeyCode::Enter => return Ok(action(self.view.at)),
+                KeyCode::Left | KeyCode::BackTab => self.move_by(-1, n),
+                KeyCode::Right | KeyCode::Tab => self.move_by(1, n),
+                _ => {}
             }
+            return Ok(None);
         }
         let main = self.view.page == Page::Main;
         if matches!(self.view.page, Page::Policy(..))

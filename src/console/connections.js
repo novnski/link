@@ -291,7 +291,9 @@ function authActions(s, account = false) {
   else if (auth.canRefresh && !waiting(s) && (account || needsLogin(s)))
     controls.append(primary("Sign in again", perform("signin"), "log-in"));
   if (!account && s.capabilities.refresh)
-    controls.append(button("Refresh tools", perform("refresh"), "refresh"));
+    controls.append(
+      button("Refresh tools", perform("refresh"), "btn", "refresh"),
+    );
   if (!account && auth.canRefresh)
     controls.append(
       button("Manage sign-in", () => go("Account", { address: s.address })),

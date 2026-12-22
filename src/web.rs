@@ -313,9 +313,6 @@ pub async fn serve(e: LinkEngine, req: Request, external: bool) -> Response {
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    if !e.claim_page(&path) {
-        return StatusCode::GONE.into_response();
-    }
     if approval {
         let id = d["requestId"].as_str().unwrap_or_default();
         let action = form.get("action").map_or("", String::as_str);
@@ -327,6 +324,9 @@ pub async fn serve(e: LinkEngine, req: Request, external: bool) -> Response {
             },
             None => None,
         };
+        if !e.claim_page(&path) {
+            return StatusCode::GONE.into_response();
+        }
         let result = viewer
             .user_decide(
                 id,
@@ -363,6 +363,9 @@ pub async fn serve(e: LinkEngine, req: Request, external: bool) -> Response {
         }
     } else {
         if let Some(address) = d["oauth"].as_str() {
+            if !e.claim_page(&path) {
+                return StatusCode::GONE.into_response();
+            }
             if external {
                 let Ok(v) = e
                     .auth_action("refresh", &json!({"address":address,"mode":"link"}))
@@ -401,6 +404,9 @@ pub async fn serve(e: LinkEngine, req: Request, external: bool) -> Response {
                 return StatusCode::BAD_REQUEST.into_response();
             };
             fields[k.as_str().unwrap_or_default()] = json!(v);
+        }
+        if !e.claim_page(&path) {
+            return StatusCode::GONE.into_response();
         }
         if let Ok(a) = e
             .add_account(

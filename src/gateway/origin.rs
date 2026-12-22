@@ -51,6 +51,7 @@ impl PublicOrigin {
             .map(|v| {
                 v.trim()
                     .parse::<IpAddr>()
+                    .map(|ip| ip.to_canonical())
                     .map_err(|_| "Invalid trusted proxy IP")
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -72,7 +73,8 @@ impl PublicOrigin {
             .get::<ConnectInfo<SocketAddr>>()
             .ok_or(StatusCode::FORBIDDEN)?
             .0
-            .ip();
+            .ip()
+            .to_canonical();
         let host = single(h, "host")?.ok_or(StatusCode::FORBIDDEN)?;
         let proto = single(h, "x-forwarded-proto")?;
         let forwarded = single(h, "x-forwarded-host")?;

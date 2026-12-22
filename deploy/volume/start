@@ -26,7 +26,7 @@ fi
 if [[ "${1:-}" != "serve" ]]; then exec mlink "$@"; fi
 [[ -s /data/profile/installation.json && -s /data/profile/link.db ]] || { echo "Restore or initialize the mounted profile first" >&2; exit 78; }
 [[ "${LINK_EDGE_BIND:-0.0.0.0}" == 0.0.0.0 || "${LINK_EDGE_BIND:-}" == 127.0.0.1 ]] || exit 64
-[[ "$PORT" =~ ^[0-9]{1,5}$ && "$PORT" -ge 1024 && "$PORT" -le 65535 && "$PORT" != 4312 ]] || exit 64
+[[ "$PORT" =~ ^[1-9][0-9]{3,4}$ && "$PORT" -ge 1024 && "$PORT" -le 65535 && "$PORT" != 4312 ]] || exit 64
 mlink serve &
 gateway=$!
 env -i HOME=/tmp XDG_DATA_HOME=/tmp/data XDG_CONFIG_HOME=/tmp/config \
@@ -42,5 +42,7 @@ trap 'stop_host; exit 0' TERM INT
 set +e
 wait -n "$gateway" "$edge"
 rc=$?
+# Only the signal trap represents an intentional shutdown.
+if (( rc == 0 )); then rc=1; fi
 stop_host
 exit "$rc"

@@ -244,6 +244,19 @@ async function step({ who, op, arg }) {
       await personal("tap", "Open field-notes");
       await personal("has", "Résumé du projet 🌐");
       await personal("has", "Personal skill");
+      await personal("tap", "Retire skill");
+      await personal("has", "from this personal gateway immediately");
+      await personal("tap", "Go back");
+      await personal("tap", "Edit instructions");
+      const editor = second.getByLabel("Skill instructions");
+      await editor.fill((await editor.inputValue()) + "\nUpdated");
+      await personal("tap", "Review changes");
+      await personal(
+        "has",
+        "Saving replaces the current instructions immediately.",
+      );
+      await personal("tap", "Go back");
+      await personal("tap", "Back");
       await personal("tap", "Share a copy");
       testInstructions = await second
         .getByLabel("Instructions to share")

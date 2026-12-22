@@ -225,7 +225,14 @@ async fn channel(
     }
 }
 
-pub(crate) async fn response(mut resp: reqwest::Response, id: &Value) -> Result<Value> {
+pub(crate) async fn response(resp: reqwest::Response, id: &Value) -> Result<Value> {
+    matching_response(resp, |packet| packet.get("id") == Some(id)).await
+}
+
+pub(crate) async fn matching_response(
+    mut resp: reqwest::Response,
+    matches: impl Fn(&Value) -> bool,
+) -> Result<Value> {
     if let Some(reason) = crate::limits::feedback(&resp) {
         return Err(reason);
     }
@@ -258,7 +265,10 @@ pub(crate) async fn response(mut resp: reqwest::Response, id: &Value) -> Result<
             return Err("response_too_large".into());
         }
         bytes.extend_from_slice(&chunk);
-        if bytes.iter().copied().find(|x| !x.is_ascii_whitespace()) == Some(b'{') {
+        if matches!(
+            bytes.iter().copied().find(|x| !x.is_ascii_whitespace()),
+            Some(b'{' | b'[')
+        ) {
             continue;
         }
         while let Some(end) = bytes[scanned..].iter().position(|b| *b == b'\n') {
@@ -270,7 +280,7 @@ pub(crate) async fn response(mut resp: reqwest::Response, id: &Value) -> Result<
                 frame.push(b'\n');
             } else if line.is_empty() && !frame.is_empty() {
                 if let Ok(packet) = serde_json::from_slice::<Value>(&frame)
-                    && packet.get("id") == Some(id)
+                    && matches(&packet)
                 {
                     return Ok(packet);
                 }
@@ -280,7 +290,7 @@ pub(crate) async fn response(mut resp: reqwest::Response, id: &Value) -> Result<
     }
     let packet: Value = serde_json::from_slice(if frame.is_empty() { &bytes } else { &frame })
         .map_err(|_| "invalid_upstream_response")?;
-    if packet.get("id") != Some(id) {
+    if !matches(&packet) {
         return Err("unexpected_response_id".into());
     }
     Ok(packet)

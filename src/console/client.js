@@ -722,6 +722,8 @@ async function reload() {
   if (!page) return fromAddress();
   await snapshot();
   if (ended) return;
+  if (adminMode && data.library.admin && teamTabs.includes(page.tab))
+    adminData = await library("admin");
   return show(topPage(page.tab));
 }
 function back() {

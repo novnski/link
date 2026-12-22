@@ -38,7 +38,7 @@ extension Workspace {
       }
       return false
     }
-    if value == "cmd-c" {
+    if value == "cmd-shift-c" {
       if let inspector {
         copy(inspector.pretty)
         return true
@@ -174,6 +174,8 @@ extension Workspace {
       default: break
       }
       if mods.contains(.command) || mods.contains(.control) {
+        // Selectable SwiftUI Text may have no NSTextView first responder.
+        if k == "c" && !mods.contains(.shift) { return event }
         if editor && ["a", "c", "v", "x", "z"].contains(k) { return event }
         k = (mods.contains(.shift) ? "cmd-shift-" : "cmd-") + k
       } else if editor && k != "escape" && !(searching && ["up", "down", "return"].contains(k)) {

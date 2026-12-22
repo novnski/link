@@ -730,9 +730,20 @@ pub async fn run_tui(engine: LinkEngine) -> Result<()> {
 pub async fn run_client(config: &Config, url: String) -> Result<()> {
     run(Backend::remote(config, url).await?, config.clone()).await
 }
-struct TerminalGuard;
-impl Drop for TerminalGuard {
-    fn drop(&mut self) {
+type PanicHook = std::sync::Arc<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync>;
+struct TerminalGuard(PanicHook);
+impl TerminalGuard {
+    fn install() -> Self {
+        let previous: PanicHook = std::panic::take_hook().into();
+        let report = previous.clone();
+        std::panic::set_hook(Box::new(move |info| {
+            Self::restore();
+            report(info);
+        }));
+        Self(previous)
+    }
+
+    fn restore() {
         let _ = execute!(
             io::stdout(),
             event::DisableMouseCapture,
@@ -741,6 +752,15 @@ impl Drop for TerminalGuard {
             crossterm::cursor::Show
         );
         let _ = disable_raw_mode();
+    }
+}
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            Self::restore();
+            let previous = self.0.clone();
+            std::panic::set_hook(Box::new(move |info| previous(info)));
+        }
     }
 }
 fn listen(engine: Backend, rev: String) -> tokio::task::JoinHandle<()> {
@@ -765,7 +785,7 @@ async fn run(engine: Backend, config: Config) -> Result<()> {
         );
     }
     enable_raw_mode().map_err(|e| e.to_string())?;
-    let _guard = TerminalGuard;
+    let _guard = TerminalGuard::install();
     let mut stdout = io::stdout();
     execute!(
         stdout,

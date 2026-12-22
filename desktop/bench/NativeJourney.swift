@@ -33,6 +33,25 @@
       self.root = root
       self.window = window
     }
+    // Install before SwiftUI launches. A sheet can appear long after startup,
+    // so apply the same ordering and mouse policy to each window as it updates.
+    static func prepareBackground() {
+      guard CommandLine.arguments.contains("--background") else { return }
+      let center = NotificationCenter.default
+      center.addObserver(
+        forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+      ) { _ in
+        FileHandle.standardError.write(Data("Background journey took focus".utf8))
+        exit(12)
+      }
+      center.addObserver(forName: NSWindow.didUpdateNotification, object: nil, queue: .main) {
+        note in
+        guard let w = note.object as? NSWindow else { return }
+        let belowNormal = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
+        if w.level != belowNormal { w.level = belowNormal }
+        if !w.ignoresMouseEvents { w.ignoresMouseEvents = true }
+      }
+    }
     static func start(_ m: Workspace) {
       let env = ProcessInfo.processInfo.environment
       guard
@@ -82,7 +101,7 @@
     func settle() async {
       try? await Task.sleep(nanoseconds: 110_000_000)
       for _ in 0..<290 {
-        if !m.loading && !m.busy { break }
+        if !m.loading && !m.busy && !m.reading { break }
         try? await Task.sleep(nanoseconds: 40_000_000)
       }
       try? await Task.sleep(nanoseconds: 110_000_000)
@@ -192,6 +211,9 @@
             "width": window.frame.width, "height": window.frame.height, "page": m.page.rawValue,
             "status": m.error.isEmpty ? m.status : m.error, "selected": m.selection,
             "details": m.inspector != nil,
+            "background": !NSApp.isActive && NSApp.activationPolicy() == .accessory
+              && window.ignoresMouseEvents
+              && window.level.rawValue < NSWindow.Level.normal.rawValue,
             "confirming": m.decision != nil, "editing": m.edit != nil,
             "clipboard": m.clipboard.string(forType: .string) ?? "", "expanded": m.expanded ?? "",
             "filtered": m.onlyIssues, "matches": m.matches.count, "busy": m.busy, "theme": m.theme,
@@ -199,7 +221,15 @@
             "observedCount": m.library["seen"].rows.count,
             "observedMark": m.result.text("brand"), "hasReportedName": m.result["reported"].flag,
           ]
-          if v["accessibility"].flag { reply["accessibility"] = accessibility() }
+          if v["accessibility"].flag {
+            // SwiftUI builds its accessibility tree lazily in an inactive app.
+            // Request only this process's windows, then let it publish the tree.
+            var windows: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(
+              AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows)
+            await settle()
+            reply["accessibility"] = accessibility()
+          }
           if let keys = v["layout"].value as? [String] {
             var geometry = [String: [CGFloat]]()
             for key in keys {
@@ -254,7 +284,9 @@
           windowNumber: w.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
       }
       NSApp.postEvent(make(.leftMouseUp), atStart: true)
-      NSApp.sendEvent(make(.leftMouseDown))
+      // Deliver the synthetic click inside this process without asking the
+      // application to activate or to order its window in front.
+      w.sendEvent(make(.leftMouseDown))
     }
     func key(_ key: String) {
       let w = NSApp.keyWindow ?? window
@@ -262,8 +294,11 @@
         "down": 125, "up": 126, "left": 123, "right": 124, "return": 36, "escape": 53, "tab": 48,
       ]
       let chars = String(key.split(separator: "-").last ?? "")
+      var modifiers: NSEvent.ModifierFlags = []
+      if key.contains("cmd-") { modifiers.insert(.command) }
+      if key.contains("shift-") { modifiers.insert(.shift) }
       if let event = NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: key.contains("cmd-") ? [.command] : [],
+        with: .keyDown, location: .zero, modifierFlags: modifiers,
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil,
         characters: chars, charactersIgnoringModifiers: chars, isARepeat: false,
         keyCode: code[key] ?? 0)

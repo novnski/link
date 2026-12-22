@@ -169,6 +169,16 @@ with tempfile.TemporaryDirectory() as t:
                 stdin=invite,
             )
             first = version("guide", "first")
+            paired = ("--remote", "shared", "skills")
+            shown = invoke(*paired, "show", "guide")
+            found = invoke(*paired, "search", "Gui")["skills"]
+            h.check(
+                "paired skill reads and explicit publish guidance",
+                shown["revision"] == first
+                and shown["files"]
+                and [entry["key"] for entry in found] == ["standalone/guide"]
+                and "skills push" in invoke(*paired, "import", "missing", error=True),
+            )
             version("policy", "private")
             p = sync("--dry-run", "--source", "standalone")
             h.check(

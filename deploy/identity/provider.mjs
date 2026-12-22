@@ -1,6 +1,11 @@
 // Single-operator authorization server. TLS terminates here. Browser proof is
 // a one-use local operator code, independent of Link and downstream accounts.
-import { createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
+import {
+  createHmac,
+  generateKeyPairSync,
+  randomBytes,
+  timingSafeEqual,
+} from "node:crypto";
 import { createServer } from "node:https";
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -223,12 +228,18 @@ async function serve(s, keys, store) {
     if (
       req.method !== "POST" ||
       req.headers.origin !== s.issuer ||
-      req.headers["content-type"]?.split(";")[0] !==
+      req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !==
         "application/x-www-form-urlencoded"
     )
       return fail(res, 403);
     const data = await form(req);
-    if (data.get("nonce") !== nonce) return fail(res, 403);
+    const submitted = Buffer.from(data.get("nonce") ?? "");
+    const expected = Buffer.from(nonce);
+    if (
+      submitted.length !== expected.length ||
+      !timingSafeEqual(submitted, expected)
+    )
+      return fail(res, 403);
     if (data.get("choice") === "deny")
       return server.interactionFinished(
         req,

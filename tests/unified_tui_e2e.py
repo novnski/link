@@ -927,13 +927,17 @@ def maintenance(h):
         t.send("lookup")
         t.keys("Enter")
         t.wait("tools.scratch.lookup", absent=("tools.scratch.createIssue",))
-        t.keys("d", "n")
+        t.keys("d")
+        t.wait("Delete this app?")
+        t.keys("Right", "Left", "Tab", "BTab", "Enter")
         t.wait("Delete cancelled")
         check(
             "cancel retains only targeted app",
             any(a["slug"] == "scratch" for a in h.admin("/v1/tui")["apps"]),
         )
-        t.keys("d", "y")
+        t.keys("d")
+        t.wait("Delete this app?")
+        t.keys("Tab", "Enter")
         t.wait("Deleted scratch")
         ids = [a["slug"] for a in h.admin("/v1/tui")["apps"]]
         check(

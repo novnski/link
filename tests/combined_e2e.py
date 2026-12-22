@@ -534,6 +534,26 @@ with tempfile.TemporaryDirectory() as tmp:
             with client(share=True) as repeated:
                 assert error(repeated.op("link_transfer")) and len(local_log()) == 7
             live = Bridge("private", "codemode")
+            batch = live.op(
+                "team__call", calls=[{"path": PREFIX + "write", "input": {}}] * 2
+            )
+            paused = take(batch)["execution"]
+            handles = [item["requestId"] for item in paused["value"]]
+            team.check(
+                "independent origin-bound batch handles",
+                len(set(handles)) == 2
+                and all(key.startswith("bridge-") for key in handles)
+                and handles == [row["reference"] for row in paused["toolCalls"]]
+                and all(
+                    key in batch["result"]["content"][0]["text"] for key in handles
+                ),
+            )
+            for handle in handles:
+                cancel = {"requestId": handle, "response": {"action": "cancel"}}
+                assert error(live.op("local__resume", **cancel))
+                assert "Unknown or inactive origin binding" not in str(
+                    live.op("team__resume", **cancel)
+                )
             pending = take(live.call("team", "write"))
             request_id = pending["requestId"]
             assert (

@@ -57,7 +57,13 @@ async function browser(authorization, deny = false) {
       body,
       headers: {
         cookie: [...cookies].map(([k, v]) => k + "=" + v).join("; "),
-        ...(body ? { origin: issuer } : {}),
+        ...(body
+          ? {
+              origin: issuer,
+              "content-type":
+                "Application/X-Www-Form-Urlencoded ; charset=UTF-8",
+            }
+          : {}),
       },
     });
     body = undefined;

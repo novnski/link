@@ -13,6 +13,7 @@ pub mod sessions;
 pub(crate) mod store;
 #[cfg(unix)]
 pub(crate) mod terminal;
+mod token;
 
 use crate::{
     engine::LinkEngine,

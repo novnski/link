@@ -159,6 +159,7 @@ def package(targets, host_only):
             shutil.copy(file, assets)
         shebang, body = shell.read_text().split("\n", 1)
         (assets / shell.name).write_text(shebang + "\n" + CHECKSUM_GUARD + body)
+        (assets / shell.name).chmod(0o755)
         lines = [f"{digest(file)}  {file.name}\n" for file in sorted(assets.iterdir())]
         (assets / "SHA256SUMS").write_text("".join(lines))
         if OUT.exists():

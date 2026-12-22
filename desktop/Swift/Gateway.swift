@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Read-only JSON from the bundled Link CLI. Secrets stay in the CLI vault.
@@ -90,45 +91,23 @@ struct Gateway {
     guard input.count <= 65536 else {
       throw GatewayError("Request exceeds 64 KiB. Reduce the input before sending.")
     }
+    let helper = GatewayHelper()
     let url = executable
     let folder = profile
     let workspace = target
-    let data = try await Task.detached(priority: .userInitiated) {
-      let proc = Process()
-      proc.executableURL = url
-      proc.arguments = ["--data-dir", folder.path, "--remote", workspace, "desktop", "--request"]
-      var env = ProcessInfo.processInfo.environment
-      if env.removeValue(forKey: "LINK_MALLOC_BOOTSTRAPPED") != nil {
-        env["MallocSpaceEfficient"] = nil
-      }
-      for k in [
-        "LINK_SERVER", "LINK_SERVER_TOKEN", "LINK_GATEWAY_TOKEN", "LINK_GATEWAY_TOKEN_FILE",
-        "LINK_ENCRYPTION_KEY", "LINK_ENCRYPTION_KEY_FILE", "EXECUTOR_ENCRYPTION_KEY",
-        "LINK_DESKTOP_REMOTE", "LINK_DESKTOP_CLI",
-      ] { env[k] = nil }
-      proc.environment = env
-      let sink = Pipe()
-      let output = Pipe()
-      proc.standardInput = sink
-      proc.standardOutput = output
-      proc.standardError = FileHandle.nullDevice
-      try proc.run()
-      defer { if proc.isRunning { proc.terminate() } }
-      try sink.fileHandleForWriting.write(contentsOf: input)
-      try sink.fileHandleForWriting.close()
-      var bytes = Data()
-      while let chunk = try output.fileHandleForReading.read(upToCount: 65_536), !chunk.isEmpty {
-        guard bytes.count + chunk.count <= 8 * 1024 * 1024 else {
-          throw GatewayError("The response is too large for the desktop.")
+    let data: Data = try await withTaskCancellationHandler {
+      try Task.checkCancellation()
+      return try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue.global(qos: .userInitiated).async {
+          let result = Result {
+            try helper.exchange(input, url: url, folder: folder, workspace: workspace)
+          }
+          continuation.resume(with: result)
         }
-        bytes.append(chunk)
       }
-      proc.waitUntilExit()
-      guard proc.terminationStatus == 0 else {
-        throw GatewayError("Could not reach the selected gateway. Check the service or pairing.")
-      }
-      return bytes
-    }.value
+    } onCancel: {
+      helper.stop()
+    }
     try Task.checkCancellation()
     let reply = Record(try JSONSerialization.jsonObject(with: data))
     guard reply["ok"].flag else {
@@ -137,6 +116,76 @@ struct Gateway {
           of: "_", with: " "))
     }
     return reply["data"]
+  }
+}
+
+// Launch and cancellation can race. Serialize them so cancelling a queued
+// request also prevents it from starting. Blocking pipe I/O stays off MainActor.
+private final class GatewayHelper: @unchecked Sendable {
+  private let lock = NSLock()
+  private let proc = Process()
+  private var stopped = false
+
+  private func start() throws {
+    lock.lock()
+    defer { lock.unlock() }
+    guard !stopped else { throw CancellationError() }
+    try proc.run()
+  }
+
+  func stop() {
+    lock.lock()
+    defer { lock.unlock() }
+    stopped = true
+    if proc.isRunning {
+      // This is the disposable desktop request helper, never the service.
+      kill(proc.processIdentifier, SIGKILL)
+    }
+  }
+
+  func exchange(_ input: Data, url: URL, folder: URL, workspace: String) throws -> Data {
+    // Leave room for the gateway's 320-second request deadline.
+    let deadline = DispatchWorkItem { [weak self] in self?.stop() }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 330, execute: deadline)
+    defer { deadline.cancel() }
+    proc.executableURL = url
+    proc.arguments = ["--data-dir", folder.path, "--remote", workspace, "desktop", "--request"]
+    var env = ProcessInfo.processInfo.environment
+    if env.removeValue(forKey: "LINK_MALLOC_BOOTSTRAPPED") != nil {
+      env["MallocSpaceEfficient"] = nil
+    }
+    for k in [
+      "LINK_SERVER", "LINK_SERVER_TOKEN", "LINK_GATEWAY_TOKEN", "LINK_GATEWAY_TOKEN_FILE",
+      "LINK_ENCRYPTION_KEY", "LINK_ENCRYPTION_KEY_FILE", "EXECUTOR_ENCRYPTION_KEY",
+      "LINK_DESKTOP_REMOTE", "LINK_DESKTOP_CLI",
+    ] { env[k] = nil }
+    proc.environment = env
+    let sink = Pipe()
+    let output = Pipe()
+    proc.standardInput = sink
+    proc.standardOutput = output
+    proc.standardError = FileHandle.nullDevice
+    try start()
+    defer {
+      if proc.isRunning {
+        stop()
+        proc.waitUntilExit()
+      }
+    }
+    try sink.fileHandleForWriting.write(contentsOf: input)
+    try sink.fileHandleForWriting.close()
+    var bytes = Data()
+    while let chunk = try output.fileHandleForReading.read(upToCount: 65_536), !chunk.isEmpty {
+      guard bytes.count + chunk.count <= 8 * 1024 * 1024 else {
+        throw GatewayError("The response is too large for the desktop.")
+      }
+      bytes.append(chunk)
+    }
+    proc.waitUntilExit()
+    guard proc.terminationStatus == 0 else {
+      throw GatewayError("Could not reach the selected gateway. Check the service or pairing.")
+    }
+    return bytes
   }
 }
 

@@ -64,8 +64,7 @@ struct ConnectionsView: View {
           Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
           TextField("Search connections", text: $m.localFilter).textFieldStyle(.plain)
             .onChange(of: m.localFilter) { _ in
-              if m.inspecting != nil { m.back() }
-              m.selection = m.visible.first?.id ?? ""
+              m.filterConnections()
             }
           if !m.localFilter.isEmpty {
             Button {
@@ -77,10 +76,8 @@ struct ConnectionsView: View {
         }.padding(8).background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
           .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.10)))
         Button {
-          if m.inspecting != nil { m.back() }
           m.onlyIssues.toggle()
-          m.expanded = nil
-          m.selection = m.visible.first?.id ?? ""
+          m.filterConnections()
         } label: {
           Image(
             systemName: m.onlyIssues
