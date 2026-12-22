@@ -324,6 +324,7 @@ with (
                     folder / "reports.sock",
                 ],
                 cwd=tmp,
+                check=False,
                 capture_output=True,
                 timeout=5,
             )

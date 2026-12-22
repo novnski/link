@@ -124,6 +124,10 @@ pub(crate) async fn inventory(client: &Client, base: &str) -> Result<Vec<Value>>
     Err("Catalog too large".into())
 }
 pub(crate) async fn download(client: &Client, base: &str, key: &str, rev: &str) -> Result<Tree> {
+    verify(&bundle(client, base, key, rev).await?)
+}
+
+async fn bundle(client: &Client, base: &str, key: &str, rev: &str) -> Result<Value> {
     let data = response(
         client
             .get(format!("{base}/v1/skills/content"))
@@ -136,7 +140,7 @@ pub(crate) async fn download(client: &Client, base: &str, key: &str, rev: &str) 
     {
         return Err("Unexpected skill revision or name".into());
     }
-    verify(&data)
+    Ok(data)
 }
 
 async fn publish(client: &Client, base: &str, req: Request, tag: &str) -> Result<Value> {
@@ -149,8 +153,52 @@ async fn publish(client: &Client, base: &str, req: Request, tag: &str) -> Result
     .await
 }
 
-pub async fn remote(client: &Client, base: &str, action: SkillAction) -> Result<Value> {
+pub async fn remote(
+    client: &Client,
+    base: &str,
+    action: SkillAction,
+    paired: bool,
+) -> Result<Value> {
     match action {
+        SkillAction::Import { .. } if paired => Err(
+            "Use skills push <path> with --create or --if-match <etag> on a paired gateway".into(),
+        ),
+        SkillAction::Search { query } if paired => {
+            let query = query.to_lowercase();
+            let skills: Vec<_> = inventory(client, base)
+                .await?
+                .into_iter()
+                .filter(|row| {
+                    let text = format!(
+                        "{} {}",
+                        row["key"].as_str().unwrap_or_default(),
+                        row["description"].as_str().unwrap_or_default()
+                    )
+                    .to_lowercase();
+                    query.split_whitespace().all(|word| text.contains(word))
+                })
+                .collect();
+            Ok(json!({"skills":skills}))
+        }
+        SkillAction::Show { name, version } if paired => {
+            if version.is_some() {
+                return Err("Omit --version to read the current skill on a paired gateway".into());
+            }
+            let key = if name.contains('/') {
+                name
+            } else {
+                format!("standalone/{name}")
+            };
+            let rows = inventory(client, base).await?;
+            let revision = rows
+                .iter()
+                .find(|row| row["key"] == key)
+                .and_then(|row| row["revision"].as_str())
+                .ok_or("Skill not found")?;
+            let data = bundle(client, base, &key, revision).await?;
+            verify(&data)?;
+            Ok(data)
+        }
         SkillAction::Push {
             path,
             if_match,

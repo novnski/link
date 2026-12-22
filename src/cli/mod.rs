@@ -1697,7 +1697,7 @@ async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Resu
         Commands::Schedules { app } => {
             http.get(format!("{base}/v1/schedules")).query(&[("app", app)]).send().await
         }
-        Commands::Skills { action:Some(action),.. } =>return skills::remote(&http,base,action).await,
+        Commands::Skills { action:Some(action),.. } =>return skills::remote(&http,base,action,config.remote.is_some()).await,
         Commands::Skills { action:None, app, name, file } => {
             let mut body = json!({});
             if let Some(a) = app {
@@ -2061,6 +2061,9 @@ fn parse_headers(raw: &[String]) -> Result<HashMap<String, String>, String> {
 }
 
 pub fn load_source_files(path: &Path) -> Result<Vec<SourceFile>, String> {
+    if path.is_symlink() {
+        return Err("Source path must not be a symlink".into());
+    }
     if path.is_file() {
         let raw = std::fs::read_to_string(path)
             .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
@@ -2100,9 +2103,10 @@ fn collect_dir_recursive(root: &Path, cur: &Path, out: &mut Vec<SourceFile>) -> 
         ) {
             continue;
         }
-        if p.is_dir() {
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if kind.is_dir() {
             collect_dir_recursive(root, &p, out)?;
-        } else if p.is_file() {
+        } else if kind.is_file() {
             let meta = std::fs::metadata(&p).map_err(|e| e.to_string())?;
             if meta.len() > 2_000_000 {
                 return Err(format!(
@@ -2119,12 +2123,34 @@ fn collect_dir_recursive(root: &Path, cur: &Path, out: &mut Vec<SourceFile>) -> 
             let content = std::fs::read_to_string(&p)
                 .map_err(|e| format!("Failed to read UTF-8 source file '{rel}': {e}"))?;
             out.push(SourceFile { path: rel, content });
+        } else {
+            return Err(format!(
+                "Refusing symlink or special source file '{}'",
+                p.display()
+            ));
         }
     }
     Ok(())
 }
 
 fn write_source_dir(out_dir: &Path, files: &[SourceFile]) -> Result<(), String> {
+    if out_dir.is_symlink() {
+        return Err("Output directory must not be a symlink".into());
+    }
+    // Validate the entire export using portable names before writing any files.
+    for file in files {
+        if file.path.contains(['\\', '\0', ':'])
+            || file
+                .path
+                .split('/')
+                .any(|part| matches!(part, "" | "." | ".."))
+            || Path::new(&file.path)
+                .components()
+                .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err(format!("Unsafe source file path '{}'", file.path));
+        }
+    }
     if out_dir.exists() {
         let mut entries = std::fs::read_dir(out_dir).map_err(|e| e.to_string())?;
         if entries.next().is_some() {
@@ -2136,15 +2162,7 @@ fn write_source_dir(out_dir: &Path, files: &[SourceFile]) -> Result<(), String> 
     }
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     for f in files {
-        let rel = Path::new(&f.path);
-        if rel.is_absolute()
-            || rel
-                .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir))
-        {
-            return Err(format!("Unsafe source file path '{}'", f.path));
-        }
-        let dest = out_dir.join(rel);
+        let dest = out_dir.join(&f.path);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }

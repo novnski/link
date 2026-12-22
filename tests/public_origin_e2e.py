@@ -56,7 +56,8 @@ with tempfile.TemporaryDirectory() as tmp, Hub(tmp, sys.argv[1]) as h:
         h.evidence[name] = expected
         return meta, data
 
-    with h.running():
+    h.refuses_start("mapped wildcard denied", LINK_TRUSTED_PROXIES="::ffff:0.0.0.0")
+    with h.running(LINK_TRUSTED_PROXIES="::ffff:127.0.0.1"):
         h.check("no injected token persisted", not (h.data / "gateway.token").exists())
         h.check(
             "internal service address",
@@ -141,6 +142,14 @@ with tempfile.TemporaryDirectory() as tmp, Hub(tmp, sys.argv[1]) as h:
             form,
             {**hdr, "Origin": "https://foreign.test"},
         )
+        route(
+            "missing credential allows retry",
+            path,
+            400,
+            None,
+            urlencode({"csrf": csrf, "f0": ""}).encode(),
+            {**hdr, "Origin": h.origin},
+        )
         route("same-origin form", path, 200, None, form, {**hdr, "Origin": h.origin})
         route("one use", path, 410)
         request = {
@@ -161,6 +170,14 @@ with tempfile.TemporaryDirectory() as tmp, Hub(tmp, sys.argv[1]) as h:
         path = urlsplit(review["approvalUrl"]).path
         _, page = route("approval preview", path, 200)
         csrf = re.search(rb'name=csrf value="([a-f0-9]+)"', page)[1].decode()
+        route(
+            "invalid JSON allows retry",
+            path,
+            400,
+            None,
+            urlencode({"csrf": csrf, "action": "accept", "content": "{"}).encode(),
+            {**hdr, "Origin": h.origin},
+        )
         route(
             "approval decline",
             path,
@@ -189,4 +206,19 @@ with tempfile.TemporaryDirectory() as tmp, Hub(tmp, sys.argv[1]) as h:
             "/v1/tools/call", {"calls": {"path": "tools.setup.test", "input": {}}}
         )
         h.check("vault still readable", result["execution"]["value"]["value"] is True)
+        app_id = h.admin("/v1/apps/setup")["app"]["id"]
+        db_dir = h.data / "app_dbs"
+        owned = [
+            db_dir / (app_id + scope + suffix)
+            for scope in ("", "." + "a" * 64, "." + "b" * 64)
+            for suffix in (".db", ".db-wal", ".db-shm")
+        ]
+        unrelated = [db_dir / (app_id + ".notes.db"), db_dir / (app_id + "2.db")]
+        for file in owned + unrelated:
+            file.touch()
+        h.admin("/v1/apps/setup", method="DELETE")
+        h.check(
+            "delete removes only app databases and sidecars",
+            not any(f.exists() for f in owned) and all(f.exists() for f in unrelated),
+        )
     h.save(sys.argv[2])
