@@ -58,7 +58,7 @@ The sidebar and Link Workspace menu open **Developer Tools**. **⌘J** opens thi
 
 ## Verification
 
-Use a logged-in Mac, Python 3.11+, OpenSSL and tmux. Native screenshot checks require macOS 26 or newer in the separate test build. They capture the app’s own windows. Use disposable profiles. The production build excludes the driver.
+Use a logged-in Mac, Python 3.11+, OpenSSL and tmux. Native screenshot checks require macOS 26 or newer in the separate test build. They capture the app’s own windows. With `--background`, the journey build stays behind normal windows and ignores physical clicks. It exits with code 12 if it takes focus. The desktop test records a `backgroundChecks` count in its JSON receipt. Use disposable profiles. The production build excludes the driver.
 
 ```sh
 ./desktop/build-macos.sh --journey

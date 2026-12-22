@@ -27,6 +27,9 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
       unsetenv("LINK_MALLOC_BOOTSTRAPPED")
     }
     signal(SIGPIPE, SIG_IGN)
+    #if LINK_JOURNEY
+      Journey.prepareBackground()
+    #endif
     LinkDesktop.main()
   }
 }

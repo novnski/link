@@ -22,6 +22,8 @@ case "${1:-}" in
         if [ "${1:-}" = --journey ]; then
             destination=target/journey/Link.app
             plutil -replace CFBundleIdentifier -string io.github.novnski.link.journey "$bundle/Contents/Info.plist"
+            # Start as an accessory before SwiftUI creates the first test window.
+            plutil -insert LSUIElement -bool YES "$bundle/Contents/Info.plist"
             mkdir -p target/journey
             (cd .. && cargo build --locked)
             helper=../target/debug/mlink
