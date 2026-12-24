@@ -38,8 +38,8 @@ For an existing release channel, skip to the [regular release process](#routine-
 
 1. Merge the reviewed workflow into `main`. Enable [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) **before** publishing. Create a GitHub environment named `release` with a required reviewer. Restrict the `release`, `npm` and `homebrew` environments to `main`. The publishing job uses the repository's short-lived GitHub token.
 2. Create the public [tap](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap) `novnski/homebrew-tap` with a README on `main`. Give that repository a dedicated write-enabled deploy key and store the private half as `HOMEBREW_TAP_DEPLOY_KEY` in Link's `homebrew` environment. The workflow writes only `Formula/link.rb`. A beta skips the tap.
-3. Prepare a beta version such as `0.3.0-beta.1` in the root `Cargo.toml`, run `cargo check` and review the root package version change in `Cargo.lock`. Merge the version change. Run **Actions → Link release → Run workflow → dry-run**. Review CI, the five install reports, the asset checksums and npm's dry run.
-4. Run `bootstrap-beta` on the same main commit and approve the release. This publishes the GitHub prerelease only. Use the actual tag below. Verify the signed release asset and publish the exact tarball interactively with the npm account that controls `@novnski`. Confirm two-factor authentication is enabled. The first upload is public.
+3. Prepare a beta version such as `0.3.0-beta.1` in the root `Cargo.toml`, run `cargo check` and review the root package version change in `Cargo.lock`. Merge the version change. Run **Actions → Link release → Run workflow → bootstrap-beta** on that main commit. Review CI, all five install reports, the asset checksums and npm's dry run.
+4. Approve the waiting release job in that same run. This publishes the GitHub prerelease only. Use the actual tag below. Verify the signed release asset and publish the exact tarball interactively with the npm account that controls `@novnski`. Confirm two-factor authentication is enabled. The first upload is public.
 
 ```sh
 tag=v0.3.0-beta.1
@@ -54,8 +54,26 @@ npm trust github @novnski/link --repo novnski/link --file release.yml --env npm
 
 ## Routine releases
 
-Prepare the version in a reviewed change as above. Use `X.Y.Z-beta.N` for prereleases or `X.Y.Z` for stable releases. On the intended main commit, run `dry-run` first, then `publish`. Each run builds its own archives. The publish run tests those exact packages before approval. Verify the commit, version and checksums in the run summary before approving.
+1. Prepare the version in a reviewed change as above. Use `X.Y.Z-beta.N` for prereleases or `X.Y.Z` for stable releases.
+2. Once the change lands on `main`, start **Actions → Link release → Run workflow → publish** once. The five native builds can run alongside Link CI. The workflow packages them once, runs npm's dry run, and tests the same artifact on all five platforms in parallel.
+3. Review the commit, version, checksums, artifact ID and installation reports. Approve the waiting `release` job in that run. GitHub, npm and Homebrew download that exact artifact by ID.
+
+The release checks the latest `ci.yml` push run for the exact main commit. A missing, failed or cancelled run blocks publication. If CI is still running after installation, the workflow waits up to 30 minutes. Rerun that commit's failed CI jobs if needed, then rerun failed jobs in the existing release run to keep the successful builds. A pull request or a different revision cannot satisfy the gate.
+
+Use `dry-run` only for a standalone rehearsal. A rehearsal on a separate branch runs its own CI. Starting a second workflow creates a separate set of archives. A routine release needs only the one `publish` run.
 
 The [workflow](../.github/workflows/release.yml) tags the approved commit, generates release notes, uploads the archives, installer, formula, npm tarball and checksums, then verifies the release attestation. npm uses the `beta` or `latest` tag. Stable releases also update the tap. The npm job verifies registry integrity and the npx command. The tap job checks the remote commit after pushing.
 
 If a downstream channel fails, rerun the failed job on the same run. Keep the original release and tarball. Check for the same npm integrity or tap commit before retrying a partial publish. If an artifact itself is wrong, fix it in a new version. Never move a published tag or replace a released binary. For a rollback, follow the [backup and recovery guidance](operations.md#back-up-and-recover-an-installation).
+
+## Choosing a Mac runner
+
+GitHub-hosted runners are the default. Leave the repository Actions variable `LINK_MACOS_RUNNER` unset to use them. No Mac or extra setup is required.
+
+For local checks on an Apple Silicon Mac, use the [parallel test command](../tests/README.md#cross-platform-ci-and-acceptance). This requires no runner registration and gives GitHub no access to your machine.
+
+For automated jobs, use an isolated, disposable Apple Silicon Mac VM in a controlled runner group. GitHub [advises against self-hosted runners in public repositories](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners). Keep this public repository on hosted runners unless you can restrict the runner to the trusted workflows and isolate it from personal files, credentials and networks. Labels route jobs and do not enforce access control.
+
+1. Provide fresh runners for the CI, build and installation jobs. Use the standard `self-hosted`, `macOS`, `ARM64` labels and the dedicated `link-release` label. Install Xcode command line tools, stable Rust with rustup, Homebrew, GitHub CLI and OpenSSL. Ensure the setup actions can provision Python 3.12 and Node 24.
+2. Set `LINK_MACOS_RUNNER` to `self-hosted` in **Settings → Secrets and variables → Actions → Variables** before the main push. This selects the Mac for the trusted main CI job and the Apple Silicon release build and install checks. Pull requests, other branches, Intel Mac, Linux, Windows and all publishing jobs continue on GitHub-hosted runners.
+3. To switch back, remove the variable before starting new jobs. An unavailable runner leaves selected jobs queued. There is no automatic failover for jobs already assigned to a runner label.

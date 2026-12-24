@@ -27,7 +27,13 @@ HERE = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser()
 parser.add_argument("binary", type=Path)
 parser.add_argument("output", type=Path)
-parser.add_argument("--integrated-only", action="store_true")
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--integrated-only", action="store_true")
+mode.add_argument(
+    "--companion-receipts",
+    type=Path,
+    help="Check companion results from the same CI invocation instead of running them again",
+)
 args = parser.parse_args()
 binary = args.binary.resolve()
 start = time.monotonic()
@@ -901,6 +907,11 @@ def companions():
     ]:
         states[name] = "unsupported"
         if args.integrated_only:
+            continue
+        if args.companion_receipts:
+            receipt = args.companion_receipts / (file.replace("_", "-") + "-e2e.json")
+            data = json.loads(receipt.read_text())
+            checkpoint(name, all(data.get(k) for k in checks))
             continue
         path = tmp / (file + ".json")
         options = ["--output"] if file == "gateway" else []
