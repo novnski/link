@@ -11,13 +11,19 @@ permissions:
   contents: read
 
 concurrency:
-  group: link-ci-${{ github.workflow }}-${{ github.ref }}
+  # A manual run must not cancel the push run required by the release gate.
+  group: link-ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   gateway:
     name: Gateway · ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    # Only a trusted main push or manual run may opt in to the dedicated Mac.
+    runs-on: >-
+      ${{ matrix.os == 'macos-latest' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          vars.LINK_MACOS_RUNNER == 'self-hosted' &&
+          fromJSON('["self-hosted","macOS","ARM64","link-release"]') || matrix.os }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -45,7 +51,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target/debug
-          key: link-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-v1
+          key: link-${{ runner.environment }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-v1
       - name: Check formatting
         if: runner.os == 'macOS'
         run: cargo +stable fmt --all -- --check
@@ -59,95 +65,6 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Exercise scoped access, clients, approvals and MCP
-        if: runner.os != 'Windows'
-        run: python tests/final_e2e.py target/debug/mlink target/final-e2e.json
-      - name: Exercise provider and credential flows
-        if: runner.os != 'Windows'
-        run: python tests/gateway_e2e.py target/debug/mlink --output target/gateway-e2e.json
-      - name: Remove the old Homebrew version and reconnect
-        if: runner.os != 'Windows'
-        run: python tests/upgrade_e2e.py target/debug/mlink target/upgrade-e2e.json
-      - name: Verify shared gateway through a disposable HTTPS proxy
-        if: runner.os != 'Windows'
-        run: python tests/public_origin_e2e.py target/debug/mlink target/public-origin-e2e.json
-      - name: Verify standalone skill history and transactional publication
-        if: runner.os != 'Windows'
-        run: python tests/skill_registry_e2e.py target/debug/mlink target/skill-registry-e2e.json
-      - name: Verify workspace enrollment and revocation
-        if: runner.os != 'Windows'
-        run: python tests/workspace_e2e.py target/debug/mlink target/workspace-e2e.json
-      - name: Verify permissions across HTTP, stdio and code mode
-        if: runner.os != 'Windows'
-        run: python tests/policy_e2e.py target/debug/mlink target/policy-e2e.json
-      - name: Verify account isolation at the upstream provider
-        if: runner.os != 'Windows'
-        run: python tests/binding_e2e.py target/debug/mlink target/binding-e2e.json
-      - name: Verify private audit export and mandatory records
-        if: runner.os != 'Windows'
-        run: python tests/audit_e2e.py target/debug/mlink target/audit-e2e.json
-      - name: Verify durable browser reviews and role changes
-        if: runner.os != 'Windows'
-        run: python tests/review_e2e.py target/debug/mlink target/review-e2e.json
-      - name: Verify modern and legacy MCP interoperability
-        if: runner.os != 'Windows'
-        run: python tests/mcp_versions_e2e.py target/debug/mlink target/mcp-versions-e2e.json
-      - name: Verify remote provider consent
-        if: runner.os != 'Windows'
-        run: python tests/remote_auth_e2e.py target/debug/mlink target/remote-auth-e2e.json
-      - name: Verify URL-first MCP and issuer discovery
-        if: runner.os != 'Windows'
-        run: python tests/discovery_e2e.py target/debug/mlink target/discovery-e2e.json
-      - name: Verify independent review of connection changes
-        if: runner.os != 'Windows'
-        run: python tests/proposal_e2e.py target/debug/mlink target/proposal-e2e.json
-      - name: Verify filtered manifests, pagination and deltas
-        if: runner.os != 'Windows'
-        run: python tests/manifest_e2e.py target/debug/mlink target/manifest-e2e.json
-      - name: Verify concurrent skill authoring and independent publication
-        if: runner.os != 'Windows'
-        run: python tests/author_e2e.py target/debug/mlink target/author-e2e.json
-      - name: Verify on-demand skill reads and file integrity
-        if: runner.os != 'Windows'
-        run: python tests/skill_stream_e2e.py target/debug/mlink target/skill-stream-e2e.json
-      - name: Verify named remotes and safe disconnect
-        if: runner.os != 'Windows'
-        run: python tests/remotes_e2e.py target/debug/mlink target/remotes-e2e.json
-      - name: Verify managed sync and recovery on disposable homes
-        run: python tests/sync_e2e.py target/debug/mlink${{ runner.os == 'Windows' && '.exe' || '' }} target/sync-e2e.json
-      - name: Verify consistent backup, recovery and migration
-        if: runner.os != 'Windows'
-        run: python tests/backup_e2e.py target/debug/mlink target/backup-e2e.json
-      - name: Verify explicit volume initialization and readiness
-        if: runner.os != 'Windows'
-        run: python tests/installation_e2e.py target/debug/mlink target/installation-e2e.json
-      - name: Verify end-to-end two-machine release and overlapping names
-        if: runner.os == 'Linux'
-        run: python tests/shared_release_e2e.py target/debug/mlink target/shared-release-e2e.json
-      - name: Verify filtered MCP subscriptions and cleanup
-        if: runner.os != 'Windows'
-        run: python tests/subscription_e2e.py target/debug/mlink target/subscription-e2e.json
-      - name: Verify skill updates after missed notifications
-        if: runner.os != 'Windows'
-        run: python tests/watch_e2e.py target/debug/mlink target/watch-e2e.json
-      - name: Verify setup on ten client formats and owned removal
-        if: runner.os != 'Windows'
-        run: python tests/clients_e2e.py target/debug/mlink target/clients-e2e.json
-      - name: Verify local and shared tools through one bridge
-        if: runner.os != 'Windows'
-        run: python tests/combined_e2e.py target/debug/mlink target/combined-e2e.json
-      - name: Verify scoped prompts, resources and upstream skills
-        if: runner.os != 'Windows'
-        run: python tests/upstream_e2e.py target/debug/mlink target/upstream-e2e.json
-      - name: Verify isolation under saturation and ambiguous outcomes
-        if: runner.os != 'Windows'
-        run: python tests/limits_e2e.py target/debug/mlink target/limits-e2e.json
-      - name: Verify reviewed packages, dependency withdrawal and Git pins
-        if: runner.os != 'Windows'
-        run: python tests/packages_e2e.py target/debug/mlink target/packages-e2e.json
-      - name: Verify quarantined stdio providers and cleanup
-        if: runner.os == 'Linux'
-        run: python tests/restricted_provider_e2e.py target/debug/mlink target/restricted-provider-e2e.json
       - name: Select Node for the optional identity fixtures
         if: runner.os == 'Linux'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -158,40 +75,22 @@ jobs:
         run: |
           npm --prefix deploy/identity ci --ignore-scripts --no-audit --no-fund
           npm --prefix deploy/identity run check
-      - name: Verify protected MCP resources with an independent OAuth client
-        if: runner.os == 'Linux'
-        run: python tests/hosted_oauth_e2e.py target/debug/mlink target/hosted-oauth-e2e.json
-      - name: Verify signed directory claims, group changes and offboarding
-        if: runner.os == 'Linux'
-        run: python tests/directory_e2e.py target/debug/mlink target/directory-e2e.json
-      - name: Verify independent connections, terminal icons and the mobile console
+      - name: Prepare browser fixtures
         if: runner.os == 'Linux'
         run: |
           npm --prefix tests/browser ci --ignore-scripts --no-audit --no-fund
           npm --prefix tests/browser run check
-          python tests/connection_first_e2e.py target/debug/mlink target/connection-first-e2e.json
-          python tests/terminal_icons_e2e.py target/debug/mlink target/terminal-icons-e2e.json
-          python tests/console_e2e.py target/debug/mlink target/console-e2e.json
-      - name: Verify promoted operations, projection and live caller permissions
-        if: runner.os != 'Windows'
-        run: python tests/promote_e2e.py target/debug/mlink target/promote-e2e.json
-      - name: Verify workflow restart, approval, timers and uncertain delivery
-        if: runner.os != 'Windows'
-        run: python tests/workflow_e2e.py target/debug/mlink target/workflow-e2e.json
-      - name: Verify signed intake and scoped subscriber delivery
-        if: runner.os != 'Windows'
-        run: python tests/events_e2e.py target/debug/mlink target/events-e2e.json
-      - name: Verify first launch and the README client
-        if: runner.os != 'Windows'
-        run: python tests/onboarding_e2e.py target/debug/mlink target/onboarding-e2e.json
+      - name: Run independent gateway journeys in parallel
+        run: python scripts/ci_e2e.py target/debug/mlink${{ runner.os == 'Windows' && '.exe' || '' }}
       - name: Save sanitized end-to-end receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: link-e2e-${{ runner.os }}
           path: |
-            target/*-e2e.json
-            target/*-e2e.geometry.json
+            target/ci-e2e/*-e2e.json
+            target/ci-e2e/*-e2e.geometry.json
+            target/ci-e2e/summary.json
           if-no-files-found: ignore
           retention-days: 7
 

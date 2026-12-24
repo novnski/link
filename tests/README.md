@@ -253,9 +253,13 @@ The receipt separates process footprint before and immediately after discovery f
 [Link CI](https://github.com/novnski/link/actions/workflows/ci.yml) builds the locked Rust gateway, CLI and TUI and runs all Rust test targets on macOS, Windows and Linux for pull requests and main pushes. It can also be started manually. The macOS job checks formatting and Clippy. All three jobs run the disposable skill sync journey and publish JSON receipts for seven days. Unix jobs also run the gateway, identity, approval, remote, transport and catalog journeys. CI uses file-backed, disposable profiles so it never needs a real user's credential store.
 
 ```sh
+cargo build --locked
 LINK_KEY_STORAGE=file cargo test --locked --all-targets
-python3 tests/final_e2e.py target/debug/mlink target/final-e2e.json
-python3 tests/gateway_e2e.py target/debug/mlink --output target/gateway-e2e.json
+python3 scripts/ci_e2e.py target/debug/mlink --jobs 4
 ```
+
+The runner uses one built CLI and four independent test processes at a time. Each gets a temporary home. Use `--jobs 1` for a serial comparison or `--output PATH` to retain a separate set of receipts. Check `target/ci-e2e/summary.json` for individual timings and failures. A failed program, a missing receipt or invalid JSON fails the job. The saturation test runs alone. The Linux shared release journey checks the same invocation's 13 companion receipts and still runs the complete two-machine scenario. Its standalone command still runs all companions itself.
+
+On Linux, prepare the pinned Node 24 dependencies with `npm --prefix deploy/identity ci --ignore-scripts` and `npm --prefix tests/browser ci --ignore-scripts` first. Use a CI host with Chrome and the Linux provider prerequisites. On Windows use `target/debug/mlink.exe`. The Compose recovery job remains separate.
 
 On macOS the optional `tests/keychain_e2e.py` creates and removes two temporary profile keys in the login keychain. It verifies file-to-Keychain migration and reverse export. The native desktop journey is described in the [desktop guide](../desktop/README.md).
