@@ -112,7 +112,7 @@ mlink auth status
 mlink tui
 ```
 
-The [terminal](docs/terminal.md) opens Connections. Press `1` for the overview of pending work and sign-in problems, `3` for Skills, `4` for Clients, `/` to find anything or `?` for shortcuts. Press `8` for Apps & Tools, `9` for Execute and `0` for Accounts. The v0.2.1 package has the earlier tab layout with Connections on `6`.
+The [terminal](docs/terminal.md) opens Connections. Press `1` for the overview of pending work and sign-in problems, `3` for Skills, `4` for Clients, `/` to find anything or `?` for shortcuts. Press `8` for Apps & Tools, `9` for Execute and `0` for Accounts.
 
 On macOS, [build the SwiftUI app](desktop/README.md) and open `desktop/target/Link.app`. Once installed in Applications, `mlink desktop` opens it. The desktop and terminal share the gateway's access rules and sign-in state. Both can show personal and paired catalogs together on your computer. For HTTPS deployments, the optional [web console](docs/console.md) uses the signed-in gateway’s permissions and leaves client files on your computer. Native app imports appear in **Apps & Tools** and `mlink apps list`.
 
@@ -178,7 +178,7 @@ To stop the local gateway when you finish testing, run `mlink service stop`.
 
 ## Share a gateway with a team
 
-The shared gateway features below require a [source build](#install--build) from this branch. The published v0.2.1 packages support the local quick start.
+Use Link v0.3.0 or later for the shared gateway features below.
 
 1. [Deploy Link with Docker Compose and Caddy](deploy/compose/README.md) on one persistent Linux host. See [other hosting options and their test results](deploy/volume/README.md) for private networks and the experimental Cloudflare setup.
 2. [Invite a teammate and pair a second machine](docs/operations.md#five-minute-orientation-for-a-new-team). Use a separate identity per person and device. [Connect an agent](docs/clients.md), preview skill updates before installing them or read skills on demand.
@@ -234,7 +234,7 @@ Link keeps a bounded tool index, loads schemas on demand, and uses short-lived Q
 
 ## Configuration
 
-Command-line flags take precedence over environment variables. The shared HTTPS and server credential settings below require the [source build](#install--build).
+Command-line flags take precedence over environment variables. The shared HTTPS and server credential settings below require Link v0.3.0 or later.
 
 - `LINK_DATA_DIR` (default: `~/.link`)
 - `LINK_BIND` (alias `LINK_HOST_BIND`, default: `127.0.0.1`)
