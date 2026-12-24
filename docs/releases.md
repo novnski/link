@@ -60,7 +60,7 @@ npm trust github @novnski/link --repo novnski/link --file release.yml --env npm
 
 The release checks the latest `ci.yml` push run for the exact main commit. A missing, failed or cancelled run blocks publication. If CI is still running after installation, the workflow waits up to 30 minutes. Rerun that commit's failed CI jobs if needed, then rerun failed jobs in the existing release run to keep the successful builds. A pull request or a different revision cannot satisfy the gate.
 
-Use `dry-run` only for a standalone rehearsal. A rehearsal on a separate branch runs its own CI. Starting a second workflow creates a separate set of archives. A routine release needs only the one `publish` run.
+Use `dry-run` only for a standalone rehearsal. A rehearsal on a separate branch runs its own CI. Its npm dry run works offline so you can test a version that already exists. The `publish` workflow checks version availability against the registry. Starting a second workflow creates a separate set of archives. A routine release needs only the one `publish` run.
 
 The [workflow](../.github/workflows/release.yml) tags the approved commit, generates release notes, uploads the archives, installer, formula, npm tarball and checksums, then verifies the release attestation. npm uses the `beta` or `latest` tag. Stable releases also update the tap. The npm job verifies registry integrity and the npx command. The tap job checks the remote commit after pushing.
 

@@ -163,9 +163,17 @@ jobs:
       - name: Check the package before approval
         env:
           CHANNEL: ${{ steps.version.outputs.channel }}
+          MODE: ${{ inputs.mode }}
         run: |
           cat target/release-assets/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
-          npm publish target/release-assets/*.tgz --dry-run --access public --tag "$CHANNEL"
+          # A rehearsal can target an already released commit. Keep its version
+          # lookup offline and independent of registry metadata in the runner cache.
+          flags=()
+          if [[ "$MODE" == dry-run ]]; then
+            flags=(--offline --cache "$(mktemp -d)")
+            echo "Rehearsal only. npm version availability was not checked." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          npm publish target/release-assets/*.tgz --dry-run --access public --tag "$CHANNEL" "${flags[@]}"
       - id: assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
