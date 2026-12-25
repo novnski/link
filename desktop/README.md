@@ -2,6 +2,14 @@
 
 The Mac app uses SwiftUI and the same live gateway as [the terminal](../docs/terminal.md). The app opens Connections. Use **1** for the overview of pending decisions, sign-in problems and recent changes. The app starts in the selected workspace, leaves credentials with Link and quits when its last window closes. The gateway keeps running.
 
+## Install the released app
+
+Starting with 0.4.0, [GitHub Releases](https://github.com/novnski/link/releases/latest) includes a desktop ZIP for each Mac architecture. The app uses the same local gateway as the CLI. Homebrew manages the CLI separately.
+
+1. Install the CLI with `brew install novnski/tap/link`, or update it with `brew upgrade novnski/tap/link`. Start the gateway with `mlink service start`, or run `mlink service restart` after an upgrade to load the new binary.
+2. Download `Link-aarch64-apple-darwin.zip` for Apple Silicon or `Link-x86_64-apple-darwin.zip` for Intel. Verify the archive against `SHA256SUMS` from the same release. With GitHub CLI, run `gh release verify-asset v0.4.0 Link-aarch64-apple-darwin.zip --repo novnski/link`, substituting your tag and file name.
+3. Unzip, quit any older copy of Link and move `Link.app` to Applications. Open it from Finder or with `mlink desktop`. The app is ad hoc signed and has no Apple notarization. macOS may ask you to approve opening it.
+
 ## Build and open
 
 Use stable Rust and Xcode. The app targets macOS 13 and newer. Build from the repository root. Skip service startup if you already have a matching gateway running.
@@ -12,7 +20,7 @@ Use stable Rust and Xcode. The app targets macOS 13 and newer. Build from the re
 open desktop/target/Link.app
 ```
 
-The bundle is signed locally and contains a matching `mlink` under `Contents/Helpers`. Keep the bundle in a persistent location before saving agent configurations. The build never replaces an installed application. After copying the bundle to Applications, use `mlink desktop` to open it. A release from before the unified interface uses the earlier catalog UI.
+Use Xcode with the macOS 26 SDK or newer. The app targets macOS 13 and later. The bundle is signed locally and contains a matching `mlink` under `Contents/Helpers`. Keep the bundle in a persistent location before saving agent configurations. The build never replaces an installed application.
 
 To open an isolated local profile, set `LINK_DATA_DIR` for the executable. The optional `--background` flag opens the window without requesting focus. Use `--workspace` to go directly to Developer Tools.
 

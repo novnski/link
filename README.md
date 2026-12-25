@@ -51,6 +51,8 @@ curl -fsSL https://github.com/novnski/link/releases/latest/download/link-install
 
 [Download native binaries and checksums](https://github.com/novnski/link/releases/latest) for Apple Silicon and Intel Macs, glibc Linux on ARM64 and x64, and Windows x64.
 
+**Mac desktop app** · Download [Link for Apple Silicon](https://github.com/novnski/link/releases/latest/download/Link-aarch64-apple-darwin.zip) or [Link for Intel](https://github.com/novnski/link/releases/latest/download/Link-x86_64-apple-darwin.zip). The ZIP includes the matching helper. See the [installation and verification steps](desktop/README.md#install-the-released-app) before opening it.
+
 <details>
 <summary><strong>Build from source</strong></summary>
 
@@ -114,7 +116,7 @@ mlink tui
 
 The [terminal](docs/terminal.md) opens Connections. Press `1` for the overview of pending work and sign-in problems, `3` for Skills, `4` for Clients, `/` to find anything or `?` for shortcuts. Press `8` for Apps & Tools, `9` for Execute and `0` for Accounts.
 
-On macOS, [build the SwiftUI app](desktop/README.md) and open `desktop/target/Link.app`. Once installed in Applications, `mlink desktop` opens it. The desktop and terminal share the gateway's access rules and sign-in state. Both can show personal and paired catalogs together on your computer. For HTTPS deployments, the optional [web console](docs/console.md) uses the signed-in gateway’s permissions and leaves client files on your computer. Native app imports appear in **Apps & Tools** and `mlink apps list`.
+On macOS, [install or build the SwiftUI app](desktop/README.md). Once installed in Applications, `mlink desktop` opens it. The desktop and terminal share the gateway's access rules and sign-in state. Both can show personal and paired catalogs together on your computer. For HTTPS deployments, the optional [web console](docs/console.md) uses the signed-in gateway’s permissions and leaves client files on your computer. Native app imports appear in **Apps & Tools** and `mlink apps list`.
 
 ### 3. Build a TypeScript tool
 

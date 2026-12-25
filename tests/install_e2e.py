@@ -5,9 +5,11 @@ import hashlib
 import json
 import os
 import platform
+import plistlib
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -54,6 +56,53 @@ def verify(folder, channel):
     check(channel + " native gateway", data["execution"]["value"] == 42)
 
 
+def install_desktop():
+    arch = platform.machine()
+    target = {"arm64": "aarch64", "x86_64": "x86_64"}[arch] + "-apple-darwin"
+    archive = assets / f"Link-{target}.zip"
+    check("desktop archive checksummed", archive.name in verified)
+    apps = home / "Applications"
+    run("ditto", "-x", "-k", archive, apps)
+    app = apps / "Link.app"
+    contents = app / "Contents"
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    check(
+        "desktop release identity",
+        info["CFBundleIdentifier"] == "io.github.novnski.link"
+        and info["CFBundleShortVersionString"] == version.split("-")[0]
+        and not info.get("LSUIElement"),
+    )
+    run("codesign", "--verify", "--strict", "--deep", app)
+    check(
+        "desktop signature and resources",
+        all(
+            (contents / "Resources" / name).is_file()
+            for name in (
+                "Link.icns",
+                "marks.json",
+                "index.json",
+                "NOTICE.txt",
+                "Geist-Variable.ttf",
+            )
+        ),
+    )
+    helper = contents / "Helpers/mlink"
+    for binary in (contents / "MacOS/Link", helper):
+        run("lipo", "-verify_arch", arch, binary)
+        check(f"desktop {binary.name} executable", os.access(binary, os.X_OK))
+    with tarfile.open(assets / f"link-{target}.tar.gz") as cli:
+        native = cli.extractfile(f"link-{target}/mlink").read()
+    # Intel executables may need an ad hoc signature when embedded.
+    if arch == "x86_64" and helper.read_bytes() != native:
+        original = home / "mlink"
+        original.write_bytes(native)
+        original.chmod(0o755)
+        run("codesign", "--sign", "-", original)
+        native = original.read_bytes()
+    check("desktop uses released CLI", helper.read_bytes() == native)
+    verify(helper.parent, "desktop helper")
+
+
 def brew_install():
     # A copied brew executable infers its prefix from its own path. Never run
     # install against the machine's real prefix or change its tap registry.
@@ -82,6 +131,7 @@ def brew_install():
     verify(prefix / "bin", "Homebrew")
 
 
+verified = set()
 for line in (assets / "SHA256SUMS").read_text().splitlines():
     expected, name = line.split()
     with (assets / name).open("rb") as stream:
@@ -89,6 +139,7 @@ for line in (assets / "SHA256SUMS").read_text().splitlines():
             "SHA256 " + name,
             hashlib.file_digest(stream, "sha256").hexdigest() == expected,
         )
+        verified.add(name)
 with tempfile.TemporaryDirectory(prefix="mlink-install-", dir="target") as directory:
     home = Path(directory).resolve()
     env = {
@@ -155,6 +206,8 @@ with tempfile.TemporaryDirectory(prefix="mlink-install-", dir="target") as direc
         )
     if args.brew:
         brew_install()
+    if sys.platform == "darwin":
+        install_desktop()
 
 args.output.write_text(
     json.dumps(
