@@ -132,13 +132,13 @@ struct WorkspaceView: View {
         .navigationTitle(m.searching ? "Search" : m.page.rawValue)
         .toolbar {
           ToolbarItem(placement: .navigation) {
-            if m.route != .page(m.page) || m.searching {
-              Button {
-                m.back()
-              } label: {
-                Image(systemName: "chevron.left")
-              }.help("Back").accessibilityLabel("Back")
-            }
+            let canBack = m.route != .page(m.page) || m.searching
+            Button {
+              m.back()
+            } label: {
+              Image(systemName: "chevron.left")
+            }.help("Back").accessibilityLabel("Back")
+              .disabled(!canBack).opacity(canBack ? 1 : 0).accessibilityHidden(!canBack)
           }
           ToolbarItem(placement: .primaryAction) {
             if m.page == .connections && !m.services.isEmpty {
@@ -278,13 +278,41 @@ struct WorkspaceView: View {
         .accessibilityElement(children: .combine).accessibilityValue(status)
     }.padding(.horizontal, 19).padding(.bottom, shortWindow ? 10 : 26)
   }
+  @ViewBuilder private var statusBanners: some View {
+    if m.busy { ProgressView().controlSize(.small) }
+    if !m.error.isEmpty {
+      Label(m.error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+        .textSelection(.enabled)
+    }
+    if !m.status.isEmpty { Text(m.status).foregroundStyle(.secondary) }
+  }
   @ViewBuilder private var primaryContent: some View {
     if m.showsCatalog {
-      // Keep the split and independent scroll positions through search.
+      // Keep the split and search scroll container mounted through search toggles.
       CatalogSplit(m: m)
         .opacity(m.searching ? 0 : 1).allowsHitTesting(!m.searching)
         .disabled(m.searching).accessibilityHidden(m.searching)
-        .overlay { if m.searching { detail } }
+        .overlay {
+          ScrollViewReader { proxy in
+            ScrollView {
+              VStack(alignment: .leading, spacing: 24) {
+                statusBanners
+                if m.loading {
+                  ProgressView("Opening workspace…")
+                } else if !m.online {
+                  Heading(
+                    "Gateway unavailable",
+                    "Check the selected workspace. Link will reconnect without resubmitting actions.")
+                  Button("Retry") { m.refresh() }.buttonStyle(.borderedProminent).controlSize(.large)
+                } else {
+                  SearchResults(m: m)
+                }
+              }.frame(maxWidth: 760, alignment: .leading).padding(.horizontal, 36).padding(.top, 24)
+                .padding(.bottom, 32).frame(maxWidth: .infinity)
+            }.onChange(of: m.selection) { id in if m.searching && !id.isEmpty { proxy.scrollTo(id) } }
+          }.opacity(m.searching ? 1 : 0).allowsHitTesting(m.searching)
+            .disabled(!m.searching).accessibilityHidden(!m.searching)
+        }
     } else {
       detail
     }
@@ -293,12 +321,7 @@ struct WorkspaceView: View {
     ScrollViewReader { proxy in
       ScrollView {
         VStack(alignment: .leading, spacing: 24) {
-          if m.busy { ProgressView().controlSize(.small) }
-          if !m.error.isEmpty {
-            Label(m.error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-              .textSelection(.enabled)
-          }
-          if !m.status.isEmpty { Text(m.status).foregroundStyle(.secondary) }
+          statusBanners
           if m.loading {
             ProgressView("Opening workspace…")
           } else if !m.online {

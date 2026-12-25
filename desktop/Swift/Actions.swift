@@ -13,56 +13,6 @@ func titleForTool(_ value: String) -> String {
 }
 
 extension Workspace {
-  func indexContent() {
-    var results: [(String, SearchHit)] = []
-    func append(_ hit: SearchHit, _ more: String = "") {
-      results.append(
-        ([hit.kind, hit.title, hit.note, more].joined(separator: " ").lowercased(), hit))
-    }
-    for r in pending {
-      append(
-        SearchHit(
-          id: r.id, title: r.text("title"), note: r.text("summary"), kind: "Approval",
-          icon: "checkmark.shield", tint: .orange, route: .review(r.id)))
-    }
-    for s in services {
-      let transport = s.text("transport")
-      let serviceID = s.id
-      let serviceName = s.title
-      append(
-        SearchHit(
-          id: s.id, title: s.title, note: brief(s), kind: "Connection", icon: "link", tint: .blue,
-          route: .service(s.id)), s.id + " " + transport)
-      for t in s["tools"].rows {
-        let path = t.id
-        let name = t.text("name", path)
-        append(
-          SearchHit(
-            id: path, title: titleForTool(name) + " · " + serviceName, note: path, kind: "Tool",
-            icon: "wrench.and.screwdriver", tint: .blue, route: .service(serviceID), tool: path),
-          transport)
-      }
-    }
-    for s in skills {
-      append(
-        SearchHit(
-          id: s.id, title: s.title, note: s.text("description"), kind: "Skill",
-          icon: Page.skills.icon, tint: .purple, route: .skill(s.id)), s.id)
-    }
-    for c in connected {
-      append(
-        SearchHit(
-          id: "agent:" + c.id, title: c.title, note: "Manage access", kind: "Agent", icon: "cpu",
-          tint: .blue, route: .agent(c.id)))
-    }
-    for p in Page.allCases {
-      append(
-        SearchHit(
-          id: "page:" + p.rawValue, title: p.rawValue, note: "Open " + p.rawValue, kind: "Page",
-          icon: p.icon, tint: .blue, route: .page(p)))
-    }
-    searchIndex = results
-  }
   func search() {
     let words = query.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
     guard !words.isEmpty else {
@@ -70,15 +20,70 @@ extension Workspace {
       selection = ""
       return
     }
-    if searchIndex.isEmpty { indexContent() }
     if let (prior, list) = previousSearch, prior == words {
       matches = list
-    } else {
-      matches = searchIndex.compactMap { entry in
-        words.allSatisfy { entry.0.contains($0) } ? entry.1 : nil
-      }
-      previousSearch = (words, matches)
+      selection = matches.first?.id ?? ""
+      return
     }
+    var results: [SearchHit] = []
+    func check(_ hay: String, _ hit: () -> SearchHit) {
+      let low = hay.lowercased()
+      if words.allSatisfy({ low.contains($0) }) { results.append(hit()) }
+    }
+    for r in pending {
+      let title = r.text("title")
+      let summary = r.text("summary")
+      check(["Approval", title, summary].joined(separator: " ")) {
+        SearchHit(
+          id: r.id, title: title, note: summary, kind: "Approval",
+          icon: "checkmark.shield", tint: .orange, route: .review(r.id))
+      }
+    }
+    for s in services {
+      let transport = s.text("transport")
+      let serviceID = s.id
+      let serviceName = s.title
+      let svcBrief = brief(s)
+      check(["Connection", serviceName, svcBrief, serviceID, transport].joined(separator: " ")) {
+        SearchHit(
+          id: serviceID, title: serviceName, note: svcBrief, kind: "Connection", icon: "link",
+          tint: .blue, route: .service(serviceID))
+      }
+      for t in s["tools"].rows {
+        let path = t.id
+        let name = t.text("name", path)
+        let title = titleForTool(name) + " · " + serviceName
+        check(["Tool", title, path, transport].joined(separator: " ")) {
+          SearchHit(
+            id: path, title: title, note: path, kind: "Tool",
+            icon: "wrench.and.screwdriver", tint: .blue, route: .service(serviceID), tool: path)
+        }
+      }
+    }
+    for s in skills {
+      let description = s.text("description")
+      check(["Skill", s.title, description, s.id].joined(separator: " ")) {
+        SearchHit(
+          id: s.id, title: s.title, note: description, kind: "Skill",
+          icon: Page.skills.icon, tint: .purple, route: .skill(s.id))
+      }
+    }
+    for c in connected {
+      check(["Agent", c.title, "Manage access"].joined(separator: " ")) {
+        SearchHit(
+          id: "agent:" + c.id, title: c.title, note: "Manage access", kind: "Agent", icon: "cpu",
+          tint: .blue, route: .agent(c.id))
+      }
+    }
+    for p in Page.allCases {
+      check(["Page", p.rawValue, "Open " + p.rawValue].joined(separator: " ")) {
+        SearchHit(
+          id: "page:" + p.rawValue, title: p.rawValue, note: "Open " + p.rawValue, kind: "Page",
+          icon: p.icon, tint: .blue, route: .page(p))
+      }
+    }
+    matches = results
+    previousSearch = (words, results)
     selection = matches.first?.id ?? ""
   }
   func select(_ hit: SearchHit) {

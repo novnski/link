@@ -181,7 +181,6 @@ final class Workspace: ObservableObject {
   var reading: Bool { !reads.isEmpty }
   private var updates: [Record] = []
   private var awaiting: String?
-  var searchIndex: [(String, SearchHit)] = []
   var previousSearch: ([String], [SearchHit])?
   private(set) var attention: [Record] = []
   var memory = 0
@@ -343,7 +342,6 @@ final class Workspace: ObservableObject {
     updates = []
     events = []
     matches = []
-    searchIndex = []
     previousSearch = nil
     attention = []
     memory = 0
@@ -492,7 +490,6 @@ final class Workspace: ObservableObject {
       }
     }
     events = updates + data["activity"].rows
-    searchIndex = []
     previousSearch = nil
     if searching { search() }
     if case .skill(let key) = route, detail["revision"].present,

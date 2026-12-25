@@ -121,6 +121,33 @@ struct HomeView: View {
   }
 }
 
+struct SearchHitRow: View, Equatable {
+  let m: Workspace
+  let hit: SearchHit
+  let active: Bool
+  nonisolated static func == (a: Self, b: Self) -> Bool {
+    a.m === b.m && a.hit.id == b.hit.id && a.hit.title == b.hit.title && a.hit.note == b.hit.note
+      && a.hit.kind == b.hit.kind && a.hit.icon == b.hit.icon && a.hit.tint == b.hit.tint
+      && a.active == b.active
+  }
+  var body: some View {
+    Button {
+      m.select(hit)
+    } label: {
+      HStack(spacing: 14) {
+        BadgeIcon(sf: hit.icon, tint: hit.tint)
+        VStack(alignment: .leading, spacing: 4) {
+          Text(hit.title).font(.system(size: 14, weight: .semibold))
+          Text(hit.note).foregroundStyle(.secondary).font(.system(size: 13))
+        }
+        Spacer()
+        if !hit.kind.isEmpty { Text(hit.kind).foregroundStyle(.secondary) }
+        Image(systemName: "chevron.right").foregroundStyle(.tertiary).font(.caption.bold())
+      }.padding(.horizontal, 14).padding(.vertical, 13).contentShape(Rectangle())
+    }.buttonStyle(.plain).selected(active)
+  }
+}
+
 struct SearchResults: View {
   @ObservedObject var m: Workspace
   var body: some View {
@@ -128,10 +155,7 @@ struct SearchResults: View {
       if m.matches.isEmpty { Text("No matches. Try a service, tool or page name.").padding(16) }
       LazyVStack(spacing: 0) {
         ForEach(m.matches) { hit in
-          Jump(
-            symbol: hit.icon, tint: hit.tint, name: hit.title, detail: hit.note, caption: hit.kind
-          ) { m.select(hit) }
-          .selected(m.selection == hit.id).id(hit.id)
+          SearchHitRow(m: m, hit: hit, active: m.selection == hit.id).equatable().id(hit.id)
         }
       }
       Button("Clear search") { m.query = "" }.buttonStyle(.link).padding(14)
