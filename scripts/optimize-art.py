@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Deterministic lossless PNG optimizer and RGBA pixel-equivalence verifier.
 
 Uses only the Python standard library. Every rewritten PNG is decoded back to
@@ -94,9 +93,14 @@ def decode_png_rgba(raw: bytes) -> tuple[int, int, int, bytes]:
     if colort == 6:
         rgba[:] = raw_rows
     elif colort == 2:
+        # PNG stores each color-key sample in two bytes even for 8-bit data.
+        transparent_rgb = (
+            bytes(struct.unpack(">3H", trns)) if trns is not None else None
+        )
         for i in range(w * h):
-            rgba[4 * i : 4 * i + 3] = raw_rows[3 * i : 3 * i + 3]
-            rgba[4 * i + 3] = 255
+            rgb = raw_rows[3 * i : 3 * i + 3]
+            rgba[4 * i : 4 * i + 3] = rgb
+            rgba[4 * i + 3] = 0 if rgb == transparent_rgb else 255
     elif colort == 3:
         if plte is None:
             raise ValueError("Missing PLTE chunk")
@@ -119,9 +123,12 @@ def decode_png_rgba(raw: bytes) -> tuple[int, int, int, bytes]:
             g, a = raw_rows[2 * i], raw_rows[2 * i + 1]
             rgba[4 * i : 4 * i + 4] = bytes((g, g, g, a))
     elif colort == 0:
+        transparent_gray = struct.unpack(">H", trns)[0] if trns is not None else None
         for i in range(w * h):
             g = raw_rows[i]
-            rgba[4 * i : 4 * i + 4] = bytes((g, g, g, 255))
+            rgba[4 * i : 4 * i + 4] = bytes(
+                (g, g, g, 0 if g == transparent_gray else 255)
+            )
     return w, h, colort, bytes(rgba)
 
 
