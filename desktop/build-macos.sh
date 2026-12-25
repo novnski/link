@@ -52,6 +52,9 @@ case "${1:-}" in
 esac
 xcrun swift icon.swift "$stage/Link.iconset"
 iconutil -c icns "$stage/Link.iconset" -o "$bundle/Contents/Resources/Link.icns"
+if command -v python3 >/dev/null 2>&1; then
+    python3 ../scripts/optimize-art.py --icns "$bundle/Contents/Resources/Link.icns"
+fi
 codesign --force --sign - "$bundle"
 codesign --verify --strict --deep "$bundle"
 if [ -e "$destination" ]; then
