@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -710,11 +711,20 @@ def upstream_checks():
     cli("access", path, "approve")
     state["version"] = 2
     check("53 canonical key order", refresh() and not cli("access", path)["changed"])
+    # A 0.3.0 gateway can reopen this profile and approve an unchanged tool.
+    # Replay its exact write, then check the user's next diff through the CLI.
+    with contextlib.closing(sqlite3.connect(profile / "link.db")) as legacy, legacy:
+        legacy.execute(
+            "UPDATE tool_review SET approved=current,approved_schema_hash=current_hash WHERE path=?",
+            (path,),
+        )
     state["version"] = 3
+    check("53 refresh changed schema", refresh())
+    diff = cli("access", path)
+    check("53 visible diff", diff["current"]["description"] == "New description")
     check(
-        "53 visible diff",
-        refresh()
-        and cli("access", path)["current"]["description"] == "New description",
+        "53 previous schema survives approval by 0.3.0",
+        diff["previous"] and diff["previous"]["description"] == "Old description",
     )
     pause = call("remote.user.default.read")
     check(

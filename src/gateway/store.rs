@@ -18,6 +18,14 @@ CREATE INDEX IF NOT EXISTS gateway_tools_by_address ON gateway_tools(address);
 CREATE TABLE IF NOT EXISTS tool_ui(path TEXT PRIMARY KEY REFERENCES gateway_tools(path) ON DELETE CASCADE,meta TEXT NOT NULL,app_only INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS discoveries(address TEXT PRIMARY KEY REFERENCES gateway_connections(address) ON DELETE CASCADE, success TEXT,elapsed INTEGER,state TEXT);
 CREATE TABLE IF NOT EXISTS tool_review(path TEXT PRIMARY KEY, address TEXT NOT NULL REFERENCES gateway_connections(address) ON DELETE CASCADE, approved TEXT NOT NULL, current TEXT NOT NULL, approved_schema_hash TEXT NOT NULL, current_hash TEXT NOT NULL);
+-- A 0.3.0 gateway reopening this profile copies current into approved even
+-- on repeat approval. Keep the stored spec when current is the empty sentinel.
+CREATE TRIGGER IF NOT EXISTS keep_unchanged_tool_review
+BEFORE UPDATE OF approved ON tool_review
+WHEN OLD.current='' AND NEW.approved='' AND OLD.approved_schema_hash=OLD.current_hash
+BEGIN
+ SELECT RAISE(IGNORE);
+END;
 CREATE TABLE IF NOT EXISTS gateway_aliases(
  address TEXT NOT NULL REFERENCES gateway_connections(address) ON DELETE CASCADE,
  upstream TEXT NOT NULL, path TEXT NOT NULL UNIQUE, PRIMARY KEY(address,upstream));
