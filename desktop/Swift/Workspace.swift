@@ -25,12 +25,10 @@ enum Page: String, CaseIterable, Hashable {
 }
 
 enum LibraryPanel: Hashable {
-  case manual, guides
+  case manual
   case activity(Int)
   case icon(String)
   case newSkill, pair
-  case probe(String)
-  case access(String)
   case licenses, administration
   case sharedCopy(String)
   case together(String)
@@ -52,10 +50,16 @@ enum Route: Hashable {
     case .skill: return .skills
     case .agent: return .agents
     case .event: return .activity
-    case .panel(.manual), .panel(.guides), .panel(.activity): return .agents
-    case .panel(.icon), .panel(.probe), .panel(.access), .panel(.together): return .connections
+    case .panel(.manual), .panel(.activity): return .agents
+    case .panel(.icon), .panel(.together): return .connections
     case .panel(.newSkill), .panel(.sharedCopy): return .skills
     case .panel(.pair), .panel(.licenses), .panel(.administration): return .settings
+    }
+  }
+  var isRecord: Bool {
+    switch self {
+    case .service, .skill, .agent, .panel(.activity): return true
+    default: return false
     }
   }
 }
@@ -91,6 +95,11 @@ final class Workspace: ObservableObject {
   @Published var localFilter = ""
   @Published var toolFilter = ""
   @Published var iconQuery = ""
+  @Published var iconDraft = IconDraft()
+  var iconTask: Task<Void, Never>?
+  @Published var customIcons: [String: NSImage] = [:]
+  @Published var connectionCheck: ConnectionCheck?
+  @Published var recentClients = false
   @Published var result = Record()
   @Published var copySource = Record()
   @Published var pairedCatalog = Record()
@@ -102,9 +111,10 @@ final class Workspace: ObservableObject {
   var canPublish: Bool { library["publish"].flag }
   var canAdmin: Bool { library["admin"].flag }
   var showsCatalog: Bool {
-    if !online || loading || services.isEmpty { return false }
+    if !online || loading { return false }
     switch route {
-    case .page(.connections), .service: return true
+    case .page(.connections), .service: return !services.isEmpty
+    case .page(.skills), .skill, .page(.agents), .agent, .panel(.activity): return true
     default: return false
     }
   }
@@ -113,7 +123,7 @@ final class Workspace: ObservableObject {
     return nil
   }
   var highlighted: Record? {
-    if let address = inspecting, let s = service(address) { return s }
+    if let address = inspecting { return service(address) }
     let items = visible
     if let s = items.first(where: { $0.id == selection || selection.hasPrefix($0.id + ".") }) {
       return s
@@ -168,18 +178,36 @@ final class Workspace: ObservableObject {
   @Published var theme = UserDefaults.standard.string(forKey: "Link.appearance") ?? "System" {
     didSet { UserDefaults.standard.set(theme, forKey: "Link.appearance") }
   }
+  @Published var startPage =
+    Page(rawValue: UserDefaults.standard.string(forKey: "Link.startPage") ?? "") ?? .connections
+  {
+    didSet { UserDefaults.standard.set(startPage.rawValue, forKey: "Link.startPage") }
+  }
+  @Published var compactRows = UserDefaults.standard.bool(forKey: "Link.compactRows") {
+    didSet { UserDefaults.standard.set(compactRows, forKey: "Link.compactRows") }
+  }
+  @Published var rawToolNames = UserDefaults.standard.bool(forKey: "Link.rawToolNames") {
+    didSet {
+      UserDefaults.standard.set(rawToolNames, forKey: "Link.rawToolNames")
+      searchIndex = []
+      previousSearch = nil
+    }
+  }
+  @Published var attentionFirst = UserDefaults.standard.bool(forKey: "Link.attentionFirst") {
+    didSet { UserDefaults.standard.set(attentionFirst, forKey: "Link.attentionFirst") }
+  }
   private struct Location {
     let route: Route
-    let query, selection: String
+    let query, selection, filter, toolFilter: String
     let expanded: String?
-    let onlyIssues: Bool
+    let onlyIssues, recentClients: Bool
   }
   private var history: [Location] = []
   private var epoch = 0
   private var revision = 0
   private var checking = false
   private var reads: [String: Task<Void, Never>] = [:]
-  var reading: Bool { !reads.isEmpty }
+  var reading: Bool { !reads.isEmpty || iconDraft.loading }
   private var updates: [Record] = []
   private var awaiting: String?
   var searchIndex: [SearchHit] = []
@@ -197,7 +225,11 @@ final class Workspace: ObservableObject {
     paired ? snapshot["identity"].text("role", "Member").capitalized : "Local profile"
   }
   var visible: [Record] {
-    let rows = onlyIssues ? attention : services
+    var rows = onlyIssues ? attention : services
+    if !onlyIssues && attentionFirst && !attention.isEmpty {
+      let issues = Set(attention.map(\.id))
+      rows = attention + services.filter { !issues.contains($0.id) }
+    }
     let terms = localFilter.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
     guard !terms.isEmpty else { return rows }
     return rows.filter { s in
@@ -207,6 +239,33 @@ final class Workspace: ObservableObject {
     }
   }
   var connected: [Record] { agents.filter { $0["active"].flag } }
+  var visibleSkills: [Record] {
+    if localFilter.isEmpty { return skills }
+    return skills.filter {
+      matchesTerms(localFilter, [$0.title, $0.id, $0.text("description"), $0["app"].title])
+    }
+  }
+  var clientGroups: [ClientGroup: [Record]] {
+    let list = agents.filter {
+      matchesTerms(localFilter, [$0.title, $0.id, $0.clientState, $0.clientGroup.rawValue])
+    }
+    return Dictionary(grouping: list, by: \.clientGroup)
+  }
+  var visibleClients: [Record] {
+    let groups = clientGroups
+    return ClientGroup.allCases.flatMap { groups[$0] ?? [] }
+  }
+  var selectedSkill: Record? {
+    if case .skill(let key) = route { return skills.first { $0.id == key } }
+    let list = visibleSkills
+    return list.first { $0.id == selection } ?? list.first
+  }
+  var selectedClient: Record? {
+    if case .agent(let id) = route { return agents.first { $0.id == id } }
+    let list = visibleClients
+    return list.first { $0.id == selection } ?? list.first
+  }
+  func labelForTool(_ name: String) -> String { rawToolNames ? name : titleForTool(name) }
   var searching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
   var endpoint: String { snapshot.text("endpoint") }
   var app: Record? { desk["apps"].rows.first { $0.text("slug") == appID } }
@@ -219,7 +278,7 @@ final class Workspace: ObservableObject {
   }
   init() {
     target = ProcessInfo.processInfo.environment["LINK_DESKTOP_REMOTE"] ?? "local"
-    if CommandLine.arguments.contains("--workspace") { route = .page(.developer) }
+    route = .page(CommandLine.arguments.contains("--workspace") ? .developer : startPage)
   }
   func service(_ address: String) -> Record? { services.first { $0.id == address } }
   func granted(_ address: String) -> [Record] {
@@ -229,20 +288,29 @@ final class Workspace: ObservableObject {
     let n = service["toolCount"].number
     let count = granted(service.id).count
     if technical { return service.id + " · " + service.text("transport").uppercased() }
-    return "\(n) tool\(n==1 ? "":"s") · \(count) agent\(count==1 ? "":"s")"
+    return "\(n) tool\(n==1 ? "":"s") · \(count) client\(count==1 ? "":"s")"
   }
   func go(_ page: Page) {
     history.removeAll()
     localFilter = ""
+    recentClients = false
     show(.page(page))
   }
   func open(_ next: Route) {
-    if route != next {
+    if route == next && next.isRecord && !searching { return }
+    // Moving between siblings in a split view should take one Back to return.
+    let peer = route.isRecord && next.isRecord && page == next.page && !searching
+    if route != next && !peer {
       if history.count >= 32 { history.removeFirst() }
       history.append(
         Location(
-          route: route, query: query, selection: selection, expanded: expanded,
-          onlyIssues: onlyIssues))
+          route: route, query: query, selection: selection, filter: localFilter,
+          toolFilter: toolFilter,
+          expanded: expanded, onlyIssues: onlyIssues, recentClients: recentClients))
+    }
+    if page != next.page || searching {
+      localFilter = ""
+      recentClients = false
     }
     show(next)
   }
@@ -274,21 +342,32 @@ final class Workspace: ObservableObject {
       return
     }
     show(previous.route)
+    localFilter = previous.filter
+    toolFilter = previous.toolFilter
+    recentClients = previous.recentClients
     onlyIssues = previous.onlyIssues
     expanded = previous.expanded
     query = previous.query
     selection = previous.selection
     focusSearch = searching
   }
-  func filterConnections() {
-    if inspecting != nil {
+  func filterCatalog(_ text: String) {
+    localFilter = text
+    if route.isRecord {
+      if history.last?.route == .page(page) { history.removeLast() }
       let issues = onlyIssues
-      history.removeAll()
-      show(.page(.connections))
+      show(.page(page))
       onlyIssues = issues
     }
+    connectionCheck = nil
+    toolFilter = ""
     expanded = nil
-    selection = visible.first?.id ?? ""
+    switch page {
+    case .connections: selection = visible.first?.id ?? ""
+    case .skills: selection = visibleSkills.first?.id ?? ""
+    case .agents: selection = recentClients ? "" : visibleClients.first?.id ?? ""
+    default: break
+    }
   }
   private func show(_ next: Route) {
     cancelReads()
@@ -300,6 +379,8 @@ final class Workspace: ObservableObject {
     if case .service = next {} else { onlyIssues = false }
     toolFilter = ""
     iconQuery = ""
+    clearIconDraft()
+    connectionCheck = nil
     detail = Record()
     expanded = nil
     selection = ""
@@ -310,17 +391,23 @@ final class Workspace: ObservableObject {
     switch next {
     case .page(.developer): loadDesk()
     case .service(let address): selection = address
-    case .skill(let key):
-      guard let skill = skills.first(where: { $0.id == key }) else { return }
-      read("skills", ["key": key, "revision": skill.text("revision")]) { [weak self] v in
-        guard let self,
-          skills.contains(where: {
-            $0.id == key && $0.text("revision") == skill.text("revision")
-          })
-        else { return }
-        detail = v
-      }
+    case .agent(let id):
+      selection = id
+      recentClients = false
+    case .skill(let key): selection = key
     default: break
+    }
+  }
+  func loadSkill(_ skill: Record) {
+    let key = skill.id
+    let version = skill.text("revision")
+    if detail.text("key") == key && detail.text("revision") == version { return }
+    detail = Record()
+    read("skills", ["key": key, "revision": version]) { [weak self] value in
+      guard let self, selectedSkill?.id == key, selectedSkill?.text("revision") == version,
+        value.text("key") == key, value.text("revision") == version
+      else { return }
+      detail = value
     }
   }
   func clear() {
@@ -328,6 +415,10 @@ final class Workspace: ObservableObject {
     snapshot = Record()
     admin = Record()
     result = Record()
+    connectionCheck = nil
+    customIcons = [:]
+    clearIconDraft()
+    recentClients = false
     copySource = Record()
     pairedCatalog = Record()
     pairing = PairingInput()
@@ -479,6 +570,27 @@ final class Workspace: ObservableObject {
     technical = data["technical"].flag
     pending = data["pending"].rows
     services = data["services"].rows
+    if case .panel(.activity(let oldIndex)) = route {
+      // New requests arrive at the beginning of the list. Preserve the chosen
+      // request when its position changes and drop it when it expires.
+      if let index = library["seen"].rows.firstIndex(where: {
+        NSDictionary(dictionary: $0.fields).isEqual(to: result.fields)
+      }) {
+        if index != oldIndex {
+          route = .panel(.activity(index))
+          selection = "observed-\(index)"
+        }
+      } else {
+        result = Record()
+        filterCatalog(localFilter)
+      }
+    }
+    if !paired { customIcons = IconStore.load(services) }
+    if let check = connectionCheck, service(check.address)?["generation"].number != check.generation
+    {
+      connectionCheck = nil
+    }
+    if !toolFilter.isEmpty && (highlighted?["tools"].rows.count ?? 0) <= 5 { toolFilter = "" }
     skills = data["skills"].rows
     agents = data["agents"].rows
     attention = services.filter(\.needsAttention)
@@ -512,7 +624,8 @@ final class Workspace: ObservableObject {
   // Reads can overlap a home refresh or a write. Only the latest request
   // for an operation on the current screen may update its details.
   func read(
-    _ op: String, _ body: [String: Any] = [:], done: @escaping (Record) -> Void
+    _ op: String, _ body: [String: Any] = [:], onFailure: ((String) -> Void)? = nil,
+    done: @escaping (Record) -> Void
   ) {
     let context = epoch
     let screen = route
@@ -528,7 +641,11 @@ final class Workspace: ObservableObject {
         done(reply)
       } catch {
         guard let self, !Task.isCancelled, context == epoch, route == screen else { return }
-        self.error = error.localizedDescription
+        if let onFailure {
+          onFailure(error.localizedDescription)
+        } else {
+          self.error = error.localizedDescription
+        }
       }
     }
   }

@@ -21,17 +21,6 @@ extension Workspace {
       open(.setup(5))
     }
   }
-  func testConnection(_ s: Record) {
-    var payload: [String: Any] = ["action": "probe", "address": s.id]
-    if s["generation"].present { payload["generation"] = s["generation"].value }
-    let current = route
-    perform("library", payload, reload: false) { [weak self] data in
-      guard let self, route == current, data.text("address") == s.id else { return }
-      result = data
-      record("Connection tested", s.title + " · " + String(data["toolCount"].number) + " tools")
-      open(.panel(.probe(s.id)))
-    }
-  }
   func saveIcon(_ icon: String, address: String) {
     guard let selected = service(address) else {
       error = "Reopen the selected service."
@@ -41,8 +30,12 @@ extension Workspace {
     perform("library", ["action": "icon", "address": address, "icon": icon, "expected": expected]) {
       [weak self] _ in
       guard let self, route == .panel(.icon(address)) else { return }
-      back()
-      status = "Icon updated"
+      do {
+        try IconStore.save(nil, address: address)
+        customIcons[address] = nil
+        back()
+        status = "Icon updated"
+      } catch { iconDraft.error = "Couldn’t remove the custom image on this Mac." }
     }
   }
   func saveSkill() {
@@ -100,6 +93,7 @@ struct ProviderShortcut: View {
 
 struct Starter: View {
   @ObservedObject var m: Workspace
+  @State private var explain = false
   var body: some View {
     VStack(spacing: 19) {
       if m.paired {
@@ -137,7 +131,18 @@ struct Starter: View {
           }.controlSize(.large).controlID("paste-address")
           Button("All services") { m.beginSetup() }.controlSize(.large).controlID("start-setup")
         }
-        Button("How does Link work?") { m.go(.settings) }.buttonStyle(.link)
+        Button("How does Link work?") { explain.toggle() }.buttonStyle(.link)
+          .popover(isPresented: $explain) {
+            VStack(alignment: .leading, spacing: 9) {
+              Text("How Link works").font(.headline)
+              Text(
+                "Add a service and sign in if needed. Test connection checks the tool list without running a tool."
+              )
+              Text(
+                "Set access for the connection or individual tools. Then choose a client to use them."
+              )
+            }.padding(18).frame(width: 295).fixedSize(horizontal: false, vertical: true)
+          }
       }
     }.frame(maxWidth: 680).padding(.top, 36).frame(maxWidth: .infinity)
   }
@@ -150,7 +155,7 @@ struct SaveProvider: View {
     let dynamic = p.text("registration") == "dynamic"
     Heading("Review connection", "Save and test the service directly in Link.")
     HStack(spacing: 14) {
-      ProductMark(id: MarkBook.recognize(server), size: 45)
+      ProductMark(id: MarkBook.recognize(server), size: 45, name: m.setup.service)
       Text(m.setup.service).font(.title2.bold())
     }
     Facts(
@@ -181,7 +186,6 @@ struct SaveProvider: View {
         Button(dynamic ? "Register & save" : "Save connection") { m.saveConnection() }
           .buttonStyle(.borderedProminent).controlID("save-connection")
         Button("Client setup…") { m.open(.setup(2)) }.controlID("optional-client")
-        Button("Go back") { m.back() }
       }.disabled(m.busy).controlSize(.large)
     }
   }
@@ -192,7 +196,7 @@ struct SavedProvider: View {
     Heading("Connection saved", "You can use this service without setting up a client.")
     if let s = m.service(m.setup.saved.text("address")) {
       HStack(spacing: 14) {
-        ProductMark(id: s.mark, size: 45)
+        ProductMark(id: s.mark, size: 45, name: s.title, custom: m.customIcons[s.id])
         Text(s.title).font(.title2.bold())
       }
       Facts("", [("Status", s.connectionState), ("Available tools", String(s.availableCount))])
@@ -207,12 +211,12 @@ struct SavedProvider: View {
             m.renew(s, mode: "browser")
           }.buttonStyle(.borderedProminent).controlID("sign-in-saved")
         } else {
-          Button("Test connection") { m.testConnection(s) }.buttonStyle(.borderedProminent)
-            .controlID("test-saved")
+          TestConnectionButton(m: m, service: s, identifier: "test-saved")
         }
-        Button("View connection") { m.open(.service(s.id)) }
+        Button("View connection") { m.open(.service(s.id)) }.controlID("view-saved")
         Button("Done") { m.go(.connections) }
-      }.controlSize(.large).disabled(m.busy)
+      }.buttonStyle(QuietAction()).disabled(m.busy)
+      ConnectionResult(m: m, service: s)
     } else {
       Button("Reload") { m.refresh() }
     }
@@ -225,61 +229,14 @@ struct LibraryView: View {
   var body: some View {
     switch panel {
     case .manual: ManualSetup(m: m)
-    case .guides: guides
-    case .activity: observed
+    case .activity: ObservedClient(event: m.result)
     case .icon(let id): MarkPicker(m: m, address: id)
     case .newSkill: createSkill
     case .pair: PairWorkspace(m: m)
-    case .probe(let id): probe(id)
-    case .access(let id): access(id)
     case .licenses: licenses
     case .administration: TeamAdministration(m: m)
     case .sharedCopy(let key): ShareInstructions(m: m, key: key)
     case .together(let name): CombinedCatalog(m: m, alias: name)
-    }
-  }
-  private var guides: some View {
-    Group {
-      Heading(
-        "Setup guides",
-        "Review a configuration plan for a compatible app. No file changes until you confirm.")
-      Button("Any MCP client") { m.open(.panel(.manual)) }
-      Cluster(title: "Setup shortcuts") {
-        ForEach(m.agents) { client in
-          IdentityRow(
-            icon: MarkBook.client(client.id), title: client.title,
-            detail: client["conflict"].flag
-              ? "Review the existing entry before connecting." : "Use a scoped Link configuration.",
-            caption: client["active"].flag ? "Configured" : "Setup", fallback: "display"
-          ) {
-            if client["active"].flag {
-              m.open(.agent(client.id))
-            } else {
-              m.setup = Setup()
-              m.setup.agent = client.id
-              m.setup.agentName = client.title
-              m.open(.setup(1))
-            }
-          }.controlID("guide-" + client.id)
-          if client.id != m.agents.last?.id { Divider() }
-        }
-      }
-    }
-  }
-  private var observed: some View {
-    let r = m.result
-    return VStack(alignment: .leading, spacing: 16) {
-      Heading(
-        r.text("name", "Unknown client"),
-        "Client information is self-reported. It cannot grant access.")
-      Facts(
-        "Recent request",
-        [
-          ("Request", r.text("operation")), ("Transport", r.text("transport")),
-          ("Version", r.text("version")), ("When", seenTime(r)),
-          ("Signed in as", r.text("subject", "Local")), ("Profile", r.text("profile", "Default")),
-          ("Device", r.text("device")),
-        ])
     }
   }
   @ViewBuilder private var createSkill: some View {
@@ -297,50 +254,6 @@ struct LibraryView: View {
           m.busy || m.draftName.isEmpty || m.draftInstructions.isEmpty || m.draftDescription.isEmpty
         )
         .buttonStyle(.borderedProminent).controlSize(.large).controlID("save-skill")
-    }
-  }
-  @ViewBuilder func probe(_ id: String) -> some View {
-    if let s = m.service(id), m.result.text("address") == id {
-      Heading("Connection test", s.title + " · " + s.providerIdentity)
-      Facts(
-        "",
-        [
-          ("Discovery", "Passed"), ("Run by", "Link’s built-in check"),
-          ("External clients required", "None"),
-        ])
-      if m.result["firstDiscovery"].flag {
-        Text("This list is a preview. Choose Refresh tools on the connection to save it.")
-          .foregroundStyle(.secondary)
-      }
-      Cluster(title: m.result["firstDiscovery"].flag ? "Discovered tools" : "Available tools") {
-        ForEach(m.result["tools"].rows) { tool in
-          HStack {
-            Image(systemName: "checkmark.circle")
-            Text(titleForTool(tool.text("name")))
-            Spacer()
-            PolicyPill(mode: tool.text("policy"))
-          }.padding(13)
-        }
-      }
-      Text("No tool was executed. This check does not count as client activity.").foregroundStyle(
-        .secondary)
-      HStack {
-        Button("Done") { m.go(.connections) }.controlID("probe-done")
-        Button("View connection") { m.open(.service(id)) }
-        Button("Client setup") { m.go(.agents) }
-      }.controlSize(.large)
-    } else {
-      Text("This connection changed. Run the check again.")
-    }
-  }
-  @ViewBuilder func access(_ id: String) -> some View {
-    if let s = m.service(id) {
-      Heading("Test access", s.title + " · " + s.providerIdentity)
-      Text(
-        "These are Link’s effective permissions. Your provider and profile may restrict them further."
-      )
-      Button("Check provider access") { m.testConnection(s) }.disabled(s.loginNeeded || m.busy)
-      ForEach(s["tools"].rows) { t in ToolRow(m: m, s: s, t: t).equatable() }
     }
   }
   @ViewBuilder private var licenses: some View {
@@ -384,47 +297,17 @@ struct ManualSetup: View {
     if manual["available"].flag {
       Text("Standard input and output · stdio").font(.headline)
       CodeBlock(text: json)
-      Button("Copy stdio configuration") { m.copy(json) }.controlID("copy-stdio")
+      Button("Copy stdio configuration") { m.copy(json) }.buttonStyle(QuietAction()).controlID(
+        "copy-stdio")
     }
     if let url = manual["url"].value as? String {
       Text("Streamable HTTP").font(.headline)
       Text(url).textSelection(.enabled).font(.body.monospaced())
-      Button("Copy HTTP address") { m.copy(url) }.controlID("copy-http")
+      Button("Copy HTTP address") { m.copy(url) }.buttonStyle(QuietAction()).controlID("copy-http")
     }
     Text(
       "Use a scoped credential in the client’s secure settings. Keep tokens out of URLs. Restart the client and ask it to list Link’s tools."
     ).foregroundStyle(.secondary)
-  }
-}
-struct MarkPicker: View {
-  @ObservedObject var m: Workspace
-  let address: String
-  var body: some View {
-    Heading("Choose an icon", "An icon affects appearance only. All recognition happens offline.")
-    TextField("Find an icon", text: $m.iconQuery).textFieldStyle(.roundedBorder)
-    HStack {
-      Button("Automatic") { m.saveIcon("auto", address: address) }
-      Button("Generic") { m.saveIcon("generic", address: address) }
-    }
-    LazyVGrid(columns: [GridItem(.adaptive(minimum: 114), spacing: 10)], spacing: 10) {
-      ForEach(
-        MarkBook.index["names"].fields.keys.sorted().filter { key in
-          m.iconQuery.isEmpty
-            || MarkBook.index["names"].text(key).localizedCaseInsensitiveContains(m.iconQuery)
-        }, id: \.self
-      ) { key in
-        Button {
-          m.saveIcon(key, address: address)
-        } label: {
-          VStack(spacing: 7) {
-            ProductMark(id: key, size: 32)
-            Text(MarkBook.index["names"].text(key)).lineLimit(1)
-          }
-          .frame(maxWidth: .infinity, minHeight: 80).contentShape(Rectangle())
-          .background(panelFill, in: RoundedRectangle(cornerRadius: 10))
-        }.buttonStyle(.plain).controlID("icon-" + key)
-      }
-    }.disabled(m.busy)
   }
 }
 struct PairWorkspace: View {

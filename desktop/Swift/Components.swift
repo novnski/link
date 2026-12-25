@@ -118,14 +118,6 @@ struct JSONEditor: View {
     }
   }
 }
-func serviceIcon(_ id: String) -> (String, Color) {
-  switch id.lowercased() {
-  case "github": return ("chevron.left.forwardslash.chevron.right", .indigo)
-  case "slack": return ("bubble.left.and.bubble.right.fill", .orange)
-  case "linear": return ("line.3.horizontal.decrease.circle.fill", .blue)
-  default: return ("link", .blue)
-  }
-}
 extension View {
   @ViewBuilder func controlID(_ name: String) -> some View {
     #if LINK_JOURNEY
@@ -161,5 +153,80 @@ struct QuietAction: ButtonStyle {
       )
       .overlay(shape.strokeBorder(.primary.opacity(stroke), lineWidth: 1)).contentShape(shape)
       .opacity(enabled ? 1 : 0.5)
+  }
+}
+
+func matchesTerms(_ query: String, _ fields: [String]) -> Bool {
+  let terms = query.split(whereSeparator: \.isWhitespace)
+  if terms.isEmpty { return true }
+  let text = fields.joined(separator: " ")
+  return terms.allSatisfy { text.localizedCaseInsensitiveContains(String($0)) }
+}
+
+struct ListSearch: View {
+  let prompt: String
+  @Binding var text: String
+  @FocusState private var focused: Bool
+  var body: some View {
+    HStack(spacing: 7) {
+      Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+      TextField(prompt, text: $text).textFieldStyle(.plain).focused($focused)
+        .accessibilityLabel(prompt)
+      if !text.isEmpty {
+        Button {
+          text = ""
+          focused = true
+        } label: {
+          Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+        }.buttonStyle(.plain).accessibilityLabel("Clear search")
+      }
+    }.font(.system(size: 13)).padding(.horizontal, 9).frame(height: 31)
+      .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7))
+      .overlay(
+        RoundedRectangle(cornerRadius: 7).strokeBorder(
+          focused ? Color.accentColor : .primary.opacity(0.12), lineWidth: focused ? 2 : 1))
+  }
+}
+
+struct PaneHeader: View {
+  let title: String
+  var caption = ""
+  var body: some View {
+    HStack(alignment: .firstTextBaseline) {
+      Text(title).font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
+      Spacer(minLength: 6)
+      if !caption.isEmpty { Text(caption).foregroundStyle(.secondary).font(.callout) }
+    }.frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+struct EmptyPane: View {
+  let symbol: String
+  let title: String
+  var message = ""
+  var body: some View {
+    VStack(spacing: 9) {
+      Image(systemName: symbol).font(.system(size: 25)).foregroundStyle(.secondary)
+      Text(title).font(.headline)
+      if !message.isEmpty {
+        Text(message).foregroundStyle(.secondary).font(.callout)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }.multilineTextAlignment(.center).padding(22).frame(maxWidth: .infinity)
+  }
+}
+
+struct DetailFacts: View {
+  let items: [(String, String)]
+  var body: some View {
+    Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 7) {
+      ForEach(Array(items.filter { !$0.1.isEmpty }.enumerated()), id: \.offset) { _, row in
+        GridRow(alignment: .firstTextBaseline) {
+          Text(row.0).foregroundStyle(.secondary)
+          Text(row.1).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+      }
+    }.font(.callout).frame(maxWidth: .infinity, alignment: .leading)
   }
 }

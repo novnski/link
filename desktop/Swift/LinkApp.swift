@@ -48,6 +48,9 @@ struct LinkDesktop: App {
     .defaultSize(width: 1046, height: 676)
     .commands {
       SidebarCommands()
+      CommandGroup(replacing: .appSettings) {
+        Button("Settings…") { workspace.go(.settings) }.keyboardShortcut(",")
+      }
       CommandMenu("Link Workspace") {
         ForEach(Array(Page.allCases.prefix(7)), id: \.self) { page in
           Button(page.rawValue) { workspace.go(page) }
@@ -63,10 +66,14 @@ struct LinkDesktop: App {
         Button("Copy selected path or schema") { _ = workspace.key("cmd-shift-c") }
           .keyboardShortcut("c", modifiers: [.command, .shift])
         Divider()
-        Button("Developer Tools") { workspace.go(.developer) }
-        Button(workspace.paired ? "Open browser console" : "Link Workspace") {
-          _ = workspace.key("cmd-j")
-        }.keyboardShortcut("j")
+        if workspace.paired {
+          Button("Open browser console") { workspace.openConsole() }.keyboardShortcut("j")
+          Button("Developer Tools") { workspace.go(.developer) }
+        } else {
+          Button("Developer Tools") { workspace.go(.developer) }.keyboardShortcut("j")
+        }
+        Button("Copy gateway URL") { workspace.copy(workspace.endpoint) }
+          .disabled(workspace.endpoint.isEmpty)
       }
     }
   }
@@ -98,7 +105,7 @@ struct WorkspaceView: View {
             .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
         }
       }
-      .foregroundStyle(.primary).padding(.horizontal, 11).frame(minHeight: 36)
+      .foregroundStyle(.primary).padding(.horizontal, 11).frame(minHeight: shortWindow ? 28 : 34)
       .background(.primary.opacity(active ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 7))
       .contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
@@ -109,6 +116,7 @@ struct WorkspaceView: View {
     NavigationSplitView {
       List {
         Section {
+          destination(.home)
           destination(.connections)
           destination(.skills)
           destination(.agents)
@@ -124,7 +132,7 @@ struct WorkspaceView: View {
             .bottom, shortWindow ? 0 : 6)
         }
       }.listStyle(.sidebar)
-        .safeAreaInset(edge: .top, spacing: shortWindow ? 1 : 24) { workspaceMenu }
+        .safeAreaInset(edge: .top, spacing: shortWindow ? 0 : 12) { workspaceMenu }
         .safeAreaInset(edge: .bottom) { sidebarFooter }
         .background(
           GeometryReader { g in
@@ -150,7 +158,7 @@ struct WorkspaceView: View {
             ToolbarItem(placement: .navigation) { backButton }
           }
           ToolbarItem(placement: .primaryAction) {
-            if m.page == .connections && !m.services.isEmpty {
+            if m.page == .connections && m.showsCatalog {
               Button {
                 m.beginSetup()
               } label: {
@@ -158,21 +166,6 @@ struct WorkspaceView: View {
               }.accessibilityLabel("Add connection").help("Add connection").controlID(
                 "add-connection")
             }
-          }
-          ToolbarItem(placement: .primaryAction) {
-            Menu {
-              Button("Overview") { m.go(.home) }
-              Button("Reload") { m.refresh() }
-              Button("Developer Tools") { m.go(.developer) }
-              if m.paired { Button("Open browser console") { m.openConsole() } }
-              Divider()
-              if !m.endpoint.isEmpty { Button("Copy gateway URL") { m.copy(m.endpoint) } }
-              Picker("Appearance", selection: $m.theme) {
-                ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
-              }
-            } label: {
-              Label("Help and options", systemImage: "questionmark.circle")
-            }.help("Workspace options")
           }
         }
         .searchable(text: $m.query, placement: .toolbar, prompt: "Find anything")
@@ -304,7 +297,7 @@ struct WorkspaceView: View {
         .overlay {
           ScrollViewReader { proxy in
             ScrollView {
-              VStack(alignment: .leading, spacing: 24) {
+              VStack(alignment: .leading, spacing: 19) {
                 statusBanners
                 if m.loading {
                   ProgressView("Opening workspace…")
@@ -318,7 +311,7 @@ struct WorkspaceView: View {
                 } else {
                   SearchResults(m: m)
                 }
-              }.frame(maxWidth: 760, alignment: .leading).padding(.horizontal, 36).padding(.top, 24)
+              }.frame(maxWidth: 760, alignment: .leading).padding(.horizontal, 26).padding(.top, 24)
                 .padding(.bottom, 32).frame(maxWidth: .infinity)
             }.onChange(of: m.selection) { id in
               if m.searching && !id.isEmpty { proxy.scrollTo(id) }
@@ -333,11 +326,11 @@ struct WorkspaceView: View {
   private var detail: some View {
     ScrollViewReader { proxy in
       ScrollView {
-        VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: 19) {
           statusBanners
           if m.loading {
             ProgressView("Opening workspace…")
-          } else if !m.online {
+          } else if !m.online && m.route != .page(.settings) {
             Heading(
               "Gateway unavailable",
               "Check the selected workspace. Link will reconnect without resubmitting actions.")
@@ -347,7 +340,7 @@ struct WorkspaceView: View {
           } else {
             destination
           }
-        }.frame(maxWidth: 760, alignment: .leading).padding(.horizontal, 36).padding(.top, 24)
+        }.frame(maxWidth: 760, alignment: .leading).padding(.horizontal, 26).padding(.top, 24)
           .padding(.bottom, 32).frame(maxWidth: .infinity)
       }.id(m.routeID)
         .onChange(of: m.selection) { id in if !id.isEmpty { proxy.scrollTo(id) } }
@@ -357,16 +350,13 @@ struct WorkspaceView: View {
     switch m.route {
     case .page(.home): HomeView(m: m)
     case .page(.connections): Starter(m: m)
-    case .page(.skills): SkillsView(m: m)
-    case .page(.agents): AgentsView(m: m)
+    case .page(.skills), .page(.agents), .skill, .agent: CatalogSplit(m: m)
     case .page(.approvals): ApprovalsView(m: m)
     case .page(.activity): ActivityView(m: m)
     case .page(.settings): SettingsView(m: m)
     case .page(.developer): DeveloperView(m: m)
     case .service(let id): ServiceView(m: m, id: id).equatable()
     case .review(let id): ReviewView(m: m, id: id)
-    case .skill(let id): SkillView(m: m, id: id)
-    case .agent(let id): AgentView(m: m, id: id)
     case .event(let id): EventView(m: m, id: id)
     case .setup(let step): SetupView(m: m, step: step)
     case .panel(let panel): LibraryView(m: m, panel: panel)

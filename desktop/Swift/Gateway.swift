@@ -33,7 +33,17 @@ struct Record: Identifiable {
     return String(decoding: data, as: UTF8.self)
   }
   var requirementKey: String { text("scope") + "/" + text("name") }
-  var title: String { text("label", text("name", text("path", text("slug")))) }
+  var title: String {
+    let name = text("label", text("name", text("path", text("slug"))))
+    // The gateway appends the process scope for text clients. The desktop
+    // exposes it separately alongside transport and profile.
+    let scope = text("scope")
+    let suffix = " · " + scope
+    if !scope.isEmpty, self["integration"].present, name.hasSuffix(suffix) {
+      return String(name.dropLast(suffix.count))
+    }
+    return name
+  }
   var needsAttention: Bool {
     ["expired", "failed", "sign_in_required", "waiting_for_browser", "exchanging", "refreshing"]
       .contains(
@@ -62,6 +72,10 @@ struct Gateway {
   private let executable: URL
   private let profile: URL
   let target: String
+  static var dataDirectory: String {
+    ProcessInfo.processInfo.environment["LINK_DATA_DIR"]
+      ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".link").path
+  }
 
   init(target: String) throws {
     let env = ProcessInfo.processInfo.environment
@@ -75,9 +89,7 @@ struct Gateway {
     } else {
       throw GatewayError("Install the matching Link.app package with its CLI.")
     }
-    let root =
-      env["LINK_DATA_DIR"]
-      ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".link").path
+    let root = Self.dataDirectory
     guard root.hasPrefix("/"), !target.isEmpty, !target.hasPrefix("-") else {
       throw GatewayError("Invalid gateway selection.")
     }

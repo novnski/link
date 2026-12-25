@@ -38,7 +38,7 @@ extension Workspace {
       for t in s["tools"].rows {
         let path = t.id
         let name = t.text("name", path)
-        let title = titles[name] ?? titleForTool(name)
+        let title = titles[name] ?? labelForTool(name)
         titles[name] = title
         append(
           SearchHit(
@@ -50,13 +50,13 @@ extension Workspace {
     for s in skills {
       append(
         SearchHit(
-          id: s.id, title: s.title, note: s.text("description"), kind: "Skill",
+          id: s.id, title: s.skillTitle, note: s.text("description"), kind: "Skill",
           icon: Page.skills.icon, tint: .purple, route: .skill(s.id)), s.id)
     }
-    for c in connected {
+    for c in agents {
       append(
         SearchHit(
-          id: "agent:" + c.id, title: c.title, note: "Manage access", kind: "Agent", icon: "cpu",
+          id: "client:" + c.id, title: c.title, note: c.clientState, kind: "Client", icon: "cpu",
           tint: .blue, route: .agent(c.id)))
     }
     for p in Page.allCases {
@@ -136,7 +136,8 @@ extension Workspace {
     }
   }
   func refreshTools(_ s: Record) {
-    guard !paired else { return }
+    guard !paired, !busy else { return }
+    connectionCheck = nil
     perform("refresh", ["address": s.id]) { [weak self] _ in self?.status = "Tools refreshed" }
   }
   func ask(_ r: Record, action: String = "accept", scope: String = "once") {
@@ -271,7 +272,7 @@ extension Workspace {
         setup.preview = Record()
         go(.home)
         open(.service(setup.resumeAddress))
-        status = "Sign in before connecting your agent."
+        status = "Sign in before connecting your client."
         return
       }
       guard reply["verified"].flag else {

@@ -67,6 +67,9 @@ def check_text(text):
 
 
 class Provider(http.server.BaseHTTPRequestHandler):
+    extra_tools = 0
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="360" height="240"><rect width="360" height="240" fill="#4285f4"/></svg>'
+
     def log_message(self, *args):
         pass
 
@@ -79,6 +82,32 @@ class Provider(http.server.BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def do_GET(self):
+        if self.path.startswith("/art/") or self.path in ("/", "/favicon.ico"):
+            assert not self.headers.get("Authorization") and not self.headers.get(
+                "Cookie"
+            )
+            if self.path == "/":
+                payload, mime = b"<html><head></head></html>", "text/html"
+            elif self.path == "/art/site":
+                payload = b'<html><head><link href="mark.png" rel="icon"></head></html>'
+                mime = "text/html"
+            elif self.path == "/art/mark.svg":
+                payload = self.svg
+                mime = "image/svg+xml"
+            elif self.path in ("/art/mark.png", "/favicon.ico"):
+                payload = (
+                    Path(__file__).resolve().parents[1] / "assets/link.png"
+                ).read_bytes()
+                mime = "image/png"
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if self.path == "/resource-protected":
             return self.respond(
                 {"resource": base + "/protected", "authorization_servers": [base]}
@@ -172,6 +201,16 @@ class Provider(http.server.BaseHTTPRequestHandler):
             },
             "tools/call": {"content": [{"type": "text", "text": "stored"}]},
         }.get(method, {})
+        if method == "tools/list":
+            for i in range(self.extra_tools):
+                result["tools"].append(
+                    {
+                        "name": f"listReports{i}",
+                        "description": "List synthetic reports",
+                        "inputSchema": {"type": "object"},
+                        "annotations": {"readOnlyHint": True},
+                    }
+                )
         data = json.dumps(
             {"jsonrpc": "2.0", "id": message.get("id"), "result": result}
         ).encode()
@@ -384,16 +423,17 @@ def browser_consent(h, view):
     prior = calls.count("tools/list"), calls.count("tools/call")
     view.act(press="test-connection")
     view.shot("first-catalog")
+    controls = view.act(layout=["connection-test-passed", "refresh-tools"])["layout"]
     require(
         "first sign-in can test an uncached provider without changing its catalog",
-        calls.count("tools/list") > prior[0]
+        len(controls) == 2
+        and calls.count("tools/list") > prior[0]
         and calls.count("tools/call") == prior[1]
         and any(
             x["label"] == "Slack" and x["toolCount"] == 0
             for x in h.admin("/v1/tui")["servers"]
         ),
     )
-    view.act(key="escape")
     view.act(press="refresh-tools")
     require(
         "native refresh discovered two tools",
@@ -430,14 +470,74 @@ def local(h, base):
         before = calls.count("tools/list")
         view.act(press="test-saved")
         view.shot("probe")
+        result = view.act(layout=["test-saved", "connection-test-passed"])["layout"]
         require(
             "built-in discovery goes to provider with no client",
-            not path.exists()
+            len(result) == 2
+            and not path.exists()
             and calls.count("tools/list") > before
             and "tools/call" not in calls
             and not h.admin("/v1/tui")["library"]["seen"],
         )
-        view.act(press="probe-done")
+        view.act(press="view-saved")
+        try:
+            Provider.extra_tools = 3
+            view.act(press="test-connection")
+            require(
+                "changed catalog warns inline without replacing the connection",
+                len(
+                    view.act(layout=["test-connection", "connection-test-failed"])[
+                        "layout"
+                    ]
+                )
+                == 2,
+            )
+            view.shot("test-failed")
+            view.act(press="refresh-tools")
+            require(
+                "five tools need no search field",
+                not view.act(layout=["tool-filter"])["layout"],
+            )
+            Provider.extra_tools = 4
+            view.act(press="refresh-tools")
+            require(
+                "six tools expose search",
+                "tool-filter" in view.act(layout=["tool-filter"])["layout"],
+            )
+            view.act(toolFilter="reports 3")
+            view.act(press="test-connection")
+            visible = view.act(
+                layout=[
+                    "connection-test-passed",
+                    "tool-filter",
+                    "inspect-tools.github.user.default.listReports3",
+                    "inspect-tools.github.user.default.findIssues",
+                ]
+            )["layout"]
+            require(
+                "successful retry keeps friendly tool filter and result in place",
+                len(visible) == 3
+                and "inspect-tools.github.user.default.findIssues" not in visible
+                and "tools/call" not in calls,
+            )
+            view.shot("test-filtered")
+        finally:
+            Provider.extra_tools = 0
+        refreshed = view.act(press="refresh-tools")
+        view.shot("smaller-catalog")
+        require(
+            "refresh restores the two source tools",
+            h.admin("/v1/tui")["servers"][0]["toolCount"] == 2
+            and refreshed["toolFilterEmpty"]
+            and refreshed["status"] == "Tools refreshed",
+        )
+        require(
+            "shrinking the catalog clears an obsolete filter",
+            "inspect-tools.github.user.default.findIssues"
+            in view.act(layout=["inspect-tools.github.user.default.findIssues"])[
+                "layout"
+            ],
+        )
         view.act(key="3")
         view.act(press="new-skill")
         view.act(
@@ -464,15 +564,55 @@ def local(h, base):
         view.act(key="2")
         view.act(press="service-tools.github.user.default")
         view.act(press="change-icon")
+        view.shot("icon-picker")
+        view.act(iconURL=base + "/art/unknown")
+        view.act(press="preview-url")
+        require(
+            "bad icon can be corrected",
+            "icon-error" in view.act(layout=["icon-error"])["layout"],
+        )
+        for source in ["/art/mark.png", "/art/mark.svg", "/art/site", "/mcp"]:
+            view.act(iconURL=base + source)
+            view.act(press="preview-url")
+            require(
+                "icon preview from " + source,
+                "apply-icon" in view.act(layout=["apply-icon"])["layout"],
+            )
+        view.shot("icon-preview")
+        view.act(press="apply-icon")
+        icons = list((h.data / "desktop-icons").glob("*.png"))
+        require(
+            "chosen icon stored as one compact PNG",
+            len(icons) == 1
+            and icons[0].stat().st_size < 65536
+            and icons[0].read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+            and int.from_bytes(icons[0].read_bytes()[16:20], "big") == 96,
+        )
+        prior_icon = icons[0].read_bytes()
+        view.shot("icon-applied")
+        view.act(press="change-icon")
+        local_icon = h.root / "icon.svg"
+        local_icon.write_bytes(Provider.svg)
+        view.act(iconFile=str(local_icon))
+        view.act(press="apply-icon")
+        replaced = icons[0].read_bytes()
+        require(
+            "local icon import replaces the same file and preserves the aspect ratio",
+            replaced != prior_icon
+            and int.from_bytes(replaced[16:20], "big") == 96
+            and int.from_bytes(replaced[20:24], "big") == 64,
+        )
+        view.act(press="change-icon")
         view.act(iconQuery="GitHub")
         view.act(press="icon-github")
         require(
             "native icon selection saved",
-            h.admin("/v1/tui")["servers"][0]["brand"] == "github",
+            h.admin("/v1/tui")["servers"][0]["brand"] == "github"
+            and not icons[0].exists(),
         )
         view.act(key="4")
-        view.act(press="setup-guides")
-        view.act(press="guide-codex")
+        view.act(press="client-codex")
+        view.act(press="configure-codex")
         view.act(press="existing-tools.github.user.default")
         view.act(waitFor="Connections")
         view.shot("test")
@@ -522,6 +662,7 @@ def local(h, base):
             "real client activity follows optional setup",
             view.act(press="nav-clients")["observedCount"] == 2,
         )
+        view.act(press="recent-clients")
         view.shot("recent-clients")
         require(
             "unknown client stays unnamed",
@@ -534,6 +675,27 @@ def local(h, base):
             known["hasReportedName"] and known["observedMark"] == "claudecode",
         )
         view.shot("client-info")
+        h.admin(
+            "/mcp",
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "Cursor", "version": "1.2"},
+                },
+            },
+            raw=True,
+        )
+        moved = view.act(key="cmd-r")
+        require(
+            "incoming activity keeps the selected request in view",
+            moved["observedCount"] == 3
+            and moved["selected"] == "observed-2"
+            and moved["observedMark"] == "claudecode",
+        )
         view.close()
     h.admin(
         "/api/gateway/manage",
@@ -664,12 +826,12 @@ def local(h, base):
                 "use-link",
                 "refresh-tools",
                 "change-icon",
+                "default-access",
+                "technical-details",
                 "inspect-tools.github.user.default.findIssues",
             ]
         )["layout"]
-        buttons = [
-            frames[k] for k in ("test-connection", "refresh-tools", "change-icon")
-        ]
+        buttons = [frames[k] for k in ("test-connection", "use-link", "refresh-tools")]
         centers = [y + h / 2 for _, y, _, h in buttons]
         require(
             "native control baseline and list alignment",
@@ -681,12 +843,12 @@ def local(h, base):
             <= 1,
         )
         require(
-            "consistent native gutters, 58-point rows and stable navigation",
+            "consistent native gutters, aligned rows and stable navigation",
             all(
                 abs(frames[k][0] - frames[previous][0] - frames[previous][2] - 8) <= 0.5
                 for previous, k in zip(
-                    ("test-connection", "use-link", "refresh-tools"),
-                    ("use-link", "refresh-tools", "change-icon"),
+                    ("test-connection", "use-link"),
+                    ("use-link", "refresh-tools"),
                     strict=True,
                 )
             )
@@ -699,6 +861,14 @@ def local(h, base):
             and all(
                 abs(frames[k][0] - frames["nav-connections"][0]) < 1
                 for k in ("nav-skills", "nav-approvals", "nav-settings")
+            ),
+        )
+        require(
+            "service settings precede tools",
+            all(
+                frames[key][1]
+                < frames["inspect-tools.github.user.default.findIssues"][1]
+                for key in ("default-access", "technical-details")
             ),
         )
         accessibility["geometry"] = frames
@@ -800,6 +970,26 @@ def local(h, base):
         )
         browser_consent(h, view)
         view.act(key="3")
+        view.act(listFilter="no-skill-matches-this")
+        require(
+            "a filter with no matches clears the previous content",
+            not view.act(layout=["copy-skill"])["layout"],
+        )
+        view.act(listFilter="")
+        view.act(press="skill-app/link/app-authoring")
+        view.shot("skill-instructions")
+        view.act(press="toggle-source")
+        view.shot("skill-source")
+        require(
+            "copy preserves the original skill document",
+            "Build a Link App" in view.act(press="copy-skill")["clipboard"],
+        )
+        view.act(press="toggle-source")
+        view.act(listFilter="release")
+        skill = view.act(press="skill-standalone/release-notes")
+        require("filtered skill loads in the split view", skill["hasSkill"])
+        view.act(listFilter="")
+        view.act(press="skill-standalone/release-notes")
         view.shot("skills")
         view.act(press="toggle-skill-standalone/release-notes")
         view.act(confirmDecision=True)
@@ -828,11 +1018,61 @@ def local(h, base):
         view.act(press="skill-standalone/release-notes")
         require("skill detail reads the live instructions", view.act()["hasSkill"])
         view.act(key="4")
+        view.act(listFilter="codex")
+        view.act(press="client-codex")
+        require(
+            "client catalog and selected profile share one window",
+            len(view.act(layout=["client-codex", "disconnect-codex"])["layout"]) == 2,
+        )
+        view.act(listFilter="")
+        view.act(press="client-codex")
         view.shot("agents")
+        require(
+            "down selects the next client", view.act(key="down")["selected"] != "codex"
+        )
+        require(
+            "up restores the configured client",
+            view.act(key="up")["selected"] == "codex",
+        )
+        require(
+            "disconnect opens a confirmation",
+            view.act(press="disconnect-codex")["confirming"],
+        )
+        require(
+            "cancelling client removal leaves the configuration intact",
+            not view.act(cancelDecision=True)["confirming"]
+            and (h.root / ".codex/config.toml").is_file(),
+        )
         view.act(key="6")
         view.shot("activity")
         view.act(key="7")
         view.shot("settings")
+        require(
+            "technical details applied to the current workspace",
+            view.act(press="technical-preference")["technical"],
+        )
+        view.act(key="2")
+        view.shot("technical")
+        view.act(key="7")
+        view.act(press="technical-preference")
+        view.act(press="compact-rows")
+        view.act(press="raw-tool-names")
+        view.act(key="2")
+        compact = view.act(
+            layout=[
+                "service-tools.github.user.default",
+                "service-tools.slack.user.default",
+            ]
+        )["layout"]
+        require(
+            "compact rows change the visible catalog density",
+            compact["service-tools.slack.user.default"][1]
+            - compact["service-tools.github.user.default"][1]
+            < 110,
+        )
+        view.act(key="7")
+        view.act(press="compact-rows")
+        view.act(press="raw-tool-names")
         require(
             "developer keyboard shortcut",
             view.act(key="cmd-j")["page"] == "Developer Tools",
@@ -844,6 +1084,23 @@ def local(h, base):
             print("Measured window", data["width"], data["height"], flush=True)
             if w == 715:
                 view.shot("compact")
+                for key, item, label in [
+                    ("3", "skill-standalone/release-notes", "skill"),
+                    ("4", "client-codex", "client"),
+                ]:
+                    view.act(key=key)
+                    view.act(press=item)
+                    view.shot(label + "-compact")
+                    view.act(key="escape")
+                    require(
+                        label + " returns to its list in a narrow window",
+                        item in view.act(layout=[item])["layout"],
+                    )
+                view.act(key="7")
+                view.shot("settings-compact")
+                view.act(key="cmd-j")
+                view.shot("developer-compact")
+                view.act(key="2")
             require(
                 f"resize {w} × {height}",
                 abs(data["width"] - w) < 5 and abs(data["height"] - height) < 5,
@@ -852,6 +1109,25 @@ def local(h, base):
             "no call replay on navigation, resize or reload",
             calls.count("tools/call") == 1,
         )
+        view.act(key="cmd-,", waitFor="Settings")
+        view.act(press="compact-rows")
+        view.act(press="raw-tool-names")
+        view.act(press="attention-first")
+        view.act(startPage="Skills")
+        view.close()
+    with App(h.root) as view:
+        restored = view.act(waitFor="Skills")
+        require(
+            "launch, list and tool preferences survive restart",
+            restored["compactRows"]
+            and restored["rawToolNames"]
+            and restored["attentionFirst"],
+        )
+        view.act(key="7")
+        view.act(press="compact-rows")
+        view.act(press="raw-tool-names")
+        view.act(press="attention-first")
+        view.act(startPage="Connections")
         view.close()
 
 

@@ -99,7 +99,7 @@ struct ReviewView: View {
           HStack(spacing: 12) {
             choices(p, answer)
             Spacer()
-            Text("You’ll confirm on the next screen.").foregroundStyle(.secondary).font(.callout)
+            Text("You’ll be asked to confirm.").foregroundStyle(.secondary).font(.callout)
           }
           HStack { choices(p, answer) }
         }.controlSize(.large).disabled(m.busy)
