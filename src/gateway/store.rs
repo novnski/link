@@ -339,27 +339,88 @@ impl LinkEngine {
             Ok(row)
         }).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)
     }
+    fn map_saved_tool(r: &rusqlite::Row<'_>) -> rusqlite::Result<DiscoveredTool> {
+        let path: String = r.get(0)?;
+        let name = path.splitn(3, '.').nth(2).unwrap_or_default().to_owned();
+        let input: Option<String> = r.get(3)?;
+        Ok(DiscoveredTool {
+            name,
+            kind: r.get(1)?,
+            description: r.get(2)?,
+            input_schema: input
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or(Value::Null),
+            output_schema: None,
+            has_approval: r.get::<_, String>(4)? != "approve",
+            approval_static: None,
+            annotations: r
+                .get::<_, Option<String>>(5)?
+                .and_then(|m| serde_json::from_str(&m).ok())
+                .unwrap_or_default(),
+        })
+    }
     pub(crate) fn saved_tools(&self, app: &str, detail: bool) -> Result<Vec<DiscoveredTool>> {
         let db = self.db.lock();
         let mut s=db.prepare("SELECT t.path,t.kind,t.description,CASE WHEN ?2 THEN t.input END, t.policy,(SELECT meta FROM tool_ui WHERE path=t.path) FROM effective_gateway_tools t JOIN gateway_connections c ON c.address=t.address WHERE c.app_id=?1 ORDER BY t.path").map_err(err)?;
-        s.query_map(params![app, detail], |r| {
+        s.query_map(params![app, detail], Self::map_saved_tool)
+            .map_err(err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(err)
+    }
+    pub(crate) fn saved_tool(
+        &self,
+        app_id: &str,
+        full_path: &str,
+        detail: bool,
+    ) -> Result<Option<DiscoveredTool>> {
+        let db = self.db.lock();
+        db.query_row(
+            "SELECT t.path,t.kind,t.description,CASE WHEN ?3 THEN t.input END,t.policy,(SELECT meta FROM tool_ui WHERE path=t.path) FROM effective_gateway_tools t JOIN gateway_connections c ON c.address=t.address WHERE c.app_id=?1 AND t.path=?2",
+            params![app_id, full_path, detail],
+            Self::map_saved_tool,
+        )
+        .optional()
+        .map_err(err)
+    }
+    pub(crate) fn saved_tool_paths(&self, app_id: &str) -> Result<Vec<(String, String, Value)>> {
+        let db = self.db.lock();
+        let mut s = db
+            .prepare(
+                "SELECT t.path,t.kind,(SELECT meta FROM tool_ui WHERE path=t.path) FROM effective_gateway_tools t JOIN gateway_connections c ON c.address=t.address WHERE c.app_id=?1 AND NOT EXISTS(SELECT 1 FROM tool_ui u WHERE u.path=t.path AND u.app_only=1) ORDER BY t.path",
+            )
+            .map_err(err)?;
+        s.query_map([app_id], |r| {
             let path: String = r.get(0)?;
             let name = path.splitn(3, '.').nth(2).unwrap_or_default().to_owned();
-            let input: Option<String> = r.get(3)?;
+            let annotations = r
+                .get::<_, Option<String>>(2)?
+                .and_then(|m| serde_json::from_str(&m).ok())
+                .unwrap_or_default();
+            Ok((name, r.get(1)?, annotations))
+        })
+        .map_err(err)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(err)
+    }
+    pub(crate) fn saved_ui_tools(&self, app_id: &str) -> Result<Vec<DiscoveredTool>> {
+        let db = self.db.lock();
+        let mut s = db
+            .prepare(
+                "SELECT t.path,t.kind,t.description,t.policy,u.meta FROM tool_ui u JOIN effective_gateway_tools t ON t.path=u.path JOIN gateway_connections c ON c.address=t.address WHERE c.app_id=?1 ORDER BY t.path",
+            )
+            .map_err(err)?;
+        s.query_map([app_id], |r| {
+            let path: String = r.get(0)?;
+            let name = path.splitn(3, '.').nth(2).unwrap_or_default().to_owned();
             Ok(DiscoveredTool {
                 name,
                 kind: r.get(1)?,
                 description: r.get(2)?,
-                input_schema: input
-                    .and_then(|s| serde_json::from_str(&s).ok())
-                    .unwrap_or(Value::Null),
+                input_schema: Value::Null,
                 output_schema: None,
-                has_approval: r.get::<_, String>(4)? != "approve",
+                has_approval: r.get::<_, String>(3)? != "approve",
                 approval_static: None,
-                annotations: r
-                    .get::<_, Option<String>>(5)?
-                    .and_then(|m| serde_json::from_str(&m).ok())
-                    .unwrap_or_default(),
+                annotations: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(),
             })
         })
         .map_err(err)?
@@ -586,6 +647,172 @@ mod tests {
         assert_eq!(
             policy_for(&rules, "tools.tools.user.default.read", false),
             "ask"
+        );
+    }
+
+    #[tokio::test]
+    async fn saved_point_queries_and_describe_preserve_visibility_and_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine =
+            LinkEngine::open_in_memory(crate::config::Config::load().with_data_dir(dir.path()))
+                .unwrap();
+        let addr = "tools.demo.user.default";
+        let conn = Connection {
+            address: addr.into(),
+            integration: "demo".into(),
+            name: "default".into(),
+            owner: "user".into(),
+            label: "Demo".into(),
+            transport: "http".into(),
+            template: String::new(),
+            provider: "demo".into(),
+            method: None,
+            expires_at: None,
+            renewable: false,
+            reauth: false,
+            receipt: Value::Null,
+            generation: 0,
+        };
+        let now = chrono::Utc::now().to_rfc3339();
+        let app = crate::db::AppRecord {
+            id: "app_demo".into(),
+            slug: "demo".into(),
+            name: "Demo".into(),
+            kind: "saved-mcp".into(),
+            active_deployment: None,
+            head_commit: None,
+            config_json: "{}".into(),
+            requirements_json: "{}".into(),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        engine.db.insert_app(&app).unwrap();
+        {
+            let db = engine.db.lock();
+            db.execute(
+                "INSERT INTO gateway_connections(address,app_id,public,sealed,generation) VALUES(?1,?2,?3,?4,0)",
+                params![addr, app.id, serde_json::to_string(&conn).unwrap(), Vec::<u8>::new()],
+            )
+            .unwrap();
+        }
+        engine
+            .replace_tools(
+                &conn,
+                &[
+                    json!({
+                        "name": "list_items",
+                        "description": "Read items",
+                        "inputSchema": {"type":"object","properties":{"q":{"type":"string"}}},
+                        "annotations": {"readOnlyHint": true}
+                    }),
+                    json!({
+                        "name": "delete_item",
+                        "description": "Delete item",
+                        "inputSchema": {"type":"object","properties":{"id":{"type":"string"}}},
+                        "annotations": {"readOnlyHint": true, "destructiveHint": true}
+                    }),
+                    json!({
+                        "name": "ui_panel",
+                        "description": "UI helper",
+                        "inputSchema": {"type":"object"},
+                        "annotations": {"readOnlyHint": true},
+                        "_meta": {"ui": {"resourceUri": "ui://demo/panel", "visibility": ["app"]}}
+                    }),
+                ],
+            )
+            .unwrap();
+        // Store destructiveHint in tool_ui metadata to verify metadata guard on read-only checks.
+        {
+            let db = engine.db.lock();
+            db.execute(
+                "INSERT OR REPLACE INTO tool_ui(path,meta,app_only) VALUES(?1,?2,0)",
+                params![
+                    format!("{addr}.delete_item"),
+                    json!({"destructiveHint": true}).to_string()
+                ],
+            )
+            .unwrap();
+        }
+
+        let slim = engine
+            .saved_tool(&app.id, &format!("{addr}.list_items"), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(slim.input_schema, Value::Null);
+        let full = engine
+            .saved_tool(&app.id, &format!("{addr}.list_items"), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(full.input_schema["properties"]["q"]["type"], "string");
+        assert!(
+            engine
+                .saved_tool(&app.id, &format!("{addr}.nonexistent"), true)
+                .unwrap()
+                .is_none()
+        );
+
+        let ui = engine.saved_ui_tools(&app.id).unwrap();
+        let ui_names: Vec<_> = ui.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            ui_names,
+            vec!["user.default.delete_item", "user.default.ui_panel"]
+        );
+        assert!(ui.iter().all(|t| t.input_schema == Value::Null));
+
+        let paths = engine.saved_tool_paths(&app.id).unwrap();
+        assert!(!paths.iter().any(|(n, _, _)| n.ends_with(".ui_panel")));
+        assert!(paths.iter().any(|(n, _, _)| n.ends_with(".list_items")));
+
+        let desc = engine
+            .mcp_describe(vec![
+                format!("{addr}.list_items"),
+                format!("{addr}.list_item_typo"),
+                format!("{addr}.ui_panel"),
+            ])
+            .await
+            .unwrap();
+        assert_eq!(desc["items"].as_array().unwrap().len(), 1);
+        assert_eq!(desc["items"][0]["path"], format!("{addr}.list_items"));
+        let missing = desc["missing"].as_array().unwrap();
+        assert_eq!(missing.len(), 2);
+        assert!(
+            missing[0]["matches"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(format!("{addr}.list_items")))
+        );
+
+        // Read-only profile rejects destructiveHint tool and excludes it from typo matches.
+        engine.scope = Some(crate::profiles::Scope {
+            id: "ro".into(),
+            slug: "ro".into(),
+            allow: vec!["demo".into()],
+            allow_skills: None,
+            read_only: true,
+            ..Default::default()
+        });
+        assert!(
+            engine
+                .check_profile(&app, "user.default.delete_item", false)
+                .await
+                .is_err()
+        );
+        assert!(
+            engine
+                .check_profile(&app, "user.default.list_items", false)
+                .await
+                .is_ok()
+        );
+        let ro_desc = engine
+            .mcp_describe(vec![format!("{addr}.delete_item")])
+            .await
+            .unwrap();
+        assert!(ro_desc["items"].as_array().unwrap().is_empty());
+        assert!(
+            !ro_desc["missing"][0]["matches"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(format!("{addr}.delete_item")))
         );
     }
 }
