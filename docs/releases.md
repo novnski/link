@@ -61,6 +61,14 @@ npm trust github @novnski/link --repo novnski/link --file release.yml --env npm
 
 The release checks the latest `ci.yml` push run for the exact main commit. A missing, failed or cancelled run blocks publication. If CI is still running after installation, the workflow waits up to 30 minutes. Rerun that commit's failed CI jobs if needed, then rerun failed jobs in the existing release run to keep the successful builds. A pull request or a different revision cannot satisfy the gate.
 
+### Local Apple Silicon checks
+
+If hosted Mac capacity is unavailable, temporarily set the repository variable `LINK_MACOS_RUNNER` to `local` before a push. Linux also checks formatting. On the same revision on an Apple Silicon Mac, run the [parallel end-to-end checks](../tests/README.md#cross-platform-ci-and-acceptance) and the build, test, formatting and Clippy commands from CI. Restore the previous variable after the runs start. This never registers a personal Mac as a runner.
+
+If a main publish run already produced `release-assets` before an installation check failed, reuse it only after a workflow, installation test or release guide repair. Download the original artifact by ID, verify its digest, and run `python3 tests/install_e2e.py --assets /path/to/release-assets --brew --output target/install-e2e.json` locally. Pass the original artifact ID as `candidate_id` and the JSON receipt as `local_mac_report` to the new main publish run. The workflow checks the source comparison, archive digest and receipt against the checksum manifest. Intel Mac, Linux and Windows installations still run on hosted hardware. Review the local Mac test output alongside the other reports before approving. Leave both inputs blank for a normal release.
+
+### Publication and recovery
+
 Use `dry-run` only for a standalone rehearsal. A rehearsal on a separate branch runs its own CI. Its npm dry run works offline so you can test a version that already exists. The `publish` workflow checks version availability against the registry. Starting a second workflow creates a separate set of archives. A routine release needs only the one `publish` run.
 
 The [workflow](../.github/workflows/release.yml) tags the approved commit, generates release notes, uploads the archives, installer, formula, npm tarball and checksums, then verifies the release attestation. npm uses the `beta` or `latest` tag. Stable releases also update the tap. The npm job verifies registry integrity and the npx command. The tap job checks the remote commit after pushing.

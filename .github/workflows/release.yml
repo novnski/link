@@ -10,6 +10,12 @@ on:
         type: choice
         default: dry-run
         options: [dry-run, bootstrap-beta, publish, resume]
+      candidate_id:
+        description: Optional release-assets ID from a prior main publish run with unchanged product sources
+        type: string
+      local_mac_report:
+        description: When reusing a candidate, paste its Apple Silicon install-e2e.json from tests/install_e2e.py --brew
+        type: string
 
 permissions:
   contents: read
@@ -68,11 +74,11 @@ jobs:
           exit 1
 
   build:
-    if: inputs.mode != 'resume'
+    if: inputs.mode != 'resume' && !inputs.candidate_id
     strategy:
       fail-fast: false
-      matrix: &platforms
-        os: [macos-latest, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+      matrix:
+        os: &platforms [macos-latest, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
     runs-on: &platform-runner >-
       ${{ matrix.os == 'macos-latest' && github.ref == 'refs/heads/main' &&
           vars.LINK_MACOS_RUNNER == 'self-hosted' &&
@@ -89,7 +95,7 @@ jobs:
           python-version: '3.12'
       - &dist
         name: Install verified dist binary
-        if: inputs.mode != 'resume'
+        if: inputs.mode != 'resume' && !inputs.candidate_id
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -110,8 +116,11 @@ jobs:
     needs: build
     if: >-
       !cancelled() && (needs.build.result == 'success' ||
-      (inputs.mode == 'resume' && needs.build.result == 'skipped'))
+      ((inputs.mode == 'resume' || inputs.candidate_id) && needs.build.result == 'skipped'))
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 10
     outputs:
       artifact-id: ${{ steps.assets.outputs.artifact-id }}
@@ -127,13 +136,13 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: inputs.mode != 'resume'
+        if: inputs.mode != 'resume' && !inputs.candidate_id
         with:
           pattern: native-*
           merge-multiple: true
           path: target/distrib
       - run: python scripts/release.py package
-        if: inputs.mode != 'resume'
+        if: inputs.mode != 'resume' && !inputs.candidate_id
       - id: version
         run: |
           version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
@@ -143,6 +152,21 @@ jobs:
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
           echo "Link v$version · npm $channel · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify the original package and local Apple Silicon installation
+        if: inputs.candidate_id
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+          CANDIDATE_ID: ${{ inputs.candidate_id }}
+          LOCAL_MAC_REPORT: ${{ inputs.local_mac_report }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: bash scripts/reuse-release.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.candidate_id
+        with:
+          name: install-macos-local
+          path: target/install-e2e.json
+          if-no-files-found: error
       - name: Recover immutable assets without rebuilding or moving a tag
         if: inputs.mode == 'resume'
         env:
@@ -194,7 +218,9 @@ jobs:
     runs-on: *platform-runner
     strategy:
       fail-fast: false
-      matrix: *platforms
+      matrix:
+        os: *platforms
+        exclude: ${{ fromJSON(inputs.candidate_id && '[{"os":"macos-latest"}]' || '[]') }}
     timeout-minutes: 15
     steps:
       - *checkout

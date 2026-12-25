@@ -29,6 +29,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        exclude: ${{ fromJSON(vars.LINK_MACOS_RUNNER == 'local' && '[{"os":"macos-latest"}]' || '[]') }}
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -53,7 +54,7 @@ jobs:
             target/debug
           key: link-${{ runner.environment }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-v1
       - name: Check formatting
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' || (runner.os == 'Linux' && vars.LINK_MACOS_RUNNER == 'local')
         run: cargo +stable fmt --all -- --check
       - name: Build gateway and CLI
         run: cargo +stable build --locked
