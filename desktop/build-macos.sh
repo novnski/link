@@ -11,7 +11,8 @@ destination=target/Link.app
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$stage/Link.iconset"
 cp Info.plist "$bundle/Contents/Info.plist"
 plutil -lint "$bundle/Contents/Info.plist"
-case "${1:-}" in
+mode=${1:-}
+case "$mode" in
     --gpui)
         # Retain the original renderer as a separately measured reference.
         cargo build --locked --release --target-dir target
@@ -20,7 +21,7 @@ case "${1:-}" in
         destination=target/Link-GPUI.app
         ;;
     ""|--journey)
-        if [ "${1:-}" = --journey ]; then
+        if [ "$mode" = --journey ]; then
             destination=target/journey/Link.app
             plutil -replace CFBundleIdentifier -string io.github.novnski.link.journey "$bundle/Contents/Info.plist"
             # Start as an accessory before SwiftUI creates the first test window.
@@ -37,14 +38,14 @@ case "${1:-}" in
         mkdir -p "$bundle/Contents/Helpers"
         cp ../src/library/art/index.json ../src/library/art/marks.json ../src/library/art/NOTICE.txt Geist-Variable.ttf "$bundle/Contents/Resources/"
         install -m 755 "$helper" "$bundle/Contents/Helpers/mlink"
-        if [ "${1:-}" != --journey ]; then
+        if [ "$mode" != --journey ]; then
             strip "$bundle/Contents/Helpers/mlink"
         fi
         codesign --force --sign - "$bundle/Contents/Helpers/mlink"
         xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 -Osize -whole-module-optimization \
             -target "$(uname -m)-apple-macosx13.0" -module-name LinkDesktop \
             Swift/*.swift "$@" -o "$bundle/Contents/MacOS/Link"
-        if [ "${1:-}" != --journey ]; then
+        if [ "$mode" != --journey ]; then
             strip "$bundle/Contents/MacOS/Link"
         fi
         ;;

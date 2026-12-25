@@ -13,77 +13,89 @@ func titleForTool(_ value: String) -> String {
 }
 
 extension Workspace {
-  func search() {
-    let words = query.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
-    guard !words.isEmpty else {
-      matches = []
-      selection = ""
-      return
-    }
-    if let (prior, list) = previousSearch, prior == words {
-      matches = list
-      selection = matches.first?.id ?? ""
-      return
-    }
+  private func makeSearchIndex() -> [SearchHit] {
     var results: [SearchHit] = []
-    func check(_ hay: String, _ hit: () -> SearchHit) {
-      let low = hay.lowercased()
-      if words.allSatisfy({ low.contains($0) }) { results.append(hit()) }
+    func append(_ hit: SearchHit, _ more: String = "") {
+      var hit = hit
+      hit.searchText = "\(hit.kind) \(hit.title) \(hit.note) \(more)".lowercased()
+      results.append(hit)
     }
     for r in pending {
-      let title = r.text("title")
-      let summary = r.text("summary")
-      check(["Approval", title, summary].joined(separator: " ")) {
+      append(
         SearchHit(
-          id: r.id, title: title, note: summary, kind: "Approval",
-          icon: "checkmark.shield", tint: .orange, route: .review(r.id))
-      }
+          id: r.id, title: r.text("title"), note: r.text("summary"), kind: "Approval",
+          icon: "checkmark.shield", tint: .orange, route: .review(r.id)))
     }
+    var titles: [String: String] = [:]
     for s in services {
       let transport = s.text("transport")
       let serviceID = s.id
       let serviceName = s.title
-      let svcBrief = brief(s)
-      check(["Connection", serviceName, svcBrief, serviceID, transport].joined(separator: " ")) {
+      append(
         SearchHit(
-          id: serviceID, title: serviceName, note: svcBrief, kind: "Connection", icon: "link",
-          tint: .blue, route: .service(serviceID))
-      }
+          id: serviceID, title: serviceName, note: brief(s), kind: "Connection", icon: "link",
+          tint: .blue, route: .service(serviceID)), serviceID + " " + transport)
       for t in s["tools"].rows {
         let path = t.id
         let name = t.text("name", path)
-        let title = titleForTool(name) + " · " + serviceName
-        check(["Tool", title, path, transport].joined(separator: " ")) {
+        let title = titles[name] ?? titleForTool(name)
+        titles[name] = title
+        append(
           SearchHit(
-            id: path, title: title, note: path, kind: "Tool",
-            icon: "wrench.and.screwdriver", tint: .blue, route: .service(serviceID), tool: path)
-        }
+            id: path, title: title + " · " + serviceName, note: path, kind: "Tool",
+            icon: "wrench.and.screwdriver", tint: .blue, route: .service(serviceID), tool: path),
+          transport)
       }
     }
     for s in skills {
-      let description = s.text("description")
-      check(["Skill", s.title, description, s.id].joined(separator: " ")) {
+      append(
         SearchHit(
-          id: s.id, title: s.title, note: description, kind: "Skill",
-          icon: Page.skills.icon, tint: .purple, route: .skill(s.id))
-      }
+          id: s.id, title: s.title, note: s.text("description"), kind: "Skill",
+          icon: Page.skills.icon, tint: .purple, route: .skill(s.id)), s.id)
     }
     for c in connected {
-      check(["Agent", c.title, "Manage access"].joined(separator: " ")) {
+      append(
         SearchHit(
           id: "agent:" + c.id, title: c.title, note: "Manage access", kind: "Agent", icon: "cpu",
-          tint: .blue, route: .agent(c.id))
-      }
+          tint: .blue, route: .agent(c.id)))
     }
     for p in Page.allCases {
-      check(["Page", p.rawValue, "Open " + p.rawValue].joined(separator: " ")) {
+      append(
         SearchHit(
           id: "page:" + p.rawValue, title: p.rawValue, note: "Open " + p.rawValue, kind: "Page",
-          icon: p.icon, tint: .blue, route: .page(p))
-      }
+          icon: p.icon, tint: .blue, route: .page(p)))
     }
-    matches = results
-    previousSearch = (words, results)
+    return results
+  }
+  func search() {
+    let words = query.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    guard !words.isEmpty else {
+      // Release the full catalog between searches. Only the last hits may be reused.
+      searchIndex = []
+      matches = []
+      selection = ""
+      return
+    }
+    // Extending every existing term can only narrow the last result set.
+    // Backspace or a replacement term needs the full catalog again.
+    let candidates: [SearchHit]
+    if let (prior, list) = previousSearch, words.count >= prior.count,
+      zip(words, prior).allSatisfy({ $0.hasPrefix($1) })
+    {
+      if prior == words {
+        matches = list
+        selection = list.first?.id ?? ""
+        return
+      }
+      candidates = list
+    } else {
+      if searchIndex.isEmpty { searchIndex = makeSearchIndex() }
+      candidates = searchIndex
+    }
+    matches = candidates.filter { hit in
+      words.allSatisfy { hit.searchText.contains($0) }
+    }
+    previousSearch = (words, matches)
     selection = matches.first?.id ?? ""
   }
   func select(_ hit: SearchHit) {

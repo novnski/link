@@ -76,6 +76,13 @@ struct WorkspaceView: View {
   @ObservedObject var m: Workspace
   @FocusState private var focusing: Bool
   @State private var shortWindow = false
+  private var backButton: some View {
+    Button {
+      m.back()
+    } label: {
+      Image(systemName: "chevron.left")
+    }.help("Back").accessibilityLabel("Back")
+  }
   private func destination(_ page: Page) -> some View {
     let active = m.page == page
     return Button {
@@ -131,14 +138,16 @@ struct WorkspaceView: View {
       primaryContent
         .navigationTitle(m.searching ? "Search" : m.page.rawValue)
         .toolbar {
-          ToolbarItem(placement: .navigation) {
-            let canBack = m.route != .page(m.page) || m.searching
-            Button {
-              m.back()
-            } label: {
-              Image(systemName: "chevron.left")
-            }.help("Back").accessibilityLabel("Back")
-              .disabled(!canBack).opacity(canBack ? 1 : 0).accessibilityHidden(!canBack)
+          let canBack = m.route != .page(m.page) || m.searching
+          if #available(macOS 26, *) {
+            // Keep the toolbar stable during search. AppKit draws the bezel
+            // separately from the SwiftUI button, so hide both together.
+            ToolbarItem(placement: .navigation) {
+              backButton.disabled(!canBack).opacity(canBack ? 1 : 0)
+                .allowsHitTesting(canBack).accessibilityHidden(!canBack)
+            }.sharedBackgroundVisibility(canBack ? .automatic : .hidden)
+          } else if canBack {
+            ToolbarItem(placement: .navigation) { backButton }
           }
           ToolbarItem(placement: .primaryAction) {
             if m.page == .connections && !m.services.isEmpty {
@@ -302,14 +311,18 @@ struct WorkspaceView: View {
                 } else if !m.online {
                   Heading(
                     "Gateway unavailable",
-                    "Check the selected workspace. Link will reconnect without resubmitting actions.")
-                  Button("Retry") { m.refresh() }.buttonStyle(.borderedProminent).controlSize(.large)
+                    "Check the selected workspace. Link will reconnect without resubmitting actions."
+                  )
+                  Button("Retry") { m.refresh() }.buttonStyle(.borderedProminent).controlSize(
+                    .large)
                 } else {
                   SearchResults(m: m)
                 }
               }.frame(maxWidth: 760, alignment: .leading).padding(.horizontal, 36).padding(.top, 24)
                 .padding(.bottom, 32).frame(maxWidth: .infinity)
-            }.onChange(of: m.selection) { id in if m.searching && !id.isEmpty { proxy.scrollTo(id) } }
+            }.onChange(of: m.selection) { id in
+              if m.searching && !id.isEmpty { proxy.scrollTo(id) }
+            }
           }.opacity(m.searching ? 1 : 0).allowsHitTesting(m.searching)
             .disabled(!m.searching).accessibilityHidden(!m.searching)
         }

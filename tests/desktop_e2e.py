@@ -54,6 +54,13 @@ def require(name, valid):
     print("PASS", name, flush=True)
 
 
+for executable in (app, app.parents[1] / "Helpers/mlink"):
+    symbols = subprocess.check_output(["xcrun", "nm", "-gUj", executable])
+    require(
+        f"journey keeps {executable.name} symbols", b"_main" in symbols.splitlines()
+    )
+
+
 def check_text(text):
     assert not any(value in text for value in secrets_used if value)
     assert "Bearer " not in text and "authUrl" not in text
@@ -729,12 +736,27 @@ def local(h, base):
         )
         require("Escape closes inspector", not view.act(key="escape")["details"])
         view.act(key="cmd-k")
+        broad = view.act(search="git")["matches"]
+        require("global search includes service and tools", broad >= 3)
+        narrowed = view.act(search="git CREATE issue")
         require(
-            "global search includes service and tools",
-            view.act(search="git")["matches"] >= 3,
+            "multiword search selects the matching tool",
+            narrowed["matches"] == 1 and narrowed["selected"].endswith(".createIssue"),
+        )
+        require(
+            "replacing a term finds a previously excluded tool",
+            view.act(search="git find issue")["selected"].endswith(".findIssues"),
+        )
+        require(
+            "unmatched terms clear selection",
+            not view.act(search="git zzz")["selected"],
+        )
+        require(
+            "deleting search terms restores hits",
+            view.act(search="git")["matches"] == broad,
         )
         view.shot("search")
-        view.act(search="")
+        require("clear search removes all hits", view.act(search="")["matches"] == 0)
         view.act(key="2")
         view.act(press="service-tools.github.user.default")
         target = load_tool(h)["path"]
