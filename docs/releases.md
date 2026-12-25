@@ -9,13 +9,14 @@ Check [GitHub Releases](https://github.com/novnski/link/releases) for available 
 | Channel | Install or run |
 | --- | --- |
 | Homebrew | `brew install novnski/tap/link` |
+| Mac desktop | [Download the app ZIP for your Mac](../desktop/README.md#install-the-released-app) and install it in Applications. |
 | npm with Node.js 22 or newer | `npm install -g @novnski/link` |
 | One-off npx | `npx @novnski/link --version` |
 | npm beta, when published | `npx @novnski/link@beta --version` |
 | Standalone | Download the matching archive and verify it against `SHA256SUMS` before unpacking. |
 | Shell on macOS or Linux | Download `link-installer.sh` from the release, verify it and run `sh link-installer.sh`. |
 
-Release archives cover Apple Silicon and Intel Macs, x64 and ARM64 glibc Linux, and x64 Windows. The npm tarball includes the five native binaries. It has no install script or registry dependencies. The desktop app is a separate build.
+Release archives cover Apple Silicon and Intel Macs, x64 and ARM64 glibc Linux, and x64 Windows. The npm tarball includes the five native binaries. It has no install script or registry dependencies. On each Mac, packaging also builds an ad hoc signed SwiftUI app with the CLI from that platform’s archive. The two desktop ZIPs travel in the same checksummed release artifact and stay out of npm and the Homebrew formula.
 
 ## Local rehearsal
 
@@ -54,7 +55,7 @@ npm trust github @novnski/link --repo novnski/link --file release.yml --env npm
 
 ## Routine releases
 
-1. Prepare the version in a reviewed change as above. Use `X.Y.Z-beta.N` for prereleases or `X.Y.Z` for stable releases.
+1. Prepare the version in a reviewed change as above. Use `X.Y.Z-beta.N` for prereleases or `X.Y.Z` for stable releases. Match the numeric version in `desktop/Info.plist` and increment its bundle build number. Mac builds need Xcode with the macOS 26 SDK or newer.
 2. Once the change lands on `main`, start **Actions → Link release → Run workflow → publish** once. The five native builds can run alongside Link CI. The workflow packages them once, runs npm's dry run, and tests the same artifact on all five platforms in parallel.
 3. Review the commit, version, checksums, artifact ID and installation reports. Approve the waiting `release` job in that run. GitHub, npm and Homebrew download that exact artifact by ID.
 

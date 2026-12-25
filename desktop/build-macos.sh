@@ -20,7 +20,7 @@ case "$mode" in
         strip "$bundle/Contents/MacOS/Link"
         destination=target/Link-GPUI.app
         ;;
-    ""|--journey)
+    ""|--journey|--package)
         if [ "$mode" = --journey ]; then
             destination=target/journey/Link.app
             plutil -replace CFBundleIdentifier -string io.github.novnski.link.journey "$bundle/Contents/Info.plist"
@@ -30,6 +30,12 @@ case "$mode" in
             (cd .. && cargo build --locked)
             helper=../target/debug/mlink
             set -- -D LINK_JOURNEY bench/NativeJourney.swift
+        elif [ "$mode" = --package ]; then
+            # Release packaging supplies the CLI already built by dist.
+            helper=$2
+            destination=target/package/Link.app
+            mkdir -p target/package
+            set --
         else
             (cd .. && cargo build --release --locked)
             helper=../target/release/mlink
@@ -38,10 +44,12 @@ case "$mode" in
         mkdir -p "$bundle/Contents/Helpers"
         cp ../src/library/art/index.json ../src/library/art/marks.json ../src/library/art/NOTICE.txt Geist-Variable.ttf "$bundle/Contents/Resources/"
         install -m 755 "$helper" "$bundle/Contents/Helpers/mlink"
-        if [ "$mode" != --journey ]; then
+        if [ -z "$mode" ]; then
             strip "$bundle/Contents/Helpers/mlink"
         fi
-        codesign --force --sign - "$bundle/Contents/Helpers/mlink"
+        if [ "$mode" != --package ] || ! codesign --verify --strict "$bundle/Contents/Helpers/mlink" 2>/dev/null; then
+            codesign --force --sign - "$bundle/Contents/Helpers/mlink"
+        fi
         xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 -Osize -whole-module-optimization \
             -target "$(uname -m)-apple-macosx13.0" -module-name LinkDesktop \
             Swift/*.swift "$@" -o "$bundle/Contents/MacOS/Link"
@@ -49,7 +57,7 @@ case "$mode" in
             strip "$bundle/Contents/MacOS/Link"
         fi
         ;;
-    *) echo "Usage: $0 [--journey|--gpui]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--journey|--gpui|--package /path/to/mlink]" >&2; exit 2 ;;
 esac
 xcrun swift icon.swift "$stage/Link.iconset"
 iconutil -c icns "$stage/Link.iconset" -o "$bundle/Contents/Resources/Link.icns"

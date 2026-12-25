@@ -78,9 +78,47 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def build_desktop(target):
+    # Use the CLI in the distribution archive, without a second cargo build.
+    cli = DIST / f"link-{target}.tar.gz"
+    if digest(cli) != (DIST / (cli.name + ".sha256")).read_text().split()[0]:
+        raise SystemExit(f"Bad checksum for {cli.name}")
+    env = os.environ.copy()
+    sdk = subprocess.check_output(
+        ["xcrun", "--sdk", "macosx", "--show-sdk-version"], text=True
+    )
+    if int(sdk.split(".")[0]) < 26:
+        # Both macOS 15 runner images provide a newer, non-default SDK.
+        options = sorted(Path("/Applications").glob("Xcode_26*.app/Contents/Developer"))
+        if not options:
+            raise SystemExit("The SwiftUI app requires the macOS 26 SDK or newer")
+        env["DEVELOPER_DIR"] = str(options[-1])
+    with tempfile.TemporaryDirectory() as directory, tarfile.open(cli) as archive:
+        helper = Path(directory).resolve() / "mlink"
+        helper.write_bytes(archive.extractfile(f"link-{target}/mlink").read())
+        subprocess.run(
+            ["./desktop/build-macos.sh", "--package", helper], env=env, check=True
+        )
+    app = DIST / f"Link-{target}.zip"
+    subprocess.run(
+        [
+            "ditto",
+            "-c",
+            "-k",
+            "--keepParent",
+            "--norsrc",
+            "desktop/target/package/Link.app",
+            app,
+        ],
+        check=True,
+    )
+    (DIST / (app.name + ".sha256")).write_text(f"{digest(app)}  {app.name}\n")
+
+
 def package(targets, host_only):
     # Validate every input before generating a publishable package.
     archives = {}
+    desktops = []
     for target in targets:
         ext = ".zip" if "windows" in target else ".tar.gz"
         path = DIST / ("link-" + target + ext)
@@ -88,6 +126,11 @@ def package(targets, host_only):
         if digest(path) != expected:
             raise SystemExit(f"Bad checksum for {path.name}")
         archives[target] = path
+        if target.endswith("-apple-darwin"):
+            app = DIST / f"Link-{target}.zip"
+            if digest(app) != (DIST / (app.name + ".sha256")).read_text().split()[0]:
+                raise SystemExit(f"Bad checksum for {app.name}")
+            desktops.append(app)
 
     build("global", targets)
     formula = DIST / "link.rb"
@@ -155,7 +198,7 @@ def package(targets, host_only):
             cwd=pkg,
             check=True,
         )
-        for file in [*archives.values(), formula]:
+        for file in [*archives.values(), *desktops, formula]:
             shutil.copy(file, assets)
         shebang, body = shell.read_text().split("\n", 1)
         (assets / shell.name).write_text(shebang + "\n" + CHECKSUM_GUARD + body)
@@ -182,6 +225,8 @@ def main():
             stdout=subprocess.DEVNULL,
         )
         build("local", [host()])
+        if sys.platform == "darwin":
+            build_desktop(host())
     if args.step == "package":
         package(CONFIG["targets"], False)
     if args.step == "rehearse":
