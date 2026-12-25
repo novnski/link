@@ -56,6 +56,7 @@ impl Agent {
 <key>LINK_ACTIVITY</key><string>off</string>
 <key>DO_NOT_TRACK</key><string>1</string>
 <key>OTEL_SDK_DISABLED</key><string>true</string>
+<key>MallocSpaceEfficient</key><string>1</string>
 </dict>
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
@@ -226,5 +227,6 @@ mod tests {
         config.key_storage = "file".into();
         let body = Agent::new(&config).unwrap().plist(&config, 4312).unwrap();
         assert!(body.contains("<string>--key-storage</string><string>file</string>"));
+        assert!(body.contains("<key>MallocSpaceEfficient</key><string>1</string>"));
     }
 }
