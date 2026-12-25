@@ -88,18 +88,29 @@ def install_desktop():
     )
     helper = contents / "Helpers/mlink"
     for binary in (contents / "MacOS/Link", helper):
-        run("lipo", "-verify_arch", arch, binary)
+        check(
+            f"desktop {binary.name} architecture",
+            run("lipo", "-archs", binary) == arch,
+        )
         check(f"desktop {binary.name} executable", os.access(binary, os.X_OK))
     with tarfile.open(assets / f"link-{target}.tar.gz") as cli:
         native = cli.extractfile(f"link-{target}/mlink").read()
-    # Intel executables may need an ad hoc signature when embedded.
-    if arch == "x86_64" and helper.read_bytes() != native:
-        original = home / "mlink"
-        original.write_bytes(native)
-        original.chmod(0o755)
-        run("codesign", "--sign", "-", original)
-        native = original.read_bytes()
-    check("desktop uses released CLI", helper.read_bytes() == native)
+    embedded = helper.read_bytes()
+    if arch == "x86_64" and embedded != native:
+        # Intel embeds an ad hoc signature whose padding varies across macOS
+        # versions. Compare copies signed on the same host after verifying the
+        # original app above. Run the untouched helper below.
+        def signed_copy(data, folder):
+            copy = home / folder / "mlink"
+            copy.parent.mkdir()
+            copy.write_bytes(data)
+            copy.chmod(0o755)
+            run("codesign", "--force", "--sign", "-", copy)
+            return copy.read_bytes()
+
+        native = signed_copy(native, "archive")
+        embedded = signed_copy(embedded, "embedded")
+    check("desktop uses released CLI", embedded == native)
     verify(helper.parent, "desktop helper")
 
 
