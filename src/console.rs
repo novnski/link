@@ -3,9 +3,13 @@
 use crate::{engine::LinkEngine, ids::sha256_hex, skill_registry as registry};
 use axum::{
     Json,
+    body::{Body, Bytes},
     extract::Request,
-    http::StatusCode,
-    response::{Html, IntoResponse, Redirect, Response},
+    http::{
+        StatusCode,
+        header::{CONTENT_LENGTH, CONTENT_TYPE},
+    },
+    response::{IntoResponse, Redirect, Response},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -559,42 +563,15 @@ pub(crate) async fn serve(e: &LinkEngine, req: Request) -> Response {
     let csrf = sha256_hex(format!("link-console:{session}").as_bytes());
     let mut response = if page && req.method() == "GET" {
         let nonce = hex::encode(rand::random::<[u8; 24]>());
-        let html = include_str!("console/page.html")
-            .replace("__LINK_CSRF__", &csrf)
-            .replace("__NONCE__", &nonce)
-            .replace("__CSS__", include_str!("console/styles.css"))
-            .replace(
-                "__GEIST__",
-                &STANDARD.encode(include_bytes!("console/Geist.woff2")),
-            )
-            .replace(
-                "__MONO__",
-                &STANDARD.encode(include_bytes!("console/GeistMono.woff2")),
-            )
-            .replace("__INDEX__", include_str!("library/art/index.json"))
-            .replace("__ART__", include_str!("library/art/marks.json"))
-            .replace("__GLYPHS__", include_str!("console/glyphs.json"))
-            .replace(
-                "__CREDITS__",
-                &json!(include_str!("library/art/NOTICE.txt"))
-                    .to_string()
-                    .replace('<', "\\u003c"),
-            )
-            .replace(
-                "__JS__",
-                concat!(
-                    include_str!("console/client.js"),
-                    "\n",
-                    include_str!("console/connections.js"),
-                    "\n",
-                    include_str!("console/review.js"),
-                    "\n",
-                    include_str!("console/skills.js"),
-                    "\n",
-                    include_str!("console/teams.js")
-                ),
-            );
-        let mut r = Html(html).into_response();
+        let (len, body) = console_page_stream(csrf.clone(), nonce.clone());
+        let mut r = (
+            [
+                (CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
+                (CONTENT_LENGTH, len.to_string()),
+            ],
+            body,
+        )
+            .into_response();
         r.headers_mut().insert("content-security-policy",format!("default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; connect-src 'self'; img-src 'self' data:; font-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'").parse().unwrap());
         r
     } else if !page && req.method() == "POST" {
@@ -650,4 +627,200 @@ pub(crate) async fn serve(e: &LinkEngine, req: Request) -> Response {
         response.headers_mut().insert(k, v.parse().unwrap());
     }
     response
+}
+
+const CONSOLE_PAGE: &str = include_str!("console/page.html");
+const CONSOLE_CSS: &[u8] = include_bytes!("console/styles.css");
+const CONSOLE_GEIST: &[u8] = include_bytes!("console/Geist.woff2");
+const CONSOLE_MONO: &[u8] = include_bytes!("console/GeistMono.woff2");
+const CONSOLE_INDEX: &[u8] = include_bytes!("library/art/index.json");
+const CONSOLE_ART: &[u8] = include_bytes!("library/art/marks.json");
+const CONSOLE_GLYPHS: &[u8] = include_bytes!("console/glyphs.json");
+const CONSOLE_NOTICE: &str = include_str!("library/art/NOTICE.txt");
+const CONSOLE_JS: &[u8] = concat!(
+    include_str!("console/client.js"),
+    "\n",
+    include_str!("console/connections.js"),
+    "\n",
+    include_str!("console/review.js"),
+    "\n",
+    include_str!("console/skills.js"),
+    "\n",
+    include_str!("console/teams.js")
+)
+.as_bytes();
+
+enum PagePart {
+    Static(&'static [u8]),
+    Owned(String),
+    Base64(&'static [u8], usize),
+    Credits,
+}
+
+fn escaped_credits() -> String {
+    serde_json::to_string(CONSOLE_NOTICE)
+        .expect("serializable NOTICE.txt")
+        .replace('<', "\\u003c")
+}
+
+fn credits_len() -> usize {
+    static LEN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LEN.get_or_init(|| escaped_credits().len())
+}
+
+fn base64_encoded_len(raw_len: usize) -> usize {
+    raw_len.div_ceil(3) * 4
+}
+
+fn console_page_stream(csrf: String, nonce: String) -> (usize, Body) {
+    let (p0, rest) = CONSOLE_PAGE
+        .split_once("__LINK_CSRF__")
+        .expect("csrf placeholder");
+    let (p1, rest) = rest
+        .split_once("__NONCE__")
+        .expect("style nonce placeholder");
+    let (p2, rest) = rest.split_once("__GEIST__").expect("geist placeholder");
+    let (p3, rest) = rest.split_once("__MONO__").expect("mono placeholder");
+    let (p4, rest) = rest.split_once("__CSS__").expect("css placeholder");
+    let (p5, rest) = rest
+        .split_once("__NONCE__")
+        .expect("script nonce placeholder");
+    let (p6, rest) = rest.split_once("__INDEX__").expect("index placeholder");
+    let (p7, rest) = rest.split_once("__ART__").expect("art placeholder");
+    let (p8, rest) = rest.split_once("__GLYPHS__").expect("glyphs placeholder");
+    let (p9, rest) = rest.split_once("__CREDITS__").expect("credits placeholder");
+    let (p10, p11) = rest.split_once("__JS__").expect("js placeholder");
+
+    let content_len = p0.len()
+        + csrf.len()
+        + p1.len()
+        + nonce.len()
+        + p2.len()
+        + base64_encoded_len(CONSOLE_GEIST.len())
+        + p3.len()
+        + base64_encoded_len(CONSOLE_MONO.len())
+        + p4.len()
+        + CONSOLE_CSS.len()
+        + p5.len()
+        + nonce.len()
+        + p6.len()
+        + CONSOLE_INDEX.len()
+        + p7.len()
+        + CONSOLE_ART.len()
+        + p8.len()
+        + CONSOLE_GLYPHS.len()
+        + p9.len()
+        + credits_len()
+        + p10.len()
+        + CONSOLE_JS.len()
+        + p11.len();
+
+    let parts = std::collections::VecDeque::from([
+        PagePart::Static(p0.as_bytes()),
+        PagePart::Owned(csrf),
+        PagePart::Static(p1.as_bytes()),
+        PagePart::Owned(nonce.clone()),
+        PagePart::Static(p2.as_bytes()),
+        PagePart::Base64(CONSOLE_GEIST, 0),
+        PagePart::Static(p3.as_bytes()),
+        PagePart::Base64(CONSOLE_MONO, 0),
+        PagePart::Static(p4.as_bytes()),
+        PagePart::Static(CONSOLE_CSS),
+        PagePart::Static(p5.as_bytes()),
+        PagePart::Owned(nonce),
+        PagePart::Static(p6.as_bytes()),
+        PagePart::Static(CONSOLE_INDEX),
+        PagePart::Static(p7.as_bytes()),
+        PagePart::Static(CONSOLE_ART),
+        PagePart::Static(p8.as_bytes()),
+        PagePart::Static(CONSOLE_GLYPHS),
+        PagePart::Static(p9.as_bytes()),
+        PagePart::Credits,
+        PagePart::Static(p10.as_bytes()),
+        PagePart::Static(CONSOLE_JS),
+        PagePart::Static(p11.as_bytes()),
+    ]);
+
+    let stream = futures_util::stream::unfold(parts, |mut q| async move {
+        const RAW_CHUNK: usize = 24_576; // Multiple of 3 -> exact 32 KiB base64 chunks
+        loop {
+            match q.pop_front()? {
+                PagePart::Static([]) => continue,
+                PagePart::Static(b) => {
+                    return Some((
+                        Ok::<Bytes, std::convert::Infallible>(Bytes::from_static(b)),
+                        q,
+                    ));
+                }
+                PagePart::Owned(s) => return Some((Ok(Bytes::from(s)), q)),
+                PagePart::Base64(raw, off) => {
+                    if off >= raw.len() {
+                        continue;
+                    }
+                    let end = (off + RAW_CHUNK).min(raw.len());
+                    let mut buf = vec![0u8; base64_encoded_len(end - off)];
+                    let n = STANDARD
+                        .encode_slice(&raw[off..end], &mut buf)
+                        .expect("base64 chunk");
+                    buf.truncate(n);
+                    if end < raw.len() {
+                        q.push_front(PagePart::Base64(raw, end));
+                    }
+                    return Some((Ok(Bytes::from(buf)), q));
+                }
+                PagePart::Credits => return Some((Ok(Bytes::from(escaped_credits())), q)),
+            }
+        }
+    });
+    (content_len, Body::from_stream(stream))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn console_page_stream_matches_reference_html_and_length() {
+        let csrf = "0123456789abcdef".repeat(4);
+        let nonce = "fedcba9876543210".repeat(3);
+        let expected = include_str!("console/page.html")
+            .replace("__LINK_CSRF__", &csrf)
+            .replace("__NONCE__", &nonce)
+            .replace("__CSS__", include_str!("console/styles.css"))
+            .replace(
+                "__GEIST__",
+                &STANDARD.encode(include_bytes!("console/Geist.woff2")),
+            )
+            .replace(
+                "__MONO__",
+                &STANDARD.encode(include_bytes!("console/GeistMono.woff2")),
+            )
+            .replace("__INDEX__", include_str!("library/art/index.json"))
+            .replace("__ART__", include_str!("library/art/marks.json"))
+            .replace("__GLYPHS__", include_str!("console/glyphs.json"))
+            .replace(
+                "__CREDITS__",
+                &json!(include_str!("library/art/NOTICE.txt"))
+                    .to_string()
+                    .replace('<', "\\u003c"),
+            )
+            .replace(
+                "__JS__",
+                concat!(
+                    include_str!("console/client.js"),
+                    "\n",
+                    include_str!("console/connections.js"),
+                    "\n",
+                    include_str!("console/review.js"),
+                    "\n",
+                    include_str!("console/skills.js"),
+                    "\n",
+                    include_str!("console/teams.js")
+                ),
+            );
+        let (len, body) = console_page_stream(csrf, nonce);
+        let actual = axum::body::to_bytes(body, 2 * 1024 * 1024).await.unwrap();
+        assert_eq!(len, actual.len());
+        assert_eq!(actual.as_ref(), expected.as_bytes());
+    }
 }
