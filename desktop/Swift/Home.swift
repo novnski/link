@@ -23,9 +23,9 @@ struct HomeView: View {
           ForEach(m.pending.prefix(4)) { r in
             if r.id != m.pending.first?.id { Divider().padding(.leading, 64) }
             let name = r.text("service")
-            let art = serviceIcon(name)
+            let service = m.services.first { $0.title == name || $0.text("integration") == name }
             attention(
-              art, name == "GitHub" ? "Review a GitHub request" : "Review a request for " + name,
+              service, name.isEmpty ? "Review a request" : "Review a request for " + name,
               r.text("summary"), "Review", true,
               r.id == m.pending.first?.id ? "review-first" : "review-" + r.id
             ) {
@@ -47,7 +47,7 @@ struct HomeView: View {
                 : "Your sign-in needs attention. \(name) tools are paused.")
               : "Check the tool changes and current access."
             attention(
-              serviceIcon(item.text("integration")), text, note, auth ? "Sign in" : "Inspect",
+              item, text, note, auth ? "Sign in" : "Inspect",
               false, "attention-" + item.id
             ) {
               m.open(.service(item.id))
@@ -78,10 +78,10 @@ struct HomeView: View {
         Button("Finish connecting " + agent.title) { m.pick(agent) }.buttonStyle(.borderedProminent)
           .controlSize(.large).controlID("continue-setup")
       }
-      Cluster(title: "What would you like to do?") {
+      Cluster(title: "Workspace") {
         Jump(
           symbol: Page.connections.icon, tint: .blue, name: "Manage connections",
-          detail: "Choose which services your agents can use.",
+          detail: "Check sign-in and set tool permissions.",
           caption: "\(m.services.count) " + (m.services.count == 1 ? "service" : "services")
         ) { m.go(.connections) }
         Divider().padding(.leading, 64)
@@ -93,18 +93,24 @@ struct HomeView: View {
         ) { m.go(.skills) }
         Divider().padding(.leading, 64)
         Jump(
-          symbol: Page.activity.icon, tint: .teal, name: "Check recent activity",
-          detail: "See what ran and who approved it.", caption: ""
-        ) { m.go(.activity) }
+          symbol: Page.agents.icon, tint: .teal, name: "Manage clients",
+          detail: "Configure a client or review its access.",
+          caption: "\(m.connected.count) configured"
+        ) { m.go(.agents) }
       }
     }
   }
   func attention(
-    _ art: (String, Color), _ title: String, _ detail: String, _ caption: String, _ primary: Bool,
+    _ service: Record?, _ title: String, _ detail: String, _ caption: String, _ primary: Bool,
     _ id: String, _ action: @escaping () -> Void
   ) -> some View {
     HStack(spacing: 14) {
-      BadgeIcon(sf: art.0, tint: art.1)
+      if let service {
+        ProductMark(
+          id: service.mark, size: 36, name: service.title, custom: m.customIcons[service.id])
+      } else {
+        BadgeIcon(sf: Page.approvals.icon, tint: .orange)
+      }
       VStack(alignment: .leading, spacing: 4) {
         Text(title).font(.system(size: 14, weight: .semibold))
         Text(detail).foregroundStyle(.secondary).lineLimit(3)
@@ -114,10 +120,46 @@ struct HomeView: View {
         Button(caption, action: action).buttonStyle(.borderedProminent).controlSize(.large)
           .controlID(id)
       } else {
-        Button(caption, action: action).buttonStyle(.bordered).controlSize(.large).controlID(id)
+        Button(caption, action: action).buttonStyle(QuietAction()).controlID(id)
       }
     }.padding(.horizontal, 14).padding(.vertical, 14)
 
+  }
+}
+
+struct SearchHitRow: View, Equatable {
+  let m: Workspace
+  let hit: SearchHit
+  let active: Bool
+  nonisolated static func == (a: Self, b: Self) -> Bool {
+    a.m === b.m && a.hit.id == b.hit.id && a.hit.title == b.hit.title && a.hit.note == b.hit.note
+      && a.hit.kind == b.hit.kind && a.hit.icon == b.hit.icon && a.hit.tint == b.hit.tint
+      && a.active == b.active
+  }
+  var body: some View {
+    Button {
+      m.select(hit)
+    } label: {
+      HStack(spacing: 14) {
+        if case .agent(let id) = hit.route {
+          ProductMark(id: MarkBook.client(id), size: 34, name: hit.title)
+        } else if case .service(let address) = hit.route, hit.tool == nil,
+          let service = m.service(address)
+        {
+          ProductMark(
+            id: service.mark, size: 34, name: service.title, custom: m.customIcons[address])
+        } else {
+          BadgeIcon(sf: hit.icon, tint: hit.tint)
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          Text(hit.title).font(.system(size: 14, weight: .semibold))
+          Text(hit.note).foregroundStyle(.secondary).font(.system(size: 13))
+        }
+        Spacer()
+        if !hit.kind.isEmpty { Text(hit.kind).foregroundStyle(.secondary) }
+        Image(systemName: "chevron.right").foregroundStyle(.tertiary).font(.caption.bold())
+      }.padding(.horizontal, 14).padding(.vertical, 13).contentShape(Rectangle())
+    }.buttonStyle(.plain).selected(active)
   }
 }
 
@@ -128,10 +170,7 @@ struct SearchResults: View {
       if m.matches.isEmpty { Text("No matches. Try a service, tool or page name.").padding(16) }
       LazyVStack(spacing: 0) {
         ForEach(m.matches) { hit in
-          Jump(
-            symbol: hit.icon, tint: hit.tint, name: hit.title, detail: hit.note, caption: hit.kind
-          ) { m.select(hit) }
-          .selected(m.selection == hit.id).id(hit.id)
+          SearchHitRow(m: m, hit: hit, active: m.selection == hit.id).equatable().id(hit.id)
         }
       }
       Button("Clear search") { m.query = "" }.buttonStyle(.link).padding(14)
@@ -139,61 +178,16 @@ struct SearchResults: View {
   }
 }
 
-struct SettingsView: View {
-  @ObservedObject var m: Workspace
-  var body: some View {
-    Heading("Settings", "Workspace and display options on this computer.")
-    Form {
-      Section("Workspace") {
-        Picker("Profile", selection: Binding(get: { m.target }, set: { m.switchTo($0) })) {
-          Text("Personal").tag("local")
-          ForEach(m.choices) { v in Text(v.title + " · " + v.text("profile")).tag(v.title) }
-        }.disabled(m.busy)
-        LabeledContent("Gateway", value: m.endpoint).textSelection(.enabled)
-        if m.paired {
-          LabeledContent("Member", value: m.user + " · " + m.accountRole + " · " + m.profileLine)
-        }
-        LabeledContent("Version", value: m.snapshot.text("version"))
-        if !m.paired {
-          Button("Add work access") { m.open(.panel(.pair)) }.controlID("pair-workspace")
-          if !m.library["shared"].flag {
-            ForEach(m.choices) { c in
-              Button("Browse Personal + " + c.title) { m.browse(c.title) }.controlID(
-                "browse-" + c.title
-              ).disabled(m.busy)
-            }
-          }
-        }
-        if m.canAdmin { Button("Team administration") { m.openAdmin() }.controlID("open-admin") }
-      }
-      Section("Display") {
-        Button("Artwork and font licenses") { m.open(.panel(.licenses)) }
-        Picker("Appearance", selection: $m.theme) {
-          ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
-        }
-        Toggle(
-          "Show technical details", isOn: Binding(get: { m.technical }, set: { m.setDetails($0) })
-        ).disabled(m.busy)
-      }
-    }.formStyle(.grouped).frame(minHeight: 360)
-    Facts(
-      "Keyboard shortcuts",
-      [
-        ("Navigate", "1–7 · Arrows · Return · Esc"), ("Search", "⌘F · ⌘K · /"),
-        ("Copy path", "⇧⌘C"),
-        ("Access", "⌘P · 1–4 · Return"), ("Reload / refresh tools", "⌘R · ⇧⌘R"),
-        (m.paired ? "Browser console" : "Developer Tools", "⌘J"),
-      ])
-  }
-}
-
 func eventTitle(_ r: Record) -> String {
   if r["title"].present { return r.text("title") }
-  return r.text("appSlug") + " · " + titleForTool(r.text("tool"))
+  let app = r.text("appSlug")
+  let name = MarkBook.index["names"].text(app, app)
+  let tool = r.text("tool").split(separator: ".").last.map(String.init) ?? ""
+  return [name, titleForTool(tool)].filter { !$0.isEmpty }.joined(separator: " · ")
 }
 func eventSubtitle(_ r: Record) -> String {
   if r["note"].present { return r.text("note") }
-  return "\(r.text("outcome")) · \(r["durationMs"].number) ms"
+  return "\(titleForTool(r.text("outcome"))) · \(r["durationMs"].number) ms"
 }
 struct ActivityView: View {
   @ObservedObject var m: Workspace
@@ -208,10 +202,12 @@ struct ActivityView: View {
       LazyVStack(spacing: 0) {
         ForEach(m.events) { e in
           if e.id != m.events.first?.id { Divider().padding(.leading, 64) }
-          let failed = e.text("outcome") == "failure"
+          let failed = ["failure", "error", "denied"].contains(e.text("outcome"))
+          let waiting = e.text("outcome").hasPrefix("awaiting")
           Jump(
-            symbol: failed ? "exclamationmark.triangle" : "checkmark.circle",
-            tint: failed ? .orange : .teal, name: eventTitle(e), detail: eventSubtitle(e),
+            symbol: failed ? "exclamationmark.triangle" : waiting ? "clock" : "checkmark.circle",
+            tint: failed || waiting ? .orange : .teal, name: eventTitle(e),
+            detail: eventSubtitle(e),
             caption: shortTime(e.text("createdAt"))
           ) { m.open(.event(e.id)) }.selected(m.selection == e.id).id(e.id)
         }

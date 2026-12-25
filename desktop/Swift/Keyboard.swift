@@ -3,7 +3,9 @@ import SwiftUI
 
 extension Workspace {
   var toolRows: [Record] {
-    if case .service(let address) = route { return service(address)?["tools"].rows ?? [] }
+    if case .service(let address) = route {
+      return service(address)?.filteredTools(toolFilter) ?? []
+    }
     return []
   }
   var keyboardRows: [Record] {
@@ -13,8 +15,10 @@ extension Workspace {
         [service] + (expanded == service.id ? service["tools"].rows : [])
       }
     case .service: return toolRows
-    case .page(.skills): return skills
-    case .page(.agents): return connected
+    case .page(.skills), .skill: return visibleSkills
+    case .page(.agents), .agent, .panel(.activity):
+      if recentClients { return visibleEvents.map { Record(["id": "observed-\($0.offset)"]) } }
+      return visibleClients
     case .page(.approvals): return pending
     case .page(.activity): return events
     default: return []
@@ -43,13 +47,17 @@ extension Workspace {
         copy(inspector.pretty)
         return true
       }
-      if !selection.isEmpty {
-        copy(selection)
+      let path = selection.isEmpty && page == .connections ? highlighted?.id ?? "" : selection
+      if !path.isEmpty {
+        copy(path)
         return true
       }
     }
     if inspector != nil { return false }
     switch value {
+    case "cmd-,":
+      go(.settings)
+      return true
     case "cmd-f", "cmd-k", "/":
       focusSearch = true
       return true
@@ -65,12 +73,16 @@ extension Workspace {
       if paired { openConsole() } else { go(.developer) }
       return true
     case "cmd-p":
-      if let target = keyboardRows.first(where: { $0.id == selection }) ?? service(selection) {
+      if page == .connections, !paired, showsCatalog, !searching,
+        let target = keyboardRows.first(where: { $0.id == selection }) ?? highlighted
+      {
         editAccess(target)
       }
       return true
     case "cmd-shift-r":
-      if let s = services.first(where: { $0.id == selection || selection.hasPrefix($0.id + ".") }) {
+      if page == .connections, showsCatalog, !searching, let s = highlighted,
+        s["capabilities"]["refresh"].flag, !s.loginNeeded
+      {
         refreshTools(s)
       }
       return true
@@ -90,12 +102,16 @@ extension Workspace {
       case "page-up": selection = ids[max(0, i - 8)]
       default: selection = ids[min(ids.count - 1, i + 8)]
       }
+      followSelection()
       return true
     }
     if value == "up" || value == "down" {
       guard !ids.isEmpty else { return false }
-      let i = ids.firstIndex(of: selection) ?? (value == "up" ? ids.count : -1)
+      let i =
+        ids.firstIndex(of: selection)
+        ?? (showsCatalog && !route.isRecord ? 0 : value == "up" ? ids.count : -1)
       selection = ids[min(max(i + (value == "down" ? 1 : -1), 0), ids.count - 1)]
+      followSelection()
       return true
     }
     if value == "return" && searching {
@@ -104,11 +120,11 @@ extension Workspace {
       }
       return true
     }
-    if case .service = route, value == "left" {
+    if route.isRecord, value == "left" {
       back()
       return true
     }
-    if !rows.isEmpty, ["return", "right", "left", "tab"].contains(value) {
+    if !rows.isEmpty, ["return", "right", "left"].contains(value) {
       let row = rows.first(where: { $0.id == selection }) ?? rows[0]
       switch page {
       case .connections:
@@ -116,19 +132,18 @@ extension Workspace {
           if value == "left" {
             expanded = nil
             selection = s.id
-          } else if value == "right" || value == "tab" {
+          } else if value == "right" {
             expanded = s.id
             selection = s["tools"].rows.first?.id ?? s.id
           } else {
             open(.service(s.id))
           }
-        } else if value == "left" || value == "tab" {
+        } else if value == "left" {
           selection = expanded ?? ""
         } else {
           inspect(row.id)
         }
-      case .skills: open(.skill(row.id))
-      case .agents: open(.agent(row.id))
+      case .skills, .agents: openCatalogRecord(row.id)
       case .approvals: open(.review(row.id))
       case .activity: open(.event(row.id))
       default: return false
@@ -140,6 +155,25 @@ extension Workspace {
       return true
     }
     return false
+  }
+  private func followSelection() {
+    guard !searching else { return }
+    if route.isRecord && (page == .agents || page == .skills) { openCatalogRecord(selection) }
+    if page == .connections && !route.isRecord {
+      if let check = connectionCheck, highlighted?.id != check.address { connectionCheck = nil }
+      toolFilter = ""
+    }
+  }
+  private func openCatalogRecord(_ id: String) {
+    if page == .skills {
+      open(.skill(id))
+    } else if recentClients {
+      if let match = visibleEvents.first(where: { "observed-\($0.offset)" == id }) {
+        viewRecent(match.offset, match.element)
+      }
+    } else {
+      open(.agent(id))
+    }
   }
   func openConsole() {
     guard online, var c = URLComponents(string: paired ? endpoint : library.text("console")),

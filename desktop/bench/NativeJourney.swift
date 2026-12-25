@@ -217,6 +217,9 @@
             "confirming": m.decision != nil, "editing": m.edit != nil,
             "clipboard": m.clipboard.string(forType: .string) ?? "", "expanded": m.expanded ?? "",
             "filtered": m.onlyIssues, "matches": m.matches.count, "busy": m.busy, "theme": m.theme,
+            "compactRows": m.compactRows, "rawToolNames": m.rawToolNames,
+            "attentionFirst": m.attentionFirst, "technical": m.technical,
+            "toolFilterEmpty": m.toolFilter.isEmpty, "startPage": m.startPage.rawValue,
             "visible": m.visible.map(\.title), "hasSkill": m.detail["content"].present,
             "observedCount": m.library["seen"].rows.count,
             "observedMark": m.result.text("brand"), "hasReportedName": m.result["reported"].flag,
@@ -354,6 +357,7 @@
       throw GatewayError("No visible confirmation button for " + title)
     }
     func drive(_ v: Record) async throws {
+      if let page = Page(rawValue: v.text("startPage")) { m.startPage = page }
       if let appearance = v["appearance"].value as? String { m.theme = appearance }
       if let target = v["switchTo"].value as? String { m.switchTo(target) }
       if let key = v["key"].value as? String { self.key(key) }
@@ -376,6 +380,15 @@
           name: fields[0], url: fields[1], device: fields[2], caFile: fields[3], code: fields[4])
       }
       if let text = v["iconQuery"].value as? String { m.iconQuery = text }
+      if let text = v["listFilter"].value as? String { m.filterCatalog(text) }
+      if let text = v["toolFilter"].value as? String { m.toolFilter = text }
+      if let text = v["iconURL"].value as? String {
+        m.clearIconDraft()
+        m.iconDraft.url = text
+      }
+      if let file = v["iconFile"].value as? String {
+        m.importIcon(file: URL(fileURLWithPath: file))
+      }
       if let marker = v["press"].value as? String { try press(marker) }
       if let q = v["search"].value as? String {
         m.query = q

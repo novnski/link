@@ -75,6 +75,11 @@ pub async fn start_daemon(config: &Config) -> Result<Value, String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("MallocSpaceEfficient").is_none() {
+        cmd.env("MallocSpaceEfficient", "1");
+    }
+
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

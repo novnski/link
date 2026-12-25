@@ -13,11 +13,12 @@ func titleForTool(_ value: String) -> String {
 }
 
 extension Workspace {
-  func indexContent() {
-    var results: [(String, SearchHit)] = []
+  private func makeSearchIndex() -> [SearchHit] {
+    var results: [SearchHit] = []
     func append(_ hit: SearchHit, _ more: String = "") {
-      results.append(
-        ([hit.kind, hit.title, hit.note, more].joined(separator: " ").lowercased(), hit))
+      var hit = hit
+      hit.searchText = "\(hit.kind) \(hit.title) \(hit.note) \(more)".lowercased()
+      results.append(hit)
     }
     for r in pending {
       append(
@@ -25,20 +26,23 @@ extension Workspace {
           id: r.id, title: r.text("title"), note: r.text("summary"), kind: "Approval",
           icon: "checkmark.shield", tint: .orange, route: .review(r.id)))
     }
+    var titles: [String: String] = [:]
     for s in services {
       let transport = s.text("transport")
       let serviceID = s.id
       let serviceName = s.title
       append(
         SearchHit(
-          id: s.id, title: s.title, note: brief(s), kind: "Connection", icon: "link", tint: .blue,
-          route: .service(s.id)), s.id + " " + transport)
+          id: serviceID, title: serviceName, note: brief(s), kind: "Connection", icon: "link",
+          tint: .blue, route: .service(serviceID)), serviceID + " " + transport)
       for t in s["tools"].rows {
         let path = t.id
         let name = t.text("name", path)
+        let title = titles[name] ?? labelForTool(name)
+        titles[name] = title
         append(
           SearchHit(
-            id: path, title: titleForTool(name) + " · " + serviceName, note: path, kind: "Tool",
+            id: path, title: title + " · " + serviceName, note: path, kind: "Tool",
             icon: "wrench.and.screwdriver", tint: .blue, route: .service(serviceID), tool: path),
           transport)
       }
@@ -46,13 +50,13 @@ extension Workspace {
     for s in skills {
       append(
         SearchHit(
-          id: s.id, title: s.title, note: s.text("description"), kind: "Skill",
+          id: s.id, title: s.skillTitle, note: s.text("description"), kind: "Skill",
           icon: Page.skills.icon, tint: .purple, route: .skill(s.id)), s.id)
     }
-    for c in connected {
+    for c in agents {
       append(
         SearchHit(
-          id: "agent:" + c.id, title: c.title, note: "Manage access", kind: "Agent", icon: "cpu",
+          id: "client:" + c.id, title: c.title, note: c.clientState, kind: "Client", icon: "cpu",
           tint: .blue, route: .agent(c.id)))
     }
     for p in Page.allCases {
@@ -61,24 +65,37 @@ extension Workspace {
           id: "page:" + p.rawValue, title: p.rawValue, note: "Open " + p.rawValue, kind: "Page",
           icon: p.icon, tint: .blue, route: .page(p)))
     }
-    searchIndex = results
+    return results
   }
   func search() {
     let words = query.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
     guard !words.isEmpty else {
+      // Release the full catalog between searches. Only the last hits may be reused.
+      searchIndex = []
       matches = []
       selection = ""
       return
     }
-    if searchIndex.isEmpty { indexContent() }
-    if let (prior, list) = previousSearch, prior == words {
-      matches = list
-    } else {
-      matches = searchIndex.compactMap { entry in
-        words.allSatisfy { entry.0.contains($0) } ? entry.1 : nil
+    // Extending every existing term can only narrow the last result set.
+    // Backspace or a replacement term needs the full catalog again.
+    let candidates: [SearchHit]
+    if let (prior, list) = previousSearch, words.count >= prior.count,
+      zip(words, prior).allSatisfy({ $0.hasPrefix($1) })
+    {
+      if prior == words {
+        matches = list
+        selection = list.first?.id ?? ""
+        return
       }
-      previousSearch = (words, matches)
+      candidates = list
+    } else {
+      if searchIndex.isEmpty { searchIndex = makeSearchIndex() }
+      candidates = searchIndex
     }
+    matches = candidates.filter { hit in
+      words.allSatisfy { hit.searchText.contains($0) }
+    }
+    previousSearch = (words, matches)
     selection = matches.first?.id ?? ""
   }
   func select(_ hit: SearchHit) {
@@ -119,7 +136,8 @@ extension Workspace {
     }
   }
   func refreshTools(_ s: Record) {
-    guard !paired else { return }
+    guard !paired, !busy else { return }
+    connectionCheck = nil
     perform("refresh", ["address": s.id]) { [weak self] _ in self?.status = "Tools refreshed" }
   }
   func ask(_ r: Record, action: String = "accept", scope: String = "once") {
@@ -254,7 +272,7 @@ extension Workspace {
         setup.preview = Record()
         go(.home)
         open(.service(setup.resumeAddress))
-        status = "Sign in before connecting your agent."
+        status = "Sign in before connecting your client."
         return
       }
       guard reply["verified"].flag else {

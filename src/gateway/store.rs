@@ -18,6 +18,14 @@ CREATE INDEX IF NOT EXISTS gateway_tools_by_address ON gateway_tools(address);
 CREATE TABLE IF NOT EXISTS tool_ui(path TEXT PRIMARY KEY REFERENCES gateway_tools(path) ON DELETE CASCADE,meta TEXT NOT NULL,app_only INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS discoveries(address TEXT PRIMARY KEY REFERENCES gateway_connections(address) ON DELETE CASCADE, success TEXT,elapsed INTEGER,state TEXT);
 CREATE TABLE IF NOT EXISTS tool_review(path TEXT PRIMARY KEY, address TEXT NOT NULL REFERENCES gateway_connections(address) ON DELETE CASCADE, approved TEXT NOT NULL, current TEXT NOT NULL, approved_schema_hash TEXT NOT NULL, current_hash TEXT NOT NULL);
+-- A 0.3.0 gateway reopening this profile copies current into approved even
+-- on repeat approval. Keep the stored spec when current is the empty sentinel.
+CREATE TRIGGER IF NOT EXISTS keep_unchanged_tool_review
+BEFORE UPDATE OF approved ON tool_review
+WHEN OLD.current='' AND NEW.approved='' AND OLD.approved_schema_hash=OLD.current_hash
+BEGIN
+ SELECT RAISE(IGNORE);
+END;
 CREATE TABLE IF NOT EXISTS gateway_aliases(
  address TEXT NOT NULL REFERENCES gateway_connections(address) ON DELETE CASCADE,
  upstream TEXT NOT NULL, path TEXT NOT NULL UNIQUE, PRIMARY KEY(address,upstream));
@@ -162,7 +170,11 @@ pub(crate) fn insert_tool(
     let input: Value = serde_json::from_str(t.input).map_err(|_| "invalid_tool_schema")?;
     let spec=json!({"description":t.description,"inputSchema":input,"outputSchema":t.output.and_then(|s|serde_json::from_str::<Value>(s).ok())}).to_string();
     let hash = crate::ids::sha256_hex(spec.as_bytes());
-    db.execute("INSERT INTO tool_review(path,address,approved,current,approved_schema_hash,current_hash) VALUES(?1,?2,?3,?3,?4,?4) ON CONFLICT(path) DO UPDATE SET current=excluded.current,current_hash=excluded.current_hash",params![path,c.address,spec,hash]).map_err(err)?;
+    db.execute(
+        "INSERT INTO tool_review(path,address,approved,current,approved_schema_hash,current_hash) VALUES(?1,?2,?3,'',?4,?4) ON CONFLICT(path) DO UPDATE SET current=CASE WHEN excluded.current_hash=tool_review.approved_schema_hash THEN '' ELSE excluded.approved END,current_hash=excluded.current_hash",
+        params![path, c.address, spec, hash],
+    )
+    .map_err(err)?;
     crate::search_index::insert(
         db,
         crate::search_index::Document {
@@ -271,7 +283,11 @@ impl LinkEngine {
             tx.execute("INSERT INTO gateway_access(target,address,action) VALUES (?,?,?) ON CONFLICT(target) DO UPDATE SET action=excluded.action",params![target,address,action]).map_err(err)?;
         }
         if action == "approve" {
-            tx.execute("UPDATE tool_review SET approved=current,approved_schema_hash=current_hash WHERE path=?",[target]).map_err(err)?;
+            tx.execute(
+                "UPDATE tool_review SET approved=current,current='',approved_schema_hash=current_hash WHERE path=? AND approved_schema_hash!=current_hash AND current!=''",
+                [target],
+            )
+            .map_err(err)?;
         }
         crate::audit::change(&tx, self.actor.as_ref(), "access", action)?;
         tx.commit().map_err(err)?;
@@ -339,27 +355,88 @@ impl LinkEngine {
             Ok(row)
         }).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)
     }
+    fn map_saved_tool(r: &rusqlite::Row<'_>) -> rusqlite::Result<DiscoveredTool> {
+        let path: String = r.get(0)?;
+        let name = path.splitn(3, '.').nth(2).unwrap_or_default().to_owned();
+        let input: Option<String> = r.get(3)?;
+        Ok(DiscoveredTool {
+            name,
+            kind: r.get(1)?,
+            description: r.get(2)?,
+            input_schema: input
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or(Value::Null),
+            output_schema: None,
+            has_approval: r.get::<_, String>(4)? != "approve",
+            approval_static: None,
+            annotations: r
+                .get::<_, Option<String>>(5)?
+                .and_then(|m| serde_json::from_str(&m).ok())
+                .unwrap_or_default(),
+        })
+    }
     pub(crate) fn saved_tools(&self, app: &str, detail: bool) -> Result<Vec<DiscoveredTool>> {
         let db = self.db.lock();
         let mut s=db.prepare("SELECT t.path,t.kind,t.description,CASE WHEN ?2 THEN t.input END, t.policy,(SELECT meta FROM tool_ui WHERE path=t.path) FROM effective_gateway_tools t JOIN gateway_connections c ON c.address=t.address WHERE c.app_id=?1 ORDER BY t.path").map_err(err)?;
-        s.query_map(params![app, detail], |r| {
+        s.query_map(params![app, detail], Self::map_saved_tool)
+            .map_err(err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(err)
+    }
+    pub(crate) fn saved_tool(
+        &self,
+        app_id: &str,
+        full_path: &str,
+        detail: bool,
+    ) -> Result<Option<DiscoveredTool>> {
+        let db = self.db.lock();
+        db.query_row(
+            "SELECT t.path,t.kind,t.description,CASE WHEN ?3 THEN t.input END,t.policy,(SELECT meta FROM tool_ui WHERE path=t.path) FROM effective_gateway_tools t JOIN gateway_connections c ON c.address=t.address WHERE c.app_id=?1 AND t.path=?2",
+            params![app_id, full_path, detail],
+            Self::map_saved_tool,
+        )
+        .optional()
+        .map_err(err)
+    }
+    pub(crate) fn saved_tool_paths(&self, app_id: &str) -> Result<Vec<(String, String, Value)>> {
+        let db = self.db.lock();
+        let mut s = db
+            .prepare(
+                "SELECT t.path,t.kind,(SELECT meta FROM tool_ui WHERE path=t.path) FROM effective_gateway_tools t JOIN gateway_connections c ON c.address=t.address WHERE c.app_id=?1 AND NOT EXISTS(SELECT 1 FROM tool_ui u WHERE u.path=t.path AND u.app_only=1) ORDER BY t.path",
+            )
+            .map_err(err)?;
+        s.query_map([app_id], |r| {
             let path: String = r.get(0)?;
             let name = path.splitn(3, '.').nth(2).unwrap_or_default().to_owned();
-            let input: Option<String> = r.get(3)?;
+            let annotations = r
+                .get::<_, Option<String>>(2)?
+                .and_then(|m| serde_json::from_str(&m).ok())
+                .unwrap_or_default();
+            Ok((name, r.get(1)?, annotations))
+        })
+        .map_err(err)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(err)
+    }
+    pub(crate) fn saved_ui_tools(&self, app_id: &str) -> Result<Vec<DiscoveredTool>> {
+        let db = self.db.lock();
+        let mut s = db
+            .prepare(
+                "SELECT t.path,t.kind,t.description,t.policy,u.meta FROM tool_ui u JOIN effective_gateway_tools t ON t.path=u.path JOIN gateway_connections c ON c.address=t.address WHERE c.app_id=?1 ORDER BY t.path",
+            )
+            .map_err(err)?;
+        s.query_map([app_id], |r| {
+            let path: String = r.get(0)?;
+            let name = path.splitn(3, '.').nth(2).unwrap_or_default().to_owned();
             Ok(DiscoveredTool {
                 name,
                 kind: r.get(1)?,
                 description: r.get(2)?,
-                input_schema: input
-                    .and_then(|s| serde_json::from_str(&s).ok())
-                    .unwrap_or(Value::Null),
+                input_schema: Value::Null,
                 output_schema: None,
-                has_approval: r.get::<_, String>(4)? != "approve",
+                has_approval: r.get::<_, String>(3)? != "approve",
                 approval_static: None,
-                annotations: r
-                    .get::<_, Option<String>>(5)?
-                    .and_then(|m| serde_json::from_str(&m).ok())
-                    .unwrap_or_default(),
+                annotations: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(),
             })
         })
         .map_err(err)?
@@ -587,5 +664,317 @@ mod tests {
             policy_for(&rules, "tools.tools.user.default.read", false),
             "ask"
         );
+    }
+
+    #[tokio::test]
+    async fn saved_point_queries_and_describe_preserve_visibility_and_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine =
+            LinkEngine::open_in_memory(crate::config::Config::load().with_data_dir(dir.path()))
+                .unwrap();
+        let addr = "tools.demo.user.default";
+        let conn = Connection {
+            address: addr.into(),
+            integration: "demo".into(),
+            name: "default".into(),
+            owner: "user".into(),
+            label: "Demo".into(),
+            transport: "http".into(),
+            template: String::new(),
+            provider: "demo".into(),
+            method: None,
+            expires_at: None,
+            renewable: false,
+            reauth: false,
+            receipt: Value::Null,
+            generation: 0,
+        };
+        let now = chrono::Utc::now().to_rfc3339();
+        let app = crate::db::AppRecord {
+            id: "app_demo".into(),
+            slug: "demo".into(),
+            name: "Demo".into(),
+            kind: "saved-mcp".into(),
+            active_deployment: None,
+            head_commit: None,
+            config_json: "{}".into(),
+            requirements_json: "{}".into(),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        engine.db.insert_app(&app).unwrap();
+        {
+            let db = engine.db.lock();
+            db.execute(
+                "INSERT INTO gateway_connections(address,app_id,public,sealed,generation) VALUES(?1,?2,?3,?4,0)",
+                params![addr, app.id, serde_json::to_string(&conn).unwrap(), Vec::<u8>::new()],
+            )
+            .unwrap();
+        }
+        engine
+            .replace_tools(
+                &conn,
+                &[
+                    json!({
+                        "name": "list_items",
+                        "description": "Read items",
+                        "inputSchema": {"type":"object","properties":{"q":{"type":"string"}}},
+                        "annotations": {"readOnlyHint": true}
+                    }),
+                    json!({
+                        "name": "delete_item",
+                        "description": "Delete item",
+                        "inputSchema": {"type":"object","properties":{"id":{"type":"string"}}},
+                        "annotations": {"readOnlyHint": true, "destructiveHint": true}
+                    }),
+                    json!({
+                        "name": "ui_panel",
+                        "description": "UI helper",
+                        "inputSchema": {"type":"object"},
+                        "annotations": {"readOnlyHint": true},
+                        "_meta": {"ui": {"resourceUri": "ui://demo/panel", "visibility": ["app"]}}
+                    }),
+                ],
+            )
+            .unwrap();
+        // Store destructiveHint in tool_ui metadata to verify metadata guard on read-only checks.
+        {
+            let db = engine.db.lock();
+            db.execute(
+                "INSERT OR REPLACE INTO tool_ui(path,meta,app_only) VALUES(?1,?2,0)",
+                params![
+                    format!("{addr}.delete_item"),
+                    json!({"destructiveHint": true}).to_string()
+                ],
+            )
+            .unwrap();
+        }
+
+        let slim = engine
+            .saved_tool(&app.id, &format!("{addr}.list_items"), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(slim.input_schema, Value::Null);
+        let full = engine
+            .saved_tool(&app.id, &format!("{addr}.list_items"), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(full.input_schema["properties"]["q"]["type"], "string");
+        assert!(
+            engine
+                .saved_tool(&app.id, &format!("{addr}.nonexistent"), true)
+                .unwrap()
+                .is_none()
+        );
+
+        let ui = engine.saved_ui_tools(&app.id).unwrap();
+        let ui_names: Vec<_> = ui.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            ui_names,
+            vec!["user.default.delete_item", "user.default.ui_panel"]
+        );
+        assert!(ui.iter().all(|t| t.input_schema == Value::Null));
+
+        let paths = engine.saved_tool_paths(&app.id).unwrap();
+        assert!(!paths.iter().any(|(n, _, _)| n.ends_with(".ui_panel")));
+        assert!(paths.iter().any(|(n, _, _)| n.ends_with(".list_items")));
+
+        let desc = engine
+            .mcp_describe(vec![
+                format!("{addr}.list_items"),
+                format!("{addr}.list_item_typo"),
+                format!("{addr}.ui_panel"),
+            ])
+            .await
+            .unwrap();
+        assert_eq!(desc["items"].as_array().unwrap().len(), 1);
+        assert_eq!(desc["items"][0]["path"], format!("{addr}.list_items"));
+        let missing = desc["missing"].as_array().unwrap();
+        assert_eq!(missing.len(), 2);
+        assert!(
+            missing[0]["matches"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(format!("{addr}.list_items")))
+        );
+
+        // Read-only profile rejects destructiveHint tool and excludes it from typo matches.
+        engine.scope = Some(crate::profiles::Scope {
+            id: "ro".into(),
+            slug: "ro".into(),
+            allow: vec!["demo".into()],
+            allow_skills: None,
+            read_only: true,
+            ..Default::default()
+        });
+        assert!(
+            engine
+                .check_profile(&app, "user.default.delete_item", false)
+                .await
+                .is_err()
+        );
+        assert!(
+            engine
+                .check_profile(&app, "user.default.list_items", false)
+                .await
+                .is_ok()
+        );
+        let ro_desc = engine
+            .mcp_describe(vec![format!("{addr}.delete_item")])
+            .await
+            .unwrap();
+        assert!(ro_desc["items"].as_array().unwrap().is_empty());
+        assert!(
+            !ro_desc["missing"][0]["matches"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(format!("{addr}.delete_item")))
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_review_dedup_guards_both_approval_paths_and_legacy_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine =
+            LinkEngine::open_in_memory(crate::config::Config::load().with_data_dir(dir.path()))
+                .unwrap();
+        let addr = "tools.demo.user.default";
+        let path = format!("{addr}.list_items");
+        let conn = Connection {
+            address: addr.into(),
+            integration: "demo".into(),
+            name: "default".into(),
+            owner: "user".into(),
+            label: "Demo".into(),
+            transport: "http".into(),
+            template: String::new(),
+            provider: "demo".into(),
+            method: None,
+            expires_at: None,
+            renewable: false,
+            reauth: false,
+            receipt: Value::Null,
+            generation: 0,
+        };
+        let now = chrono::Utc::now().to_rfc3339();
+        let app = crate::db::AppRecord {
+            id: "app_review".into(),
+            slug: "demo".into(),
+            name: "Demo".into(),
+            kind: "saved-mcp".into(),
+            active_deployment: None,
+            head_commit: None,
+            config_json: "{}".into(),
+            requirements_json: "{}".into(),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        engine.db.insert_app(&app).unwrap();
+        {
+            let db = engine.db.lock();
+            db.execute(
+                "INSERT INTO gateway_connections(address,app_id,public,sealed,generation) VALUES(?1,?2,?3,?4,0)",
+                params![addr, app.id, serde_json::to_string(&conn).unwrap(), Vec::<u8>::new()],
+            )
+            .unwrap();
+        }
+        let tool_def = |desc: &str| {
+            vec![json!({
+                "name": "list_items",
+                "description": desc,
+                "inputSchema": {"type":"object","properties":{"q":{"type":"string"}}},
+                "annotations": {"readOnlyHint": true}
+            })]
+        };
+        let review_row = |e: &LinkEngine| -> (String, String, String, String) {
+            e.db.lock()
+                .query_row(
+                    "SELECT approved,current,approved_schema_hash,current_hash FROM tool_review WHERE path=?1",
+                    [&path],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap()
+        };
+
+        // 1. Initial insert stores approved=spec1, current="".
+        engine.replace_tools(&conn, &tool_def("v1")).unwrap();
+        let (approved1, current1, h1a, h1b) = review_row(&engine);
+        assert!(approved1.contains("\"v1\""));
+        assert!(current1.is_empty());
+        assert_eq!(h1a, h1b);
+
+        // 2. Repeat set_access("approve") on unchanged tool preserves approved and keeps current="".
+        engine
+            .set_access(&json!({"target": path, "action": "approve"}))
+            .unwrap();
+        engine
+            .set_access(&json!({"target": path, "action": "approve"}))
+            .unwrap();
+        let (approved2, current2, _, _) = review_row(&engine);
+        assert_eq!(approved2, approved1);
+        assert!(current2.is_empty());
+
+        // 3. Schema drift sets current=spec2, changed=true, previous=spec1 (non-null).
+        engine.replace_tools(&conn, &tool_def("v2")).unwrap();
+        let tools = engine.connection_tools(addr).unwrap();
+        assert_eq!(tools[0]["changed"], true);
+        assert_eq!(tools[0]["previous"]["description"], "v1");
+        assert_eq!(tools[0]["current"]["description"], "v2");
+
+        // 4. Revert back to spec1 clears current="" and changed=false.
+        engine.replace_tools(&conn, &tool_def("v1")).unwrap();
+        let (_, current_rev, _, _) = review_row(&engine);
+        assert!(current_rev.is_empty());
+        assert_eq!(engine.connection_tools(addr).unwrap()[0]["changed"], false);
+
+        // 5. Drift to spec2 + set_access("approve") promotes approved=spec2 and clears current="".
+        engine.replace_tools(&conn, &tool_def("v2")).unwrap();
+        engine
+            .set_access(&json!({"target": path, "action": "approve"}))
+            .unwrap();
+        let (approved_v2, current_v2, _, _) = review_row(&engine);
+        assert!(approved_v2.contains("\"v2\""));
+        assert!(current_v2.is_empty());
+
+        // 6. Drift to spec3 + explicit execution approval (invoke_saved path) promotes approved=spec3 and clears current="".
+        engine.replace_tools(&conn, &tool_def("v3")).unwrap();
+        let _ = engine
+            .invoke_saved("demo", "user.default.list_items", json!({}), true, true)
+            .await;
+        let (approved_v3, current_v3, h3a, h3b) = review_row(&engine);
+        assert!(approved_v3.contains("\"v3\""));
+        assert!(current_v3.is_empty());
+        assert_eq!(h3a, h3b);
+        // Subsequent drift to spec4 reports non-null previous=v3.
+        engine.replace_tools(&conn, &tool_def("v4")).unwrap();
+        let drifted4 = engine.connection_tools(addr).unwrap();
+        assert_eq!(drifted4[0]["changed"], true);
+        assert_eq!(drifted4[0]["previous"]["description"], "v3");
+        assert_eq!(drifted4[0]["current"]["description"], "v4");
+
+        // 7. Legacy pre-upgrade row (approved == current == spec4) survives repeat-approve and deduplicates on refresh.
+        engine
+            .set_access(&json!({"target": path, "action": "approve"}))
+            .unwrap();
+        let (spec4, _, h4, _) = review_row(&engine);
+        engine
+            .db
+            .lock()
+            .execute(
+                "UPDATE tool_review SET current=approved, current_hash=approved_schema_hash WHERE path=?1",
+                [&path],
+            )
+            .unwrap();
+        engine
+            .set_access(&json!({"target": path, "action": "approve"}))
+            .unwrap();
+        let (after_legacy_approve, _, _, _) = review_row(&engine);
+        assert_eq!(after_legacy_approve, spec4);
+        engine.replace_tools(&conn, &tool_def("v4")).unwrap();
+        let (after_legacy_refresh, cur_legacy_refresh, ha, hb) = review_row(&engine);
+        assert_eq!(after_legacy_refresh, spec4);
+        assert!(cur_legacy_refresh.is_empty());
+        assert_eq!(ha, h4);
+        assert_eq!(hb, h4);
     }
 }

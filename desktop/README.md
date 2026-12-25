@@ -25,10 +25,16 @@ LINK_DATA_DIR=/path/to/profile desktop/target/Link.app/Contents/MacOS/Link --bac
 Click the workspace name above the sidebar to switch between Personal and saved [paired gateways](../docs/operations.md#pair-a-second-machine). The CLI default stays unchanged. `mlink --remote shared desktop` opens a separate installed window for a named pairing. Confirm the target, member, profile, workspace suffix and endpoint before using an account. A disconnected pairing clears the current data. A normal refresh never resubmits a previous operation.
 
 1. Choose **Connect your first app** or the plus button in Connections. Pick a provider, paste an MCP address or enter a trusted local program. Check the destination before discovery. [Private registration](../docs/operations.md#add-an-http-endpoint-by-url) may be required.
-2. Save the connection. Complete sign-in on the provider’s page if prompted. Select **Test connection** to read the live tool list. This works with zero external clients and creates no client files. A newly authenticated provider can return a preview before any tools are saved. Use **Refresh tools** to save its catalog.
-3. Optionally open **Clients**. **Any MCP client** shows stdio and HTTP settings for this workspace. **Setup guides** preserves the managed installers and file previews. **Test & connect** verifies the actual MCP bridge before and after saving. If this flow needs provider consent, finish signing in, then choose **Finish connecting**. A new managed local profile starts read only. A paired client inherits its workspace profile.
+2. Save the connection and sign in if prompted. **Test connection** checks discovery inline, preserves your filter and never runs a tool or creates client files. For a new provider it can preview tools before saving them. **Refresh tools** saves the catalog.
+3. Choose **Connect client** on the connection, or search **Clients** and select a client to set up or manage. **Manual setup** shows stdio and HTTP configuration for this workspace. **Test & connect** verifies the MCP bridge before and after saving. If this flow needs provider consent, finish signing in, then choose **Finish connecting**. A new managed local profile starts read only. A paired client inherits its workspace profile.
 
-**Recent client activity** distinguishes observed requests from configured entries. Reported names and versions identify neither the signed-in person nor the provider account. See [client labels and storage](../docs/clients.md#start-without-a-client).
+**Clients → Recent** shows observed requests separately from configured entries. Reported names and versions identify neither the signed-in person nor the provider account. See [client labels and storage](../docs/clients.md#start-without-a-client).
+
+### Connection icons
+
+Click the pencil on a connection’s icon. Choose a common built-in icon, **Automatic**, or **Initials**. For a custom image, choose a file or paste an HTTPS image, website or MCP address. Select **Preview**, then **Apply icon**. Website lookups run only on request, with a separate session that has no provider credentials. For an MCP or SSE path, Link looks at the site root for a declared icon or the conventional favicon.
+
+The desktop limits the input to 5 MB and stores a PNG up to 96 pixels on its longest edge under the local profile’s `desktop-icons` directory. It discards the source address and image metadata. Custom artwork stays on this Mac. Choosing a built-in icon, **Automatic** or **Initials** clears the local image. The icon and initials are display hints only.
 
 Use **Settings → Add work access** on this Mac to accept a private invitation. If the operator provided a private certificate authority, check the optional box and supply the absolute path to its public PEM certificate. The app stores trust for that gateway only. Select **Browse Personal + …** to see the chosen pairing’s services and skills alongside your private ones. A work item opens in the matching profile after a fresh read. The selected gateway gets no personal catalog. **Team administration** appears only for authorized accounts. An owner can review removal impact and choose individual provider sign-in or a dedicated company identity.
 
@@ -37,12 +43,13 @@ Use **Settings → Add work access** on this Mac to accept a private invitation.
 ## Navigate and inspect
 
 - Press **1–7** to open Home, Connections, Skills, Clients, Approvals, Activity and Settings. **⌘F**, **⌘K** or **/** focuses search. Combine a provider name and tool name to narrow results. Text fields retain normal editing shortcuts.
-- In Connections, **Needs attention** filters problem services. Click a service name for its detail page or its disclosure control for inline tools. **↑ / ↓** moves the selection. **→** enters tools, **←** returns to the connection, Return inspects a tool and Esc steps back.
-- **⌘C** copies selected text. **⇧⌘C** copies the current path or open schema. Use the toolbar menu to copy the gateway URL. Technical details also show the endpoint in the sidebar. **⌘R** reloads the selected gateway. **⇧⌘R** refreshes a local service’s tools.
-- The service actions menu supports **Refresh token**, **Sign in again** and **Cancel sign-in** when permitted. Last verification, last renewal and expiry are separate facts. Paired browser handoffs open on the connecting computer.
+- **Connections**, **Skills** and **Clients** have searchable lists with a detail pane. Narrow windows switch between list and detail. Use arrows, Return and Esc to navigate. Select **View source** in a skill to see its Markdown. **Copy** preserves the full document.
+- In Connections, **Needs attention** filters problem services. A disclosure arrow reveals tools inline. **Search tools** appears above six or more tools and accepts a path or words from the display name. Open **Technical details** for the address, process scope and connection dates.
+- **⌘C** copies selected text. **⇧⌘C** copies the current path or open schema. Copy the gateway URL from Settings or the Link Workspace menu. **⌘R** reloads the selected gateway. **⇧⌘R** refreshes a local service’s tools.
+- Use **Refresh token**, **Sign in again** and **Cancel sign-in** when permitted. Last verification, last renewal and expiry are separate facts. Paired browser handoffs open on the connecting computer.
 - Use an access picker or **⌘P**. In the editor, choose **1–4** and press Return to save. A dot marks an explicit rule. A tool override takes precedence over the service default. **Inherit** removes the selected rule. A newer edit by another client requires a fresh review.
 - In **Approvals**, inspect the original request and account aliases when supplied. Choose once, session or always, decline, cancel or provide the requested JSON answer. Confirm the final decision explicitly. A paired device must use a separate reviewer session to approve a request.
-- **Settings** controls appearance and the per-workspace technical detail preference shared with the TUI.
+- **Settings** (⌘,) controls appearance, start page, compact rows, original tool names and whether connections needing attention appear first. The technical detail preference is shared with the terminal for the selected workspace.
 
 ## Developer Tools
 

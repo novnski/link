@@ -6,13 +6,11 @@ struct DeveloperView: View {
     m.paired ? [.playground, .health] : DeveloperSection.allCases
   }
   var body: some View {
-    Heading("Developer tools", "Inspect the current workspace and run tools with its permissions.")
-    Picker("View", selection: $m.developer) {
-      ForEach(sections) { section in
-        Text(section.rawValue + (section == .changes && m.foundChanges ? " •" : "")).tag(section)
-      }
-    }.labelsHidden().pickerStyle(.segmented)
-      .onAppear { if !sections.contains(m.developer) { m.developer = .playground } }
+    Heading("Developer Tools", "Inspect the current workspace and run tools with its permissions.")
+    ViewThatFits(in: .horizontal) {
+      chooser.labelsHidden().pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
+      chooser.pickerStyle(.menu)
+    }.onAppear { if !sections.contains(m.developer) { m.developer = .playground } }
     if m.paired && m.developer != .playground {
       Facts(
         "Gateway",
@@ -31,20 +29,30 @@ struct DeveloperView: View {
       }
     }
   }
+  private var chooser: some View {
+    Picker("View", selection: $m.developer) {
+      ForEach(sections) { section in
+        Text(section.rawValue + (section == .changes && m.foundChanges ? " •" : "")).tag(section)
+      }
+    }
+  }
 }
 
 struct Playground: View {
   @ObservedObject var m: Workspace
   @State private var filter = ""
   private var tools: [Record] {
-    m.desk["tools"].rows.filter {
-      filter.isEmpty || $0.id.localizedCaseInsensitiveContains(filter) || $0.id == m.toolPath
+    let tools = m.desk["tools"].rows
+    guard tools.count > 5 else { return tools }
+    return tools.filter {
+      filter.isEmpty || matchesTerms(filter, [$0.id, titleForTool($0.text("name"))])
+        || $0.id == m.toolPath
     }
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      if m.desk["tools"].rows.count > 20 {
-        TextField("Filter by tool path", text: $filter).textFieldStyle(.roundedBorder)
+      if m.desk["tools"].rows.count > 5 {
+        ListSearch(prompt: "Search tools", text: $filter)
       }
       let options = tools
       HStack {
@@ -66,14 +74,13 @@ struct Playground: View {
       } else {
         JSONEditor(title: "Input (JSON object)", text: $m.input)
       }
-      HStack {
-        Button("Run") { m.run() }.buttonStyle(.borderedProminent).controlSize(.large).disabled(
-          m.busy
-        ).controlID("playground-run")
+      HStack(spacing: 8) {
+        Button("Run") { m.run() }.buttonStyle(.borderedProminent).disabled(m.busy)
+          .controlID("playground-run")
         Button("Review pending") { m.open(.page(.approvals)) }
         Spacer()
         if !m.output.isEmpty { Button("Copy result") { m.copy(m.output) } }
-      }
+      }.controlSize(.large)
       if m.output.isEmpty {
         Text("Run once. Reconnecting or refreshing will not repeat a request.").foregroundStyle(
           .secondary)

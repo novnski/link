@@ -1479,6 +1479,11 @@ impl LinkEngine {
                 .iter()
                 .find(|a| a.slug == normalized_slug)
                 .ok_or_else(|| format!("App '{app_slug}' not found"))?;
+            if app.kind == "saved-mcp" {
+                return Err(format!(
+                    "Skill '{skill_name}' not found in app '{app_slug}'"
+                ));
+            }
             let manifest = self.load_app_manifest(app).await?;
             let version = app
                 .active_deployment
@@ -1565,6 +1570,9 @@ impl LinkEngine {
         let mut unavailable = Vec::new();
 
         for app in &apps {
+            if app.kind == "saved-mcp" {
+                continue;
+            }
             if let Some(filter) = app_filter {
                 let norm = if filter == "executor" { "link" } else { filter };
                 if app.slug != norm {
@@ -1831,9 +1839,10 @@ impl LinkEngine {
         let mut all_paths: Vec<String> = Vec::new();
         let mut tool_index: HashMap<String, (AppRecord, DiscoveredTool)> = HashMap::new();
 
-        let slugs: HashSet<_> = paths
+        let canonical_paths: Vec<String> =
+            paths.iter().map(|p| canonicalize_tool_path(p)).collect();
+        let slugs: HashSet<_> = canonical_paths
             .iter()
-            .map(|path| canonicalize_tool_path(path))
             .filter_map(|path| {
                 path.strip_prefix("tools.")?
                     .split_once('.')
@@ -1845,8 +1854,28 @@ impl LinkEngine {
         let unknown = slugs
             .iter()
             .any(|slug| !apps.iter().any(|a| a.slug == *slug));
+        let mut need_candidates = unknown;
+        let mut saved_apps_for_candidates: Vec<&AppRecord> = Vec::new();
         for app in &apps {
             if !unknown && !slugs.contains(&app.slug) {
+                continue;
+            }
+            if app.kind == "saved-mcp" && self.actor.is_none() {
+                saved_apps_for_candidates.push(app);
+                let prefix = format!("tools.{}.", app.slug);
+                for canonical in &canonical_paths {
+                    if !canonical.starts_with(&prefix) || tool_index.contains_key(canonical) {
+                        continue;
+                    }
+                    if let Ok(Some(t)) = self.saved_tool(&app.id, canonical, true)
+                        && !crate::mcp::extensions::app_only(&t.annotations)
+                        && self.permitted_tool(app, &t)
+                    {
+                        tool_index.insert(canonical.clone(), (app.clone(), t));
+                    } else {
+                        need_candidates = true;
+                    }
+                }
                 continue;
             }
             if let Ok(manifest) = self.load_app_manifest(app).await {
@@ -1862,14 +1891,33 @@ impl LinkEngine {
                 }
             }
         }
+        if !need_candidates && canonical_paths.iter().any(|c| !tool_index.contains_key(c)) {
+            need_candidates = true;
+        }
+        if need_candidates {
+            let read_only = self.scope.as_ref().is_some_and(|p| p.read_only);
+            for app in saved_apps_for_candidates {
+                if let Ok(rows) = self.saved_tool_paths(&app.id) {
+                    for (name, kind, annotations) in rows {
+                        if crate::mcp::extensions::app_only(&annotations)
+                            || !self.includes(app, Some(&name))
+                            || (read_only
+                                && (kind != "query" || annotations["destructiveHint"] == true))
+                        {
+                            continue;
+                        }
+                        all_paths.push(format!("tools.{}.{name}", app.slug));
+                    }
+                }
+            }
+        }
 
         let mut items = Vec::new();
         let mut missing = Vec::new();
         let mut ns_seen = HashSet::new();
         let mut namespaces = Vec::new();
 
-        for raw_path in paths {
-            let canonical = canonicalize_tool_path(&raw_path);
+        for (raw_path, canonical) in paths.into_iter().zip(canonical_paths) {
             if let Some((app, tool)) = tool_index.get(&canonical) {
                 let sig = render_tool_signature(
                     &canonical,

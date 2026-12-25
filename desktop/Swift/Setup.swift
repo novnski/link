@@ -75,7 +75,8 @@ struct SetupView: View {
           ForEach(m.services) { s in
             if s.id != m.services.first?.id { Divider().padding(.leading, 60) }
             IdentityRow(
-              icon: s.mark, title: s.title, detail: s.providerIdentity, caption: s.connectionState
+              icon: s.mark, title: s.title, detail: s.providerIdentity, caption: s.connectionState,
+              custom: m.customIcons[s.id]
             ) {
               if s.loginNeeded {
                 m.open(.service(s.id))
@@ -150,233 +151,19 @@ struct SetupView: View {
           .buttonStyle(.borderedProminent).controlSize(.large).disabled(m.busy).controlID(
             "test-connect")
         if signIn {
-          Text("Only the provider is saved now. Sign in before connecting the agent.")
+          Text("Only the provider is saved now. Sign in before connecting the client.")
             .foregroundStyle(.secondary)
         } else {
           if m.paired {
-            Text("The agent can see every service granted to this paired profile.").foregroundStyle(
-              .secondary)
+            Text("The client can see every service granted to this paired profile.")
+              .foregroundStyle(
+                .secondary)
           }
           Text("Link tests the bridge before and after updating " + m.setup.plan.text("file")).font(
             .callout
           ).foregroundStyle(.secondary).textSelection(.enabled)
         }
       }
-    }
-  }
-}
-
-struct AgentsView: View {
-  @ObservedObject var m: Workspace
-  var body: some View {
-    HStack {
-      Heading("Clients", "Use Link from any compatible MCP client. Setup is optional.")
-      Spacer()
-      Button {
-        m.open(.panel(.guides))
-      } label: {
-        Label("Setup guides", systemImage: "book")
-      }.controlSize(.large).controlID("setup-guides")
-    }
-    Cluster(title: "") {
-      IdentityRow(
-        icon: "", title: "Any MCP client",
-        detail: "Launch Link over stdio or use its HTTP address.", caption: "Manual setup",
-        fallback: "terminal"
-      ) {
-        m.open(.panel(.manual))
-      }.controlID("manual-setup")
-    }
-    Cluster(title: "Configured on this computer") {
-      if m.connected.isEmpty {
-        Text("No configuration entries. Your services still work in Link.").foregroundStyle(
-          .secondary
-        ).padding(15)
-      }
-      ForEach(m.connected) { client in
-        if client.id != m.connected.first?.id { Divider() }
-        HStack {
-          IdentityRow(
-            icon: MarkBook.client(client.id), title: client.title,
-            detail: "Setup entry saved on this Mac", caption: "Configured", fallback: "display"
-          ) {
-            m.open(.agent(client.id))
-          }.selected(m.selection == client.id).id(client.id).controlID("manage-" + client.id)
-          Toggle(
-            "Configured",
-            isOn: Binding(get: { client["active"].flag }, set: { if !$0 { m.disconnect(client) } })
-          )
-          .labelsHidden().toggleStyle(.switch).accessibilityLabel("Disconnect " + client.title)
-          .disabled(m.busy)
-          .padding(.trailing, 14)
-        }
-      }
-    }
-    if m.snapshot["agentError"].present {
-      Text(m.snapshot.text("agentError")).foregroundStyle(.orange)
-    }
-    if m.agents.contains(where: { $0["conflict"].flag }) {
-      Text(
-        "Some client entries are unmanaged or target another workspace. Review them in Setup guides."
-      ).foregroundStyle(.secondary)
-    }
-    let events = m.library["seen"].rows
-    Cluster(title: "Recent client activity") {
-      if events.isEmpty {
-        Label("No requests seen", systemImage: "clock").foregroundStyle(.secondary).padding(15)
-      }
-      ForEach(Array(events.enumerated()), id: \.offset) { i, event in
-        if i > 0 { Divider() }
-        IdentityRow(
-          icon: event.mark, title: event.text("name"),
-          detail: event.text("operation") + " · " + event.text("transport")
-            + (event["reported"].flag ? " · Self-reported" : ""), caption: seenTime(event),
-          fallback: "waveform.path.ecg"
-        ) {
-          m.result = event
-          m.open(.panel(.activity(i)))
-        }.controlID("observed-" + String(i))
-      }
-    }
-    Text("A saved setup is separate from recent activity. Client names never grant access.")
-      .foregroundStyle(.secondary)
-  }
-}
-struct AgentView: View {
-  @ObservedObject var m: Workspace
-  let id: String
-  var body: some View {
-    if let agent = m.connected.first(where: { $0.id == id }) {
-      let editable = agent["revision"].present
-      Heading(
-        agent.title,
-        editable
-          ? "Choose which services this agent can use."
-          : "This profile is managed outside the agent setup.")
-      Cluster(title: "Service access") {
-        ForEach(m.services) { s in
-          if s.id != m.services.first?.id { Divider().padding(.leading, 14) }
-          Toggle(
-            s.title,
-            isOn: Binding(
-              get: { agent["services"].strings.contains(s.id) },
-              set: { m.chooseAgentGrant(agent, kind: "service", key: s.id, on: $0) })
-          )
-          .toggleStyle(.switch).padding(15).disabled(!editable || m.busy).controlID(
-            "toggle-service-" + s.id)
-        }
-      }
-      if editable {
-        Toggle(
-          "Allow changes",
-          isOn: Binding(
-            get: { !agent["readOnly"].flag },
-            set: { m.chooseAgentGrant(agent, kind: "writes", key: "All services", on: $0) })
-        ).toggleStyle(.switch)
-      }
-      Button("Disconnect agent", role: .destructive) { m.disconnect(agent) }
-    } else {
-      Text("This agent is no longer connected.")
-    }
-  }
-}
-
-struct SkillsView: View {
-  @ObservedObject var m: Workspace
-  var body: some View {
-    HStack {
-      Heading("Skills", "Reusable instructions, available on demand.")
-      Spacer()
-      if m.canPublish {
-        Button {
-          m.open(.panel(.newSkill))
-        } label: {
-          Label("New skill", systemImage: "plus")
-        }.buttonStyle(.borderedProminent).controlSize(.large).controlID("new-skill")
-      }
-    }
-    if m.snapshot["skillsError"].present {
-      Text(m.snapshot.text("skillsError")).foregroundStyle(.orange)
-    }
-    Cluster(title: "Available instructions") {
-      if m.skills.isEmpty { Text("No skills available.").padding(16) }
-      LazyVStack(spacing: 0) {
-        ForEach(m.skills) { s in
-          if s.id != m.skills.first?.id { Divider().padding(.leading, 14) }
-          HStack {
-            Button {
-              m.open(.skill(s.id))
-            } label: {
-              VStack(alignment: .leading, spacing: 4) {
-                Text(s.title).font(.headline)
-                Text(s.text("description")).foregroundStyle(.secondary).lineLimit(3)
-                if m.technical { Text(s.id).font(.caption.monospaced()) }
-              }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).controlID("skill-" + s.id)
-            if s["agents"].rows.count == 1, let row = s["agents"].rows.first,
-              let agent = m.connected.first(where: { $0.id == row.id })
-            {
-              Toggle(
-                s.title,
-                isOn: Binding(
-                  get: { row["enabled"].flag },
-                  set: { m.chooseAgentGrant(agent, kind: "skill", key: s.id, on: $0) })
-              )
-              .toggleStyle(.switch).labelsHidden().help(agent.title).controlID(
-                "toggle-skill-" + s.id)
-            } else {
-              Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-            }
-          }.padding(16).selected(m.selection == s.id).id(s.id)
-        }
-      }
-    }
-    Text("A skill cannot grant permission to use a tool.").foregroundStyle(.secondary)
-  }
-}
-struct SkillView: View {
-  @ObservedObject var m: Workspace
-  let id: String
-  var body: some View {
-    if let skill = m.skills.first(where: { $0.id == id }) {
-      Heading(skill.title, skill.text("description"))
-      if m.detail["content"].present {
-        CodeBlock(text: m.detail.text("content"))
-        if !m.paired && !m.choices.isEmpty && id.hasPrefix("standalone/")
-          && !m.library["shared"].flag
-        {
-          Button("Share a copy") {
-            m.copySource = m.detail
-            m.open(.panel(.sharedCopy(id)))
-          }.controlID("share-skill")
-        }
-      }
-      if m.technical {
-        Facts(
-          "Source",
-          [
-            ("Key", id), ("Revision", skill.text("revision")),
-            ("Files", m.detail["files"].strings.joined(separator: ", ")),
-          ])
-      }
-      if !skill["agents"].rows.isEmpty {
-        Cluster(title: "Optional client access") {
-          ForEach(skill["agents"].rows) { row in
-            if let agent = m.connected.first(where: { $0.id == row.id }) {
-              Toggle(
-                agent.title,
-                isOn: Binding(
-                  get: { row["enabled"].flag },
-                  set: { m.chooseAgentGrant(agent, kind: "skill", key: id, on: $0) })
-              ).toggleStyle(.switch).padding(15)
-            }
-          }
-        }
-      } else {
-        Text("Skill access is determined by your current profile.").foregroundStyle(.secondary)
-      }
-    } else {
-      Text("This skill is no longer available.")
     }
   }
 }

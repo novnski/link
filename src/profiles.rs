@@ -255,10 +255,19 @@ impl LinkEngine {
             return Err("Forbidden: tool outside profile".into());
         }
         if self.scope.as_ref().is_some_and(|s| s.read_only) {
-            let m = self.load_app_manifest_opts(app, offload).await?;
-            if !m.tools.iter().any(|t| {
-                t.name == name && t.kind == "query" && t.annotations["destructiveHint"] != true
-            }) {
+            let allowed = if app.kind == "saved-mcp" && self.actor.is_none() {
+                let path = format!("tools.{}.{name}", app.slug);
+                matches!(
+                    self.saved_tool(&app.id, &path, false)?,
+                    Some(t) if t.kind == "query" && t.annotations["destructiveHint"] != true
+                )
+            } else {
+                let m = self.load_app_manifest_opts(app, offload).await?;
+                m.tools.iter().any(|t| {
+                    t.name == name && t.kind == "query" && t.annotations["destructiveHint"] != true
+                })
+            };
+            if !allowed {
                 return Err("Forbidden: read-only profile".into());
             }
         }

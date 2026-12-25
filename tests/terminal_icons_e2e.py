@@ -11,6 +11,7 @@ import json
 import os
 import pty
 import re
+import runpy
 import select
 import struct
 import subprocess
@@ -18,9 +19,46 @@ import sys
 import tempfile
 import termios
 import time
+import zlib
 from pathlib import Path
 
 from shared_fixture import Hub
+
+
+def check_transparent_icons(directory):
+    """Run the bundle optimizer on keyed RGB and grayscale icons with known pixels."""
+    script = Path(__file__).resolve().parents[1] / "scripts/optimize-art.py"
+    decode = runpy.run_path(str(script))["decode_png_rgba"]
+
+    def chunk(kind, data):
+        return (
+            struct.pack(">I", len(data))
+            + kind
+            + data
+            + struct.pack(">I", zlib.crc32(kind + data))
+        )
+
+    for mode, key, opaque in [
+        (0, b"\x08", b"\x09"),
+        (2, b"\x08\x07\x06", b"\x09\x07\x06"),
+    ]:
+        row = b"\0" + (key + opaque) * 8
+        png = (
+            b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, mode, 0, 0, 0))
+            + chunk(b"tRNS", b"".join(struct.pack(">H", value) for value in key))
+            + chunk(b"IDAT", zlib.compress(row * 16, level=0))
+            + chunk(b"IEND", b"")
+        )
+        icon = directory / "test.icns"
+        icon.write_bytes(
+            struct.pack(">4sI4sI", b"icns", len(png) + 16, b"icp4", len(png) + 8) + png
+        )
+        subprocess.run([sys.executable, script, "--icns", icon], check=True)
+        _, _, _, pixels = decode(icon.read_bytes()[16:])
+        expected = key.ljust(3, key[:1]) + b"\0" + opaque.ljust(3, opaque[:1]) + b"\xff"
+        assert pixels == expected * 128, f"PNG color type {mode} lost transparency"
+
 
 os.umask(0o077)
 exe = Path(sys.argv[1]).resolve()
@@ -142,4 +180,6 @@ with (
     drive("xterm-kitty")
     h.check("bundled PNG crossed PTY and toggling off removed only Link graphics", True)
     h.check("first Enter after launch opens the existing service", True)
+    check_transparent_icons(Path(home))
+    h.check("optimized grayscale and RGB icons preserve transparent color keys", True)
     h.save(receipt)

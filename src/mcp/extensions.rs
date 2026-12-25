@@ -296,10 +296,18 @@ pub async fn resources(e: &LinkEngine, wanted: Option<&str>) -> Result<Value, St
         if !matches!(app.kind.as_str(), "mcp" | "saved-mcp") || !e.includes(&app, None) {
             continue;
         }
-        let Ok(m) = e.load_app_manifest(&app).await else {
-            continue;
+        let tools = if app.kind == "saved-mcp" && e.actor.is_none() {
+            let Ok(tools) = e.saved_ui_tools(&app.id) else {
+                continue;
+            };
+            tools
+        } else {
+            let Ok(m) = e.load_app_manifest(&app).await else {
+                continue;
+            };
+            m.tools
         };
-        for tool in m.tools {
+        for tool in tools {
             if !e.permitted_tool(&app, &tool) {
                 continue;
             }

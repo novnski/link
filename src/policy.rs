@@ -355,12 +355,17 @@ impl LinkEngine {
                 .get_app(slug)
                 .map_err(|_| "Database unavailable")?
                 .ok_or("Unknown app")?;
-            let m = self.load_app_manifest(&app).await?;
-            let t = m
-                .tools
-                .iter()
-                .find(|t| t.name == name)
-                .ok_or("Unknown operation")?;
+            let tool = if app.kind == "saved-mcp" && self.actor.is_none() {
+                self.saved_tool(&app.id, &format!("tools.{target}"), false)?
+                    .ok_or("Unknown operation")?
+            } else {
+                let m = self.load_app_manifest(&app).await?;
+                m.tools
+                    .into_iter()
+                    .find(|t| t.name == name)
+                    .ok_or("Unknown operation")?
+            };
+            let t = &tool;
             if !e.profile_includes(&app, Some(name)) {
                 allowed = false;
                 reason = "outside profile";
