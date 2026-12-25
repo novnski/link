@@ -16,6 +16,7 @@ case "${1:-}" in
         # Retain the original renderer as a separately measured reference.
         cargo build --locked --release --target-dir target
         install -m 755 target/release/link-desktop "$bundle/Contents/MacOS/Link"
+        strip "$bundle/Contents/MacOS/Link"
         destination=target/Link-GPUI.app
         ;;
     ""|--journey)
@@ -36,10 +37,16 @@ case "${1:-}" in
         mkdir -p "$bundle/Contents/Helpers"
         cp ../src/library/art/index.json ../src/library/art/marks.json ../src/library/art/NOTICE.txt Geist-Variable.ttf "$bundle/Contents/Resources/"
         install -m 755 "$helper" "$bundle/Contents/Helpers/mlink"
+        if [ "${1:-}" != --journey ]; then
+            strip "$bundle/Contents/Helpers/mlink"
+        fi
         codesign --force --sign - "$bundle/Contents/Helpers/mlink"
         xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 -Osize -whole-module-optimization \
             -target "$(uname -m)-apple-macosx13.0" -module-name LinkDesktop \
             Swift/*.swift "$@" -o "$bundle/Contents/MacOS/Link"
+        if [ "${1:-}" != --journey ]; then
+            strip "$bundle/Contents/MacOS/Link"
+        fi
         ;;
     *) echo "Usage: $0 [--journey|--gpui]" >&2; exit 2 ;;
 esac
