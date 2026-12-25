@@ -226,6 +226,9 @@ args.output.write_text(
             "version": version,
             "platform": sys.platform,
             "arch": platform.machine(),
+            "manifestSha256": hashlib.sha256(
+                (assets / "SHA256SUMS").read_bytes()
+            ).hexdigest(),
             "passed": checks,
         },
         indent=2,
