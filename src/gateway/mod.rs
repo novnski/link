@@ -379,7 +379,10 @@ impl LinkEngine {
             });
         }
         if changed && explicit {
-            self.db.lock().execute("UPDATE tool_review SET approved=current,approved_schema_hash=current_hash WHERE path=?",[&path]).map_err(err)?;
+            self.db.lock().execute(
+                "UPDATE tool_review SET approved=current,current='',approved_schema_hash=current_hash WHERE path=? AND approved_schema_hash!=current_hash AND current!=''",
+                [&path],
+            ).map_err(err)?;
         }
         let team_review = self
             .actor

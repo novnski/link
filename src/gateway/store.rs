@@ -162,7 +162,11 @@ pub(crate) fn insert_tool(
     let input: Value = serde_json::from_str(t.input).map_err(|_| "invalid_tool_schema")?;
     let spec=json!({"description":t.description,"inputSchema":input,"outputSchema":t.output.and_then(|s|serde_json::from_str::<Value>(s).ok())}).to_string();
     let hash = crate::ids::sha256_hex(spec.as_bytes());
-    db.execute("INSERT INTO tool_review(path,address,approved,current,approved_schema_hash,current_hash) VALUES(?1,?2,?3,?3,?4,?4) ON CONFLICT(path) DO UPDATE SET current=excluded.current,current_hash=excluded.current_hash",params![path,c.address,spec,hash]).map_err(err)?;
+    db.execute(
+        "INSERT INTO tool_review(path,address,approved,current,approved_schema_hash,current_hash) VALUES(?1,?2,?3,'',?4,?4) ON CONFLICT(path) DO UPDATE SET current=CASE WHEN excluded.current_hash=tool_review.approved_schema_hash THEN '' ELSE excluded.approved END,current_hash=excluded.current_hash",
+        params![path, c.address, spec, hash],
+    )
+    .map_err(err)?;
     crate::search_index::insert(
         db,
         crate::search_index::Document {
@@ -271,7 +275,11 @@ impl LinkEngine {
             tx.execute("INSERT INTO gateway_access(target,address,action) VALUES (?,?,?) ON CONFLICT(target) DO UPDATE SET action=excluded.action",params![target,address,action]).map_err(err)?;
         }
         if action == "approve" {
-            tx.execute("UPDATE tool_review SET approved=current,approved_schema_hash=current_hash WHERE path=?",[target]).map_err(err)?;
+            tx.execute(
+                "UPDATE tool_review SET approved=current,current='',approved_schema_hash=current_hash WHERE path=? AND approved_schema_hash!=current_hash AND current!=''",
+                [target],
+            )
+            .map_err(err)?;
         }
         crate::audit::change(&tx, self.actor.as_ref(), "access", action)?;
         tx.commit().map_err(err)?;
@@ -814,5 +822,151 @@ mod tests {
                 .unwrap()
                 .contains(&json!(format!("{addr}.delete_item")))
         );
+    }
+
+    #[tokio::test]
+    async fn tool_review_dedup_guards_both_approval_paths_and_legacy_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine =
+            LinkEngine::open_in_memory(crate::config::Config::load().with_data_dir(dir.path()))
+                .unwrap();
+        let addr = "tools.demo.user.default";
+        let path = format!("{addr}.list_items");
+        let conn = Connection {
+            address: addr.into(),
+            integration: "demo".into(),
+            name: "default".into(),
+            owner: "user".into(),
+            label: "Demo".into(),
+            transport: "http".into(),
+            template: String::new(),
+            provider: "demo".into(),
+            method: None,
+            expires_at: None,
+            renewable: false,
+            reauth: false,
+            receipt: Value::Null,
+            generation: 0,
+        };
+        let now = chrono::Utc::now().to_rfc3339();
+        let app = crate::db::AppRecord {
+            id: "app_review".into(),
+            slug: "demo".into(),
+            name: "Demo".into(),
+            kind: "saved-mcp".into(),
+            active_deployment: None,
+            head_commit: None,
+            config_json: "{}".into(),
+            requirements_json: "{}".into(),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        engine.db.insert_app(&app).unwrap();
+        {
+            let db = engine.db.lock();
+            db.execute(
+                "INSERT INTO gateway_connections(address,app_id,public,sealed,generation) VALUES(?1,?2,?3,?4,0)",
+                params![addr, app.id, serde_json::to_string(&conn).unwrap(), Vec::<u8>::new()],
+            )
+            .unwrap();
+        }
+        let tool_def = |desc: &str| {
+            vec![json!({
+                "name": "list_items",
+                "description": desc,
+                "inputSchema": {"type":"object","properties":{"q":{"type":"string"}}},
+                "annotations": {"readOnlyHint": true}
+            })]
+        };
+        let review_row = |e: &LinkEngine| -> (String, String, String, String) {
+            e.db.lock()
+                .query_row(
+                    "SELECT approved,current,approved_schema_hash,current_hash FROM tool_review WHERE path=?1",
+                    [&path],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap()
+        };
+
+        // 1. Initial insert stores approved=spec1, current="".
+        engine.replace_tools(&conn, &tool_def("v1")).unwrap();
+        let (approved1, current1, h1a, h1b) = review_row(&engine);
+        assert!(approved1.contains("\"v1\""));
+        assert!(current1.is_empty());
+        assert_eq!(h1a, h1b);
+
+        // 2. Repeat set_access("approve") on unchanged tool preserves approved and keeps current="".
+        engine
+            .set_access(&json!({"target": path, "action": "approve"}))
+            .unwrap();
+        engine
+            .set_access(&json!({"target": path, "action": "approve"}))
+            .unwrap();
+        let (approved2, current2, _, _) = review_row(&engine);
+        assert_eq!(approved2, approved1);
+        assert!(current2.is_empty());
+
+        // 3. Schema drift sets current=spec2, changed=true, previous=spec1 (non-null).
+        engine.replace_tools(&conn, &tool_def("v2")).unwrap();
+        let tools = engine.connection_tools(addr).unwrap();
+        assert_eq!(tools[0]["changed"], true);
+        assert_eq!(tools[0]["previous"]["description"], "v1");
+        assert_eq!(tools[0]["current"]["description"], "v2");
+
+        // 4. Revert back to spec1 clears current="" and changed=false.
+        engine.replace_tools(&conn, &tool_def("v1")).unwrap();
+        let (_, current_rev, _, _) = review_row(&engine);
+        assert!(current_rev.is_empty());
+        assert_eq!(engine.connection_tools(addr).unwrap()[0]["changed"], false);
+
+        // 5. Drift to spec2 + set_access("approve") promotes approved=spec2 and clears current="".
+        engine.replace_tools(&conn, &tool_def("v2")).unwrap();
+        engine
+            .set_access(&json!({"target": path, "action": "approve"}))
+            .unwrap();
+        let (approved_v2, current_v2, _, _) = review_row(&engine);
+        assert!(approved_v2.contains("\"v2\""));
+        assert!(current_v2.is_empty());
+
+        // 6. Drift to spec3 + explicit execution approval (invoke_saved path) promotes approved=spec3 and clears current="".
+        engine.replace_tools(&conn, &tool_def("v3")).unwrap();
+        let _ = engine
+            .invoke_saved("demo", "user.default.list_items", json!({}), true, true)
+            .await;
+        let (approved_v3, current_v3, h3a, h3b) = review_row(&engine);
+        assert!(approved_v3.contains("\"v3\""));
+        assert!(current_v3.is_empty());
+        assert_eq!(h3a, h3b);
+        // Subsequent drift to spec4 reports non-null previous=v3.
+        engine.replace_tools(&conn, &tool_def("v4")).unwrap();
+        let drifted4 = engine.connection_tools(addr).unwrap();
+        assert_eq!(drifted4[0]["changed"], true);
+        assert_eq!(drifted4[0]["previous"]["description"], "v3");
+        assert_eq!(drifted4[0]["current"]["description"], "v4");
+
+        // 7. Legacy pre-upgrade row (approved == current == spec4) survives repeat-approve and deduplicates on refresh.
+        engine
+            .set_access(&json!({"target": path, "action": "approve"}))
+            .unwrap();
+        let (spec4, _, h4, _) = review_row(&engine);
+        engine
+            .db
+            .lock()
+            .execute(
+                "UPDATE tool_review SET current=approved, current_hash=approved_schema_hash WHERE path=?1",
+                [&path],
+            )
+            .unwrap();
+        engine
+            .set_access(&json!({"target": path, "action": "approve"}))
+            .unwrap();
+        let (after_legacy_approve, _, _, _) = review_row(&engine);
+        assert_eq!(after_legacy_approve, spec4);
+        engine.replace_tools(&conn, &tool_def("v4")).unwrap();
+        let (after_legacy_refresh, cur_legacy_refresh, ha, hb) = review_row(&engine);
+        assert_eq!(after_legacy_refresh, spec4);
+        assert!(cur_legacy_refresh.is_empty());
+        assert_eq!(ha, h4);
+        assert_eq!(hb, h4);
     }
 }
