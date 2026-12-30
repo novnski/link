@@ -77,7 +77,6 @@ pub async fn client(config: &Config, url: &str) -> Result<reqwest::Client> {
         }
         return Ok(target.client.clone());
     }
-    let mut headers = HeaderMap::new();
     let local = Url::parse(url).ok().is_some_and(|u| {
         u.scheme() == "http"
             && matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
@@ -96,6 +95,16 @@ pub async fn client(config: &Config, url: &str) -> Result<reqwest::Client> {
     } else {
         std::env::var("LINK_SERVER_TOKEN").ok()
     };
+    build_client(local, token)
+}
+
+pub(crate) async fn local_client(config: &Config) -> Result<(String, reqwest::Client)> {
+    let record = crate::cli::daemon::verified_local(config).await?;
+    Ok((record.url, build_client(true, read_token(config)?)?))
+}
+
+fn build_client(local: bool, token: Option<String>) -> Result<reqwest::Client> {
+    let mut headers = HeaderMap::new();
     if let Some(key) = token {
         let mut v = HeaderValue::from_str(&format!("Bearer {key}"))
             .map_err(|_| "Invalid gateway credential")?;

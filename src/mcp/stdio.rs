@@ -83,6 +83,15 @@ pub async fn run_stdio_proxy(
     server_url: &str,
     config: &crate::config::Config,
 ) -> Result<(), String> {
+    let http = crate::gateway::access::client(config, server_url).await?;
+    run_proxy_with_client(server_url, config, http).await
+}
+
+pub(crate) async fn run_proxy_with_client(
+    server_url: &str,
+    config: &crate::config::Config,
+    http: reqwest::Client,
+) -> Result<(), String> {
     let mut prompts = super::interactive::Bridge::default();
     prompts.enabled = config.native_prompts;
     let sync = crate::cli::sync::watch::Bridge::open(config).await?;
@@ -93,7 +102,6 @@ pub async fn run_stdio_proxy(
     if let Some(mode) = &config.tool_mode {
         mcp_url.push_str(&format!("?tool_mode={mode}"));
     }
-    let http = crate::gateway::access::client(config, server_url).await?;
     let mut headers = reqwest::header::HeaderMap::new();
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();

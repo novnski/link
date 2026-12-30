@@ -3,7 +3,7 @@
 //! No bearer, arbitrary HTTP route or command interpreted by a shell crosses
 //! this interface.
 use super::*;
-use crate::cli::{daemon, remotes};
+use crate::cli::remotes;
 use views::{rows, val};
 
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
@@ -218,20 +218,13 @@ pub(crate) async fn request(config: &Config, v: Value) -> Result<Value> {
     if op == "workspaces" {
         return workspaces(config);
     }
-    let url = if let Some(remote) = &config.remote {
+    let engine = if let Some(remote) = &config.remote {
         verify_remote(remote).await?;
-        remote.url.clone()
+        Backend::remote(config, remote.url.clone()).await?
     } else {
-        let rec = daemon::read_service_record(config)
-            .ok_or("Start the gateway with mlink service start.")?;
-        if rec.url != format!("http://127.0.0.1:{}", rec.port)
-            || daemon::probe_record(&rec).await.is_none()
-        {
-            return Err("Local gateway is offline. Check mlink service status.".into());
-        }
-        rec.url
+        let (base, client) = crate::gateway::access::local_client(config).await?;
+        Backend::Remote { base, client }
     };
-    let engine = Backend::remote(config, url).await?;
     let Backend::Remote { base, client } = &engine else {
         unreachable!()
     };

@@ -1,5 +1,4 @@
 use super::*;
-use crate::gateway::access;
 use crate::tui::terminal_text;
 use serde_json::json;
 use std::time::Duration;
@@ -77,8 +76,12 @@ pub(crate) fn sign_in_url<'a>(base: &str, row: &'a Value) -> Result<Option<&'a s
     Ok(Some(link))
 }
 
-pub async fn auth(config: &Config, base: &str, action: AuthAction) -> Result<(), String> {
-    let client = access::client(config, base).await?;
+pub async fn auth(
+    config: &Config,
+    base: &str,
+    action: AuthAction,
+    client: reqwest::Client,
+) -> Result<(), String> {
     // A local operator can talk to loopback while the browser uses the
     // explicitly configured public HTTPS origin. Never learn it from a reply.
     let origin = config

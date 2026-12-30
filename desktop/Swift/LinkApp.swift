@@ -282,6 +282,10 @@ struct WorkspaceView: View {
   }
   @ViewBuilder private var statusBanners: some View {
     if m.busy { ProgressView().controlSize(.small) }
+    if m.reconnecting {
+      Label("Reconnecting… Showing the last update.", systemImage: "arrow.triangle.2.circlepath")
+        .foregroundStyle(.secondary)
+    }
     if !m.error.isEmpty {
       Label(m.error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
         .textSelection(.enabled)

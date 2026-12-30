@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::process::Stdio;
 use std::time::Duration;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServiceRecord {
     pub pid: u32,
     pub url: String,
@@ -245,32 +245,72 @@ pub async fn probe_running_daemon(config: &Config) -> Option<Value> {
     probe_record(&read_service_record(config)?).await
 }
 
+const FAST_PROBE: Duration = Duration::from_millis(400);
+pub(crate) const SLOW: &str = "Local gateway health check timed out.";
+pub(crate) const UNREACHABLE: &str = "Cannot reach the local gateway.";
+
 pub(crate) async fn probe_record(rec: &ServiceRecord) -> Option<Value> {
+    probe_once(rec, FAST_PROBE).await.ok()
+}
+
+// Only client preflight may wait out a loopback stall. Service lifecycle
+// polling keeps its short deadline and no user operation enters this retry.
+pub(crate) async fn verified_local(config: &Config) -> Result<ServiceRecord, &'static str> {
+    let rec = read_service_record(config).ok_or("Missing or invalid local service record.")?;
+    if rec.port == 0 || rec.url != format!("http://127.0.0.1:{}", rec.port) {
+        return Err("Invalid local gateway address.");
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    match probe_once(&rec, FAST_PROBE).await {
+        Err(SLOW | UNREACHABLE) => {
+            if read_service_record(config).as_ref() != Some(&rec) {
+                return Err("Local service changed during verification.");
+            }
+            tokio::time::timeout_at(deadline, probe_once(&rec, Duration::from_secs(4)))
+                .await
+                .map_err(|_| SLOW)??;
+        }
+        result => {
+            result?;
+        }
+    }
+    if read_service_record(config).as_ref() != Some(&rec) {
+        return Err("Local service changed during verification.");
+    }
+    Ok(rec)
+}
+
+async fn probe_once(rec: &ServiceRecord, timeout: Duration) -> Result<Value, &'static str> {
     if !process_alive(rec.pid) {
-        return None;
+        return Err("Local gateway process is no longer running.");
     }
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_millis(400))
+        .timeout(timeout)
         .build()
-        .ok()?;
+        .map_err(|_| "Cannot create local health client.")?;
+    let transport = |e: reqwest::Error| if e.is_timeout() { SLOW } else { UNREACHABLE };
     let resp = client
         .get(format!("{}/health", rec.url))
         .send()
         .await
-        .ok()?;
+        .map_err(transport)?;
     if !resp.status().is_success() {
-        return None;
+        return Err("Local gateway health check returned an HTTP error.");
     }
-    let health = resp.json::<Value>().await.ok()?;
+    let bytes = resp.bytes().await.map_err(transport)?;
+    let health: Value =
+        serde_json::from_slice(&bytes).map_err(|_| "Invalid local gateway health response.")?;
     if health["name"] != "link"
-        || health["status"] != "ready"
         || health.get("pid").and_then(|v| v.as_u64()) != Some(rec.pid as u64)
     {
-        return None;
+        return Err("Local gateway identity mismatch.");
     }
-    Some(health)
+    if health["status"] != "ready" {
+        return Err("Local gateway is not ready.");
+    }
+    Ok(health)
 }
 
 pub fn read_service_record(config: &Config) -> Option<ServiceRecord> {

@@ -21,6 +21,7 @@ UNIX = (
     "workflow",
     "final",
     "gateway",
+    "local_health",
     "upgrade",
     "public_origin",
     "skill_registry",
