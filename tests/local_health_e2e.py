@@ -27,7 +27,9 @@ class Gateway(http.server.BaseHTTPRequestHandler):
         if mode == "wrong":
             health["pid"] += 1
         if mode == "slow":
-            time.sleep(3.27)
+            # Both connections encounter the same 3.27-second stall.
+            until = state.setdefault("ready_at", time.monotonic() + 3.27)
+            time.sleep(max(0, until - time.monotonic()))
         if mode == "outage":
             time.sleep(6)
         self.reply(b"{" if mode == "invalid" else json.dumps(health).encode())
@@ -51,6 +53,7 @@ class Gateway(http.server.BaseHTTPRequestHandler):
 
 
 def check(mode, probes, calls, message="", desktop=True):
+    state.clear()
     state.update(mode=mode, probes=0, calls=0)
     registration.write_text(json.dumps(dict(record, pid=1) if mode == "dead" else record))
     args = ["desktop", "--request"] if desktop else ["call", "tools.fixture.write", "--input", "{}"]
@@ -70,6 +73,9 @@ def check(mode, probes, calls, message="", desktop=True):
     else:
         assert (result.returncode == 0) == (mode in ("slow", "ready")), result.stderr
         assert message in result.stderr, result.stderr
+    if mode == "slow":
+        assert elapsed >= 3.27
+        del state["ready_at"]
     if mode == "outage":
         assert 3.8 < elapsed < 5.5, elapsed
     results.append(dict(entry=args[0], seconds=round(elapsed, 3), **state))
