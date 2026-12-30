@@ -727,6 +727,14 @@ pub async fn run_tui(engine: LinkEngine) -> Result<()> {
     let config = engine.config.clone();
     run(Backend::Local(Box::new(engine)), config).await
 }
+pub(crate) async fn run_managed(
+    config: Config,
+    base: String,
+    client: reqwest::Client,
+) -> Result<()> {
+    run(Backend::Remote { base, client }, config).await
+}
+
 pub async fn run_client(config: &Config, url: String) -> Result<()> {
     run(Backend::remote(config, url).await?, config.clone()).await
 }

@@ -29,7 +29,14 @@ pub(super) async fn start(
             selected.remote = remote;
             match crate::tui::native::request(&selected, v).await {
                 Ok(data) => json!({"ok":true,"data":data}),
-                Err(reason) => json!({"ok":false,"message":reason}),
+                Err(reason) => {
+                    let transient = selected.remote.is_none()
+                        && matches!(
+                            reason.as_str(),
+                            super::daemon::SLOW | super::daemon::UNREACHABLE
+                        );
+                    json!({"ok":false,"message":reason,"transient":transient})
+                }
             }
         } else {
             route(&remote.ok_or("Select a paired desktop gateway")?, v).await?

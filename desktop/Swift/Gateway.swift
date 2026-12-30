@@ -64,7 +64,11 @@ struct Record: Identifiable {
 
 struct GatewayError: LocalizedError {
   let message: String
-  init(_ message: String) { self.message = message }
+  let transient: Bool
+  init(_ message: String, transient: Bool = false) {
+    self.message = message
+    self.transient = transient
+  }
   var errorDescription: String? { message }
 }
 
@@ -125,7 +129,7 @@ struct Gateway {
     guard reply["ok"].flag else {
       throw GatewayError(
         reply.text("message", "The gateway declined this request.").replacingOccurrences(
-          of: "_", with: " "))
+          of: "_", with: " "), transient: reply["transient"].flag)
     }
     return reply["data"]
   }

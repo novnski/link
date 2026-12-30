@@ -1,7 +1,7 @@
 """Run the platform's existing E2E programs against one compiled mlink.
 
 Fail on any failed program, missing or invalid receipt, or failed aggregate check.
-Keep the saturation test separate so its timing assertions have a quiet machine.
+Run timing-sensitive journeys separately on a quiet machine.
 """
 
 import argparse
@@ -101,7 +101,7 @@ def main():
     serial = []
     if sys.platform != "win32":
         parallel.extend(UNIX)
-        serial.append("limits")
+        serial.extend(("limits", "local_health"))
     if sys.platform == "linux":
         parallel.extend(LINUX)
         serial.append("shared_release")

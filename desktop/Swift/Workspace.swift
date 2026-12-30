@@ -140,6 +140,7 @@ final class Workspace: ObservableObject {
   @Published var agents: [Record] = []
   @Published var events: [Record] = []
   @Published var online = false
+  @Published private(set) var reconnecting = false
   @Published var loading = true
   @Published var busy = false
   @Published var status = ""
@@ -478,6 +479,7 @@ final class Workspace: ObservableObject {
     guard !busy else { return }
     epoch += 1
     checking = false
+    reconnecting = false
     online = false
     clear()
     target = newTarget
@@ -543,12 +545,18 @@ final class Workspace: ObservableObject {
       let reply = try await Gateway(target: target).send(
         "home", ["ifCurrent": snapshot.text("revision")])
       guard epoch == context, tick == revision else { return }
+      if reconnecting { reconnecting = false }
       if !silent || !online { error = "" }
       if !online { online = true }
       memory = reply["memory"].number
       if !reply["unchanged"].flag { accept(reply) }
     } catch {
       guard epoch == context, tick == revision, !Task.isCancelled else { return }
+      if silent, !paired, online, !reconnecting, (error as? GatewayError)?.transient == true {
+        reconnecting = true
+        return
+      }
+      reconnecting = false
       online = false
       pairedCatalog = Record()
       if paired {

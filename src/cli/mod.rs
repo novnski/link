@@ -972,19 +972,17 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             .await
             .map_err(|_| "The sign-in session is unavailable".into());
     }
-    if !cli.standalone
+    let managed_client = if !cli.standalone
         && cli.server.is_none()
         && !matches!(command, Commands::Service { .. } | Commands::Serve(_))
         && daemon::managed(&config)
     {
-        if daemon::probe_running_daemon(&config).await.is_none() {
-            return Err("Link is managed but unavailable. Run mlink service start.".into());
-        }
-        cli.server = daemon::read_service_url(&config);
-        if cli.server.is_none() {
-            return Err("The service changed. Retry when Link is running.".into());
-        }
-    }
+        let (url, client) = crate::gateway::access::local_client(&config).await?;
+        cli.server = Some(url);
+        Some(client)
+    } else {
+        None
+    };
     if let Commands::Profiles {
         action,
         slug,
@@ -1001,7 +999,10 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                 .then(|| daemon::read_service_url(&config))
                 .flatten()
         }) {
-            let client = crate::gateway::access::client(&config, &url).await?;
+            let client = match managed_client {
+                Some(client) => client,
+                None => crate::gateway::access::client(&config, &url).await?,
+            };
             gateway::post(&client, &url, "profiles", payload).await?
         } else {
             LinkEngine::open(config)?.profile_control(&payload)?
@@ -1038,10 +1039,13 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             .or_else(|| daemon::read_service_url(&config))
             .ok_or("Start Link first with mlink service start")?;
         let url = url.trim_end_matches('/');
+        let http = match managed_client {
+            Some(client) => client,
+            None => crate::gateway::access::client(&config, url).await?,
+        };
         if let Commands::Auth { action } = command {
-            return gateway::auth(&config, url, action).await;
+            return gateway::auth(&config, url, action, http).await;
         }
-        let http = crate::gateway::access::client(&config, url).await?;
         let data = if let Commands::Connection {
             action,
             slug,
@@ -1227,6 +1231,9 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
                 return crate::mcp::combine::run(&config, local, transfer_grant).await;
             }
             if let Some(ref srv) = cli.server {
+                if let Some(http) = managed_client {
+                    return stdio::run_proxy_with_client(srv, &config, http).await;
+                }
                 return stdio::run_stdio_proxy(srv, &config).await;
             }
             if !cli.standalone
@@ -1245,6 +1252,9 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         }
         Commands::Tui => {
             if let Some(url) = cli.server {
+                if let Some(client) = managed_client {
+                    return tui::run_managed(config, url, client).await;
+                }
                 return tui::run_client(&config, url).await;
             }
             if !cli.standalone
@@ -1274,7 +1284,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             };
 
             let out = if let Some(url) = remote_url {
-                dispatch_remote(&config, &url, other).await?
+                dispatch_remote(&config, &url, other, managed_client).await?
             } else {
                 let engine = LinkEngine::open(config)?;
                 dispatch_local(&engine, other).await?
@@ -1668,9 +1678,17 @@ pub(crate) fn remote_path(base: &str, segments: &[&str]) -> Result<url::Url, Str
     Ok(url)
 }
 
-async fn dispatch_remote(config: &Config, base_url: &str, cmd: Commands) -> Result<Value, String> {
+async fn dispatch_remote(
+    config: &Config,
+    base_url: &str,
+    cmd: Commands,
+    managed_client: Option<reqwest::Client>,
+) -> Result<Value, String> {
     let base = base_url.trim_end_matches('/');
-    let http = crate::gateway::access::client(config, base).await?;
+    let http = match managed_client {
+        Some(client) => client,
+        None => crate::gateway::access::client(config, base).await?,
+    };
 
     let api = if config.remote.is_some() {
         format!("{base}/client")
